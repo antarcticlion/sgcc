@@ -106,6 +106,11 @@ else()
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_agc.py
                             --sgcc $<TARGET_FILE:sgcc>
                 )
+                add_test(
+                    NAME test_sgcc_regress
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_regress.py
+                            --sgcc $<TARGET_FILE:sgcc>
+                )
             endif()
         endif()
     endif()

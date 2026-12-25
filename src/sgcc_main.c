@@ -381,11 +381,11 @@ static int sgcc_main_impl(int argc, char **argv) {
         if (!a) continue;
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             sgcc_puts("Usage: sgcc [OPTIONS] <file.c> [file.o ...]\n"
-                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc)\n"
+                      "  -o <file>             Output file path (default: a.sgx / a.com / a.bin / a.cry / a.agc)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
                       "  --cpu=<name>          x86: 8086/186/286; 6502: 6502/65c02; z80: z80; 68000: 68000\n"
                       "  --fpu=<name>          x86 FPU: none (default), 8087, 287\n"
-                      "  --model=<name>        x86 memory model: tiny, small, compact, medium, large, huge\n"
+                      "  --model=<name>        x86 memory model: tiny (.COM; the others are not implemented yet)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
                       "  --fmt=flat|vagc       agc: used words only (default) or the full 36-bank rope image\n"
                       "  --list-targets        List available target backends\n"

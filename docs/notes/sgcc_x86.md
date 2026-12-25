@@ -65,6 +65,8 @@ sgcc --target=x86 --cpu=8086|186|286 --fpu=none|8087|287 input.c -o output.com
 - 構造体・共用体の値渡しと戻り値（代入はバイト写しで対応）。
 - `argc`/`argv` の実値（いまは 0/NULL）。
 - DOS の EXE（MZ）、NE、PE。次の段で、まず EXE（MZ）を考える。
+  【追記 2026-12-26】EXE（MZ、small モデル）は作りかけのコードがあるが、いまは選べない（`target_x86.c` の
+  `SGCC_X86_EXE` が 0。`--target=x86-exe`・`--model=small` は「not implemented yet」と断る）。
 
 ## 2026-12-15 近い条件ジャンプと --fpu=8087 の扱い
 

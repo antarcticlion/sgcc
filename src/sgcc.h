@@ -167,6 +167,8 @@ struct sgcc_type {
     bool is_vla;              // 可変長配列（C99 6.7.5.2）
     sgcc_node_t *vla_size_expr; // この配列型の大きさ（バイト）を求める式
     sgcc_type_t *ptr_to; // この型へのポインタ（1 つを使い回す）
+    uint32_t mem_seen;   // メモリ型を探した回の番号（sgcc_soft.c。自分を指す構造体で回り続けない）
+    uint8_t has_mem;     // その答えの控え（0 = まだ、1 = 無い、2 = ある）
     sgcc_type_t *next;
 };
 

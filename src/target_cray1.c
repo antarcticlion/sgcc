@@ -114,14 +114,18 @@ static void c1_walk_refs(const sgcc_unit_t *u, const sgcc_node_t *n,
     }
 }
 
-void sgcc_cray1_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
-    if (!u || !u->target || u->target != &g_sgcc_target_cray1) return;
+/* 足りない関数を libc の写しから読む。足した関数の数が増えなくなったら偽 */
+static bool c1_add_libc(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
     sgcc_names_t reach = {0};
     sgcc_names_t need = {0};
+    int before = 0, after = 0;
+    /* -O0 では、呼ばれない static の関数もそのまま出す */
+    const bool all = !opts || opts->opt_level == SGCC_O0;
 
     if (c1_find_def_fn(u, "main")) c1_name_add(&reach, "main");
     for (const sgcc_obj_t *g = u->globals; g; g = g->next) {
-        if (g->is_func && g->is_defined && !g->is_static && g->name) {
+        if (g->is_func && g->is_defined) before++;
+        if (g->is_func && g->is_defined && (all || !g->is_static) && g->name) {
             c1_name_add(&reach, g->name);
         }
         if (!g->is_func) {
@@ -149,10 +153,23 @@ void sgcc_cray1_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *di
             if (opts) ropts.opt_level = opts->opt_level;
             sgcc_parse_add_source(u, copy, "<cray1-libc>", &need, &ropts, diag);
         }
+        for (const sgcc_obj_t *g = u->globals; g; g = g->next) {
+            if (g->is_func && g->is_defined) after++;
+        }
     }
 
     free(reach.names);
     free(need.names);
+    return after > before;
+}
+
+void sgcc_cray1_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
+    if (!u || !u->target || u->target != &g_sgcc_target_cray1) return;
+    /* 読んだ libc の中にも、構文解析が足す memset の呼び出し（配列の初期値）がある。
+     * -O0 では使わない関数も残るので、呼び先が揃うまで読む */
+    while (c1_add_libc(u, opts, diag) && !diag->has_error &&
+           (!opts || opts->opt_level == SGCC_O0)) {
+    }
 }
 
 /* ============================================================================

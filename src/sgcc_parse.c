@@ -390,6 +390,7 @@ static bool is_type_start(parser_t *p, const sgcc_tok_t *t) {
 
 // ---- 定数式評価 ----
 static int64_t eval_const_node(parser_t *p, const sgcc_node_t *n, const char **sym_out);
+static int64_t eval_const_addr(parser_t *p, const sgcc_node_t *n, const char **sym_out);
 static sgcc_member_t *find_member(sgcc_type_t *ty, const sgcc_tok_t *t);
 static sgcc_node_t *new_add(parser_t *p, sgcc_node_t *l, sgcc_node_t *r, int line);
 
@@ -490,10 +491,10 @@ static int64_t eval_const_node(parser_t *p, const sgcc_node_t *n, const char **s
                    ? eval_const_node(p, n->then_br, sym_out)
                    : eval_const_node(p, n->else_br, sym_out);
     case ND_ADDR:
-        if (n->lhs && n->lhs->kind == ND_VAR && n->lhs->var && !n->lhs->var->is_local) {
-            if (sym_out) *sym_out = n->lhs->var->name;
-            return 0;
-        }
+        return eval_const_addr(p, n->lhs, sym_out);
+    case ND_DEREF:
+    case ND_MEMBER: // 配列の要素・メンバーが配列なら、その番地（mat[1]、s.a）
+        if (n->ty && n->ty->kind == TY_ARRAY) return eval_const_addr(p, n, sym_out);
         break;
     case ND_VAR:
         if (n->var && !n->var->is_local && (n->var->ty->kind == TY_ARRAY || n->var->is_func)) {
@@ -505,6 +506,20 @@ static int64_t eval_const_node(parser_t *p, const sgcc_node_t *n, const char **s
         break;
     }
     sgcc_error(p->diag, NULL, n->line, "not a constant expression");
+    return 0;
+}
+
+// 番地の定数（C99 6.6）: 大域の変数・その配列の要素・メンバー
+static int64_t eval_const_addr(parser_t *p, const sgcc_node_t *n, const char **sym_out) {
+    if (n && n->kind == ND_VAR && n->var && !n->var->is_local) {
+        if (sym_out) *sym_out = n->var->name;
+        return 0;
+    }
+    if (n && n->kind == ND_MEMBER && n->member) {
+        return eval_const_addr(p, n->lhs, sym_out) + n->member->offset;
+    }
+    if (n && n->kind == ND_DEREF) return eval_const_node(p, n->lhs, sym_out);
+    sgcc_error(p->diag, NULL, (n ? n->line : 0), "not a constant expression");
     return 0;
 }
 

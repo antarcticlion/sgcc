@@ -24,7 +24,6 @@ void sgcc_targets_init(void) {
     g_targets_inited = true;
     sgcc_target_register(&g_sgcc_target_m33);
     sgcc_target_register(&g_sgcc_target_x86);
-    sgcc_target_register(&g_sgcc_target_x86_exe);
     sgcc_target_register(&g_sgcc_target_6502);
     sgcc_target_register(&g_sgcc_target_z80);
     sgcc_target_register(&g_sgcc_target_68000);
