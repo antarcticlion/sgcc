@@ -51,6 +51,7 @@ typedef struct {
     bool emit_asm_only;   // -S
     bool emit_object;     // -c（ELF オブジェクト）
     bool disasm_mode;     // -d / --disasm
+    bool agc_rope;        // --fmt=vagc（agc: 実機の ROM 36 バンク丸ごと、パリティつき）
     int opt_level;        // 0 = -O0 / 1 = -O1 / 2 = -Os（既定は 2）
 } sgcc_opts_t;
 

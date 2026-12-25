@@ -10,7 +10,10 @@
 //   - 0100..0777 : グローバル・静的変数（初期値付きは起動時に ROM からコピー）
 //   - 1000..1377 : ソフトウェアスタック（降順 256 語、再帰呼出対応）
 //   - 04000..07777 : コード・組込みランタイム・定数プール・文字列リテラル
+//   2,048 語に収まらないプログラムは、実機の ROM 全体（36 バンク x 1,024 語 =
+//   36,864 語）に分けて置く（target_agc_rom.inc）
 #include "sgcc.h"
+
 #include "fdisasm.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -86,6 +89,30 @@
 #define AGC_ROM_BASE       04000u
 #define AGC_ROM_MAX        2048u /* 04000..07777 Fixed-Fixed */
 
+/* 36 バンクに分けたときの作業場（呼び手のレジスタと重ならない所） */
+#define R_FADR   00070u /* 飛び先・呼び先の FCADR */
+#define R_FSV    00071u /* 戻り値・元の FB を控える */
+#define R_FPTR   00072u /* far_ld の番地 */
+#define R_FSW    00073u /* 呼び先のスーパーバンクの印 */
+#define R_LEAFQ  00074u /* ROM を読む部品の戻り先 */
+
+#define AGC_REG_FB       00004u
+#define AGC_CH_SUPERBNK  0007u
+#define AGC_SUPER_BIT    00100u
+#define AGC_BANK_WINDOW  02000u
+#define AGC_BANK_BITS    076000u /* FCADR のうちバンクの所 */
+#define AGC_OFFSET_BITS  001777u /* FCADR のうちバンクの中の位置 */
+#define AGC_ROM_BANKS    36u
+#define AGC_BANK_WORDS   1024u
+#define AGC_ROM_WORDS    (AGC_ROM_BANKS * AGC_BANK_WORDS)
+#define AGC_SPLIT_MIN    64u /* これより短い塊は分けない */
+
+/* agc_fixup_t.base_op の特別な値（ほかは命令そのもの） */
+#define AGC_FIX_SPECIAL  0xFFF0u
+#define AGC_FIX_FARJMP   0xFFFDu /* 2 語: ほかの塊への飛び先 */
+#define AGC_FIX_FARCALL  0xFFFEu /* 2 語: 関数の呼び出し */
+#define AGC_FIX_WORD     0xFFFFu /* 番地そのもの */
+
 static uint16_t agc_i15(int32_t v) {
     if (v < 0) {
         uint32_t mag = (uint32_t)(-v) & 037777u;
@@ -95,14 +122,38 @@ static uint16_t agc_i15(int32_t v) {
 }
 
 typedef struct {
-    int addr; /* -1 if unbound */
+    int pos; /* rom[] の中の位置（-1 = まだ置いていない） */
+    int chunk;
+    int stub_chunk, stub; /* この塊に作った飛び先（stub）のラベル */
+    int mark;             /* rom_chunk_need の数え済みの印 */
+    bool fixed;           /* 実行時の部品（いつも固定の領域） */
+    bool is_const;        /* 塊の後ろに置く定数 */
+    bool addr_taken;      /* 番地がポインタになる */
+    bool split;           /* 2 つ以上の塊に分かれた関数 */
 } agc_lbl_t;
 
 typedef struct {
-    uint16_t rom_idx;
+    uint32_t rom_idx;
+    int chunk;
     int lbl;
-    uint16_t base_op; /* 0xFFFF = raw 15-bit word (address) */
+    uint16_t base_op; /* 命令か AGC_FIX_* */
 } agc_fixup_t;
+
+typedef enum {
+    AGC_CHUNK_FIXED = 0, /* 起動のコードと部品（固定の領域） */
+    AGC_CHUNK_CODE,
+    AGC_CHUNK_DATA
+} agc_chunk_kind_t;
+
+/* 1 つのバンクに丸ごと置く単位 */
+typedef struct {
+    uint32_t start, len; /* rom[] の中の位置と語数 */
+    int fix0;            /* この塊の最初の fixup */
+    uint8_t kind;        /* agc_chunk_kind_t */
+    bool no_super;       /* 15 ビットの番地で指すので、バンク 32..35 に置けない */
+    int16_t bank;
+    uint16_t off;
+} agc_chunk_t;
 
 typedef struct {
     uint16_t w15;
@@ -136,8 +187,18 @@ typedef struct {
     sgcc_diag_t *diag;
     bool err;
 
-    uint16_t rom[AGC_ROM_MAX];
-    uint32_t pc; /* word index from AGC_ROM_BASE */
+    uint16_t *rom; /* 作った順の並び。置き場は塊ごとに決める */
+    uint32_t pc, cap_rom;
+
+    bool banked;    /* 36 バンクに分ける */
+    bool use_super; /* バンク 32..35 も使う */
+    bool over;      /* 収まらなかった（組み直せば入るかもしれない） */
+    uint32_t reserve; /* 文の頭で空けておく語数 */
+    int scan_mark;
+    agc_chunk_t *chunks;
+    int n_chunks, cap_chunks, cur_chunk;
+    uint16_t *img; /* 実機の並びの像（AGC_ROM_WORDS） */
+    uint32_t img_words, rom_used;
 
     agc_lbl_t *lbls;
     int n_lbls, cap_lbls;
@@ -173,13 +234,18 @@ typedef struct {
     int lbl_puts, lbl_putstr, lbl_putdec, lbl_putoct, lbl_puthex, lbl_printf;
     int lbl_setjmp, lbl_longjmp;
     int lbl_memset, lbl_memcpy, lbl_strlen, lbl_strcpy, lbl_strcmp;
+    int lbl_farcall, lbl_farcall_s, lbl_farcall_ind, lbl_farjmp, lbl_farjmp_s, lbl_far_ld;
     bool need_push, need_pop;
     bool need_shl, need_shr;
     bool need_puts, need_putstr, need_putdec, need_putoct, need_puthex, need_printf;
     bool need_setjmp, need_longjmp;
     bool need_memset, need_memcpy, need_strlen, need_strcpy, need_strcmp;
+    bool need_far_ld;
 } agc_cg_t;
 
+#ifndef SGCC_PRINTF_ATTR
+#define SGCC_PRINTF_ATTR(f, a) __attribute__((format(printf, f, a)))
+#endif
 static void cg_err(agc_cg_t *c, int line, const char *fmt, ...)
     SGCC_PRINTF_ATTR(3, 4);
 static void cg_err(agc_cg_t *c, int line, const char *fmt, ...) {
@@ -202,21 +268,45 @@ static int new_lbl(agc_cg_t *c) {
         c->cap_lbls = nc;
     }
     int id = c->n_lbls++;
-    c->lbls[id].addr = -1;
+    c->lbls[id] = (agc_lbl_t){ .pos = -1, .chunk = -1, .stub_chunk = -1, .stub = -1 };
+    return id;
+}
+
+static int new_fixed_lbl(agc_cg_t *c) {
+    int id = new_lbl(c);
+    if (!c->err) c->lbls[id].fixed = true;
+    return id;
+}
+
+static int new_const_lbl(agc_cg_t *c) {
+    int id = new_lbl(c);
+    if (!c->err) c->lbls[id].is_const = true;
     return id;
 }
 
 static void bind_lbl(agc_cg_t *c, int lbl) {
     if (lbl >= 0 && lbl < c->n_lbls) {
-        c->lbls[lbl].addr = (int)(AGC_ROM_BASE + c->pc);
+        c->lbls[lbl].pos = (int)c->pc;
+        c->lbls[lbl].chunk = c->cur_chunk;
     }
 }
 
 static void emit(agc_cg_t *c, uint16_t w) {
     if (c->err) return;
-    if (c->pc >= AGC_ROM_MAX) {
-        cg_err(c, 0, "ROM image exceeds Fixed-Fixed 2048 words (04000..07777)");
+    uint32_t max = (c->banked && c->chunks[c->cur_chunk].kind == AGC_CHUNK_CODE)
+                       ? AGC_BANK_WORDS : AGC_ROM_MAX;
+    if (c->pc - c->chunks[c->cur_chunk].start >= max) {
+        /* 知らせずに止める。呼び手がバンクに分けて（または細かく分けて）組み直す */
+        c->over = true;
+        c->err = true;
         return;
+    }
+    if (c->pc >= c->cap_rom) {
+        uint32_t nc = c->cap_rom ? c->cap_rom * 2u : AGC_ROM_MAX;
+        uint16_t *nr = (uint16_t *)realloc(c->rom, (size_t)nc * sizeof(uint16_t));
+        if (!nr) { cg_err(c, 0, "out of memory"); return; }
+        c->rom = nr;
+        c->cap_rom = nc;
     }
     c->rom[c->pc++] = w & 077777u;
 }
@@ -230,8 +320,14 @@ static void emit_fixup(agc_cg_t *c, uint16_t base_op, int lbl) {
         c->fixups = nf;
         c->cap_fixups = nc;
     }
-    c->fixups[c->n_fixups++] = (agc_fixup_t){ (uint16_t)c->pc, lbl, base_op };
-    emit(c, (base_op == 0xFFFFu) ? 0u : base_op);
+    c->fixups[c->n_fixups++] = (agc_fixup_t){ c->pc, c->cur_chunk, lbl, base_op };
+    emit(c, (base_op >= AGC_FIX_SPECIAL) ? 0u : base_op);
+}
+
+/* 2 語の組（AGC_FIX_FARJMP・AGC_FIX_FARCALL）。中身は置き場が決まってから書く */
+static void emit_pair(agc_cg_t *c, uint16_t kind, int lbl) {
+    emit_fixup(c, kind, lbl);
+    emit(c, 0u);
 }
 
 static int const_lbl_w15(agc_cg_t *c, uint16_t w15) {
@@ -246,7 +342,7 @@ static int const_lbl_w15(agc_cg_t *c, uint16_t w15) {
         c->consts = na;
         c->cap_consts = nc;
     }
-    int l = new_lbl(c);
+    int l = new_const_lbl(c);
     c->consts[c->n_consts++] = (agc_const_t){ w15, l };
     return l;
 }
@@ -283,10 +379,13 @@ static int addr_const_lbl(agc_cg_t *c, int target_lbl) {
         c->aconsts = na;
         c->cap_aconsts = nc;
     }
-    int l = new_lbl(c);
+    int l = new_const_lbl(c);
+    if (!c->err) c->lbls[target_lbl].addr_taken = true;
     c->aconsts[c->n_aconsts++] = (agc_addr_const_t){ target_lbl, l };
     return l;
 }
+
+#include "target_agc_rom.inc"
 
 static void emit_push(agc_cg_t *c) {
     c->need_push = true;
@@ -428,12 +527,38 @@ static void gen_addr(agc_cg_t *c, const sgcc_node_t *n) {
     }
 }
 
-/* Load value from address in A into A */
-static void emit_load_indirect(agc_cg_t *c, const sgcc_type_t *ty) {
+static bool lvalue_in_ram(agc_cg_t *c, const sgcc_node_t *n);
+
+/* ポインタの式が、必ず RAM を指すと分かるか（分からなければ偽） */
+static bool pointer_in_ram(agc_cg_t *c, const sgcc_node_t *n) {
+    if (!n) return false;
+    switch (n->kind) {
+    case ND_ADDR: return lvalue_in_ram(c, n->lhs);
+    case ND_ADD:  return pointer_in_ram(c, n->lhs) || pointer_in_ram(c, n->rhs);
+    case ND_SUB:
+    case ND_CAST: return pointer_in_ram(c, n->lhs);
+    case ND_VAR:
+    case ND_MEMBER:
+    case ND_DEREF:
+        return n->ty && n->ty->kind == TY_ARRAY && lvalue_in_ram(c, n);
+    default: return false;
+    }
+}
+
+static bool lvalue_in_ram(agc_cg_t *c, const sgcc_node_t *n) {
+    if (!n) return false;
+    switch (n->kind) {
+    case ND_VAR:    return n->var && (n->var->is_local || get_ram_global_addr(c, n->var) != 0u);
+    case ND_DEREF:  return pointer_in_ram(c, n->lhs);
+    case ND_MEMBER: return lvalue_in_ram(c, n->lhs);
+    default:        return false;
+    }
+}
+
+/* Load value from address in A into A (ram: the address is known to be in erasable) */
+static void emit_load_indirect(agc_cg_t *c, const sgcc_type_t *ty, bool ram) {
     if (!is_scalar_ty(ty)) return;
-    emit_ts(c, R_PTR);
-    emit(c, OP_INDEX(R_PTR));
-    emit(c, OP_CA(0000u));
+    emit_load_a(c, ram);
 }
 
 /* Store value in A to address popped from stack (or R_PTR); leaves value in A */
@@ -447,9 +572,7 @@ static void emit_store_indirect(agc_cg_t *c, const sgcc_type_t *ty) {
         for (int i = 0; i < nwords; i++) {
             emit(c, OP_CA(R_T1));
             if (i > 0) emit_fixup(c, 060000u, const_lbl(c, i));
-            emit_ts(c, R_PTR);
-            emit(c, OP_INDEX(R_PTR));
-            emit(c, OP_CA(0000u));
+            emit_load_a(c, false);
             emit_ts(c, R_T0);
 
             emit(c, OP_CA(R_T2));
@@ -880,7 +1003,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             }
         }
         gen_addr(c, n);
-        emit_load_indirect(c, n->ty);
+        emit_load_indirect(c, n->ty, lvalue_in_ram(c, n));
         return;
 
     case ND_ADDR:
@@ -889,12 +1012,12 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
 
     case ND_DEREF:
         gen_expr(c, n->lhs);
-        emit_load_indirect(c, n->ty);
+        emit_load_indirect(c, n->ty, lvalue_in_ram(c, n));
         return;
 
     case ND_MEMBER:
         gen_addr(c, n);
-        emit_load_indirect(c, n->ty);
+        emit_load_indirect(c, n->ty, lvalue_in_ram(c, n));
         return;
 
     case ND_ASSIGN:
@@ -1039,7 +1162,8 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
         }
         if (direct) {
             if (nargs > 0) emit_eval_args_to_regs(c, args, nargs);
-            emit_fixup(c, 000000u, direct->lbl);
+            if (c->banked) emit_pair(c, AGC_FIX_FARCALL, direct->lbl);
+            else emit_fixup(c, 000000u, direct->lbl);
         } else if (n->lhs) {
             gen_expr(c, n->lhs);
             emit_push(c);
@@ -1052,9 +1176,14 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
                 emit_ts(c, (uint16_t)(R_ARG0 + (uint16_t)i));
             }
             emit_pop(c);
-            emit_ts(c, R_CALLP);
-            emit(c, OP_INDEX(R_CALLP));
-            emit(c, OP_TC(0000u));
+            if (c->banked) {
+                emit_ts(c, R_FADR);
+                emit_fixup(c, 000000u, c->lbl_farcall_ind);
+            } else {
+                emit_ts(c, R_CALLP);
+                emit(c, OP_INDEX(R_CALLP));
+                emit(c, OP_TC(0000u));
+            }
         } else {
             cg_err(c, n->line, "undefined function '%s'", n->func_name ? n->func_name : "?");
         }
@@ -1234,6 +1363,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
 
 static void gen_stmt(agc_cg_t *c, const sgcc_node_t *n) {
     if (!n || c->err) return;
+    rom_split_if_full(c);
 
     switch (n->kind) {
     case ND_BLOCK:
@@ -1333,6 +1463,7 @@ static void gen_stmt(agc_cg_t *c, const sgcc_node_t *n) {
         for (const sgcc_node_t *cs = n->case_next; cs; cs = cs->case_next) {
             int cl = new_lbl(c);
             add_sw_case(c, cs, cl);
+            rom_split_if_full(c); /* 選ぶ値は R_SW にあるので、間で分けてよい */
             emit(c, OP_CS(R_SW));
             emit_fixup(c, 060000u, const_lbl(c, (int32_t)cs->ival));
             emit_ts_safe(c, R_T0);
@@ -1458,7 +1589,8 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit(c, OP_RETURN);
     }
 
-    /* __rt_setjmp: env in R_ARG0 -> save Q, FP, SP into env[0..2], return 0 */
+    /* __rt_setjmp: env in R_ARG0 -> save Q, FP, SP into env[0..2]
+     * (banked: env[3] = FB), return 0 */
     if (c->need_setjmp) {
         bind_lbl(c, c->lbl_setjmp);
         emit(c, OP_CA(AGC_REG_Q));
@@ -1476,6 +1608,12 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit(c, OP_CA(R_SP));
         emit(c, OP_INDEX(R_PTR));
         emit(c, OP_TS(0000u));
+        if (c->banked) { /* 4 語目 = 呼び手のバンク */
+            emit(c, OP_INCR(R_PTR));
+            emit_get_bank(c);
+            emit(c, OP_INDEX(R_PTR));
+            emit(c, OP_TS(0000u));
+        }
         emit(c, OP_CA(R_T0));
         emit_ts(c, AGC_REG_Q);
         emit(c, OP_CA(AGC_REG_ZERO));
@@ -1507,6 +1645,12 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit(c, OP_INDEX(R_PTR));
         emit(c, OP_CA(0000u));
         emit_ts(c, R_SP);
+        if (c->banked) {
+            emit(c, OP_INCR(R_PTR));
+            emit(c, OP_INDEX(R_PTR));
+            emit(c, OP_CA(0000u));
+            emit_set_bank(c);
+        }
         emit(c, OP_CA(R_T0));
         emit_ts(c, AGC_REG_Q);
         emit(c, OP_CA((R_ARG0 + 1u)));
@@ -1543,6 +1687,7 @@ static void emit_runtime_helpers(agc_cg_t *c) {
     if (c->need_memcpy) {
         int l_lp = new_lbl(c), l_step = new_lbl(c), l_done = new_lbl(c);
         bind_lbl(c, c->lbl_memcpy);
+        emit_leaf_enter(c);
         emit(c, OP_CA(R_ARG0));
         emit_ts(c, R_T0);
         emit(c, OP_CA((R_ARG0 + 1u)));
@@ -1557,8 +1702,7 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_done);
         bind_lbl(c, l_step);
         emit_ts(c, R_T2);
-        emit(c, OP_INDEX(R_T1));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_T1);
         emit(c, OP_INDEX(R_T0));
         emit(c, OP_TS(0000u));
         emit(c, OP_INCR(R_T1));
@@ -1566,20 +1710,20 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_lp);
         bind_lbl(c, l_done);
         emit(c, OP_CA(R_ARG0));
-        emit(c, OP_RETURN);
+        emit_leaf_return(c);
     }
 
     /* __rt_strlen: R_ARG0=s -> len */
     if (c->need_strlen) {
         int l_lp = new_lbl(c), l_done = new_lbl(c);
         bind_lbl(c, c->lbl_strlen);
+        emit_leaf_enter(c);
         emit(c, OP_CA(R_ARG0));
         emit_ts(c, R_PTR);
         emit(c, OP_CA(AGC_REG_ZERO));
         emit_ts(c, R_T0);
         bind_lbl(c, l_lp);
-        emit(c, OP_INDEX(R_PTR));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_PTR);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_done);
         emit(c, OP_INCR(R_PTR));
@@ -1587,20 +1731,20 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_lp);
         bind_lbl(c, l_done);
         emit(c, OP_CA(R_T0));
-        emit(c, OP_RETURN);
+        emit_leaf_return(c);
     }
 
     /* __rt_strcpy: R_ARG0=dst, R_ARG1=src -> dst */
     if (c->need_strcpy) {
         int l_lp = new_lbl(c), l_done = new_lbl(c);
         bind_lbl(c, c->lbl_strcpy);
+        emit_leaf_enter(c);
         emit(c, OP_CA(R_ARG0));
         emit_ts(c, R_T0);
         emit(c, OP_CA((R_ARG0 + 1u)));
         emit_ts(c, R_T1);
         bind_lbl(c, l_lp);
-        emit(c, OP_INDEX(R_T1));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_T1);
         emit(c, OP_INDEX(R_T0));
         emit(c, OP_TS(0000u));
         emit(c, OP_EXTEND);
@@ -1610,24 +1754,23 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_lp);
         bind_lbl(c, l_done);
         emit(c, OP_CA(R_ARG0));
-        emit(c, OP_RETURN);
+        emit_leaf_return(c);
     }
 
     /* __rt_strcmp: R_ARG0=a, R_ARG1=b -> diff */
     if (c->need_strcmp) {
         int l_lp = new_lbl(c), l_eq = new_lbl(c), l_done = new_lbl(c);
         bind_lbl(c, c->lbl_strcmp);
+        emit_leaf_enter(c);
         emit(c, OP_CA(R_ARG0));
         emit_ts(c, R_T0);
         emit(c, OP_CA((R_ARG0 + 1u)));
         emit_ts(c, R_T1);
         bind_lbl(c, l_lp);
-        emit(c, OP_INDEX(R_T0));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_T0);
         emit_fixup(c, 070000u, const_lbl(c, 0xFF));
         emit_ts(c, R_LHS);
-        emit(c, OP_INDEX(R_T1));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_T1);
         emit_fixup(c, 070000u, const_lbl(c, 0xFF));
         emit_ts(c, R_RHS);
         emit(c, OP_CS(R_RHS));
@@ -1636,7 +1779,7 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit(c, OP_CA(R_T2));
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_eq);
-        emit(c, OP_RETURN);
+        emit_leaf_return(c);
         bind_lbl(c, l_eq);
         emit(c, OP_CA(R_LHS));
         emit(c, OP_EXTEND);
@@ -1646,18 +1789,18 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_lp);
         bind_lbl(c, l_done);
         emit(c, OP_CA(AGC_REG_ZERO));
-        emit(c, OP_RETURN);
+        emit_leaf_return(c);
     }
 
     /* __rt_putstr: write NUL-terminated string at R_ARG0 to DNTM1 (CH 034) */
     if (c->need_putstr) {
         int l_lp = new_lbl(c), l_done = new_lbl(c);
         bind_lbl(c, c->lbl_putstr);
+        emit_leaf_enter(c);
         emit(c, OP_CA(R_ARG0));
         emit_ts(c, R_PTR);
         bind_lbl(c, l_lp);
-        emit(c, OP_INDEX(R_PTR));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_PTR);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_done);
         emit(c, OP_EXTEND);
@@ -1666,7 +1809,7 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_lp);
         bind_lbl(c, l_done);
         emit(c, OP_CA(AGC_REG_ZERO));
-        emit(c, OP_RETURN);
+        emit_leaf_return(c);
     }
 
     /* __rt_puts: putstr(R_ARG0) + '\n' */
@@ -1855,8 +1998,7 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_ts_safe(c, R_LHS); /* next arg reg addr */
 
         bind_lbl(c, l_lp);
-        emit(c, OP_INDEX(R_T2));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_T2);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_done);
         emit_ts_safe(c, R_RHS);
@@ -1873,8 +2015,7 @@ static void emit_runtime_helpers(agc_cg_t *c) {
 
         bind_lbl(c, l_fmt);
         emit(c, OP_INCR(R_T2));
-        emit(c, OP_INDEX(R_T2));
-        emit(c, OP_CA(0000u));
+        emit_load_reg(c, R_T2);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_done);
         emit_ts_safe(c, R_RHS);
@@ -1952,6 +2093,9 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit(c, OP_CA(AGC_REG_ZERO));
         emit(c, OP_RETURN);
     }
+
+    /* 上の部品が使うかどうか（far_ld）が決まったあとに */
+    if (c->banked) emit_far_helpers(c);
 }
 
 static bool is_rom_string_obj(const sgcc_obj_t *g) {
@@ -1971,10 +2115,13 @@ static const sgcc_greloc_t *find_greloc(const sgcc_obj_t *g, int byte_off) {
 static void emit_ginit_obj(agc_cg_t *c, const sgcc_obj_t *g, const sgcc_type_t *ty,
                            uint16_t ram_base, int byte_off) {
     if (!ty || c->err) return;
+    rom_split_if_full(c);
     uint16_t dst = (uint16_t)(ram_base + (uint16_t)byte_off);
-    const sgcc_greloc_t *rel = find_greloc(g, byte_off);
+    /* 配列・構造体の先頭の要素の番地を、全体の番地と取り違えない（要素ごとに見る） */
+    const bool aggregate = !is_scalar_ty(ty);
+    const sgcc_greloc_t *rel = aggregate ? NULL : find_greloc(g, byte_off);
     if (rel && rel->sym_name) {
-        agc_sym_t *s = find_sym_by_name(c, rel->sym_name, false);
+        const agc_sym_t *s = find_sym_by_name(c, rel->sym_name, false);
         if (!s) s = find_sym_by_name(c, rel->sym_name, true);
         if (!s) {
             cg_err(c, 0, "undefined global initializer symbol '%s'", rel->sym_name);
@@ -2147,31 +2294,212 @@ static bool agc_global_is_used(const sgcc_unit_t *unit, const agc_reach_t *reach
     return false;
 }
 
-static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag) {
+/* 初期値のある RAM の変数へ値を入れる */
+static void emit_ginit_all(agc_cg_t *c) {
+    for (int i = 0; i < c->n_syms && !c->err; i++) {
+        const sgcc_obj_t *g = c->syms[i].obj;
+        if (!c->syms[i].ram_addr || !g->has_init) continue;
+        if (g->init_data || g->init_relocs) {
+            emit_ginit_obj(c, g, g->ty, c->syms[i].ram_addr, 0);
+        } else if (g->init_ival != 0) {
+            emit_load_const(c, (int32_t)g->init_ival);
+            emit_ts(c, c->syms[i].ram_addr);
+        }
+    }
+}
+
+/* 関数 1 つ（c->syms[i]）を組む */
+static void gen_function(agc_cg_t *c, int i) {
+    const sgcc_obj_t *fn = c->syms[i].obj;
+
+    /* Assign local + param frame offsets (fn->params is in reverse declaration order) */
+    for (sgcc_obj_t *l = fn->locals; l; l = l->next) l->offset = 0;
+    for (sgcc_obj_t *p = fn->params; p; p = p->next) p->offset = 0;
+    int frame_sz = 0;
+    int nparams = 0;
+    const sgcc_obj_t *pobjs[R_MAX_ARGS];
+    for (sgcc_obj_t *l = fn->locals; l; l = l->next) {
+        int sz = (l->ty && l->ty->size > 0) ? l->ty->size : 2;
+        frame_sz += sz;
+        l->offset = frame_sz;
+    }
+    for (sgcc_obj_t *p = fn->params; p; p = p->next) {
+        if (nparams >= R_MAX_ARGS) {
+            cg_err(c, 0, "function '%s' has more than %d parameters",
+                   fn->name ? fn->name : "?", R_MAX_ARGS);
+            return;
+        }
+        if (p->offset == 0) {
+            int sz = (p->ty && p->ty->size > 0) ? p->ty->size : 2;
+            frame_sz += sz;
+            p->offset = frame_sz;
+        }
+        pobjs[nparams++] = p;
+    }
+
+    c->n_fn_lbls = 0;
+    c->n_sw_cases = 0;
+    c->cur_ret_lbl = new_lbl(c);
+    c->cur_is_variadic = (fn->ty && fn->ty->is_variadic);
+    c->cur_va_delta = 0;
+    int va_count = 0;
+    if (c->cur_is_variadic) {
+        va_count = (nparams < R_MAX_ARGS) ? (R_MAX_ARGS - nparams) : 1;
+        if (va_count > 8) va_count = 8;
+        frame_sz += va_count;
+        c->cur_va_delta = -(frame_sz - 1);
+    }
+
+    bind_lbl(c, c->syms[i].lbl);
+    /* Prologue: save Q, save FP, FP = SP, SP -= frame_sz */
+    emit(c, OP_CA(AGC_REG_Q));
+    emit_push(c);
+    emit(c, OP_CA(R_FP));
+    emit_push(c);
+    emit(c, OP_CA(R_SP));
+    emit_ts(c, R_FP);
+    if (frame_sz > 0) {
+        emit_fixup(c, 060000u, const_lbl(c, -frame_sz));
+        emit_ts(c, R_SP);
+    }
+    /* Copy incoming arguments R_ARG0.. into param frame slots (pobjs is reversed) */
+    for (int k = 0; k < nparams; k++) {
+        const sgcc_obj_t *po = pobjs[nparams - 1 - k];
+        emit_local_ptr(c, po);
+        emit(c, OP_CA((uint16_t)(R_ARG0 + (uint16_t)k)));
+        emit(c, OP_INDEX(R_PTR));
+        emit(c, OP_TS(0000u));
+    }
+    /* For variadic functions, spill remaining R_ARG[nparams..] into contiguous frame slots */
+    if (c->cur_is_variadic && va_count > 0) {
+        for (int j = 0; j < va_count; j++) {
+            int delta = c->cur_va_delta + j;
+            emit(c, OP_CA(R_FP));
+            if (delta != 0) emit_fixup(c, 060000u, const_lbl(c, delta));
+            emit_ts(c, R_PTR);
+            emit(c, OP_CA((uint16_t)(R_ARG0 + (uint16_t)(nparams + j))));
+            emit(c, OP_INDEX(R_PTR));
+            emit(c, OP_TS(0000u));
+        }
+    }
+
+    gen_stmt(c, fn->body);
+    emit(c, OP_CA(AGC_REG_ZERO));
+
+    /* Epilogue */
+    bind_lbl(c, c->cur_ret_lbl);
+    emit_ts(c, R_RES);
+    emit(c, OP_CA(R_FP));
+    emit_ts(c, R_SP);
+    emit_pop(c);
+    emit_ts(c, R_FP);
+    emit_pop(c);
+    emit_ts(c, AGC_REG_Q);
+    emit(c, OP_CA(R_RES));
+    emit(c, OP_RETURN);
+}
+
+/* 関数を自分の塊に組む。1 つの文が長くて 1 バンクからあふれたら、文の頭で空けて
+ * おく語数を増やして、その関数だけ組み直す */
+static void gen_function_banked(agc_cg_t *c, int i) {
+    static const uint16_t k_reserve[] = { 96u, 224u, 416u, 672u, 928u };
+    const uint32_t pc0 = c->pc;
+    const int lbls0 = c->n_lbls, fix0 = c->n_fixups, chunks0 = c->n_chunks;
+    for (size_t t = 0; t < sizeof k_reserve / sizeof k_reserve[0]; t++) {
+        c->reserve = k_reserve[t];
+        rom_open_chunk(c, AGC_CHUNK_CODE);
+        gen_function(c, i);
+        rom_close_chunk(c);
+        if (!c->err) {
+            c->lbls[c->syms[i].lbl].split = c->n_chunks - chunks0 > 1;
+            return;
+        }
+        if (!c->over) return;
+        c->over = false;
+        c->err = false;
+        c->pc = pc0;
+        c->n_lbls = lbls0;
+        c->n_fixups = fix0;
+        c->n_chunks = chunks0;
+        c->n_consts = 0;
+        c->n_aconsts = 0;
+        for (int k = 0; k < c->n_lbls; k++) c->lbls[k].stub_chunk = -1;
+    }
+    const sgcc_obj_t *fn = c->syms[i].obj;
+    cg_err(c, 0, "function '%s': one statement does not fit in a %u-word ROM bank",
+           fn->name ? fn->name : "?", AGC_BANK_WORDS);
+}
+
+/* 部品を固定の領域に組み、残りの塊をバンクへ置く。バンク 0..31 に入らなければ、
+ * スーパーバンク（32..35）も使う部品に組み替えてもう一度 */
+static bool rom_layout(agc_cg_t *c) {
+    const uint32_t pc0 = c->pc;
+    const int lbls0 = c->n_lbls, fix0 = c->n_fixups, chunks0 = c->n_chunks;
+    uint32_t total = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        c->use_super = pass == 1;
+        c->pc = pc0;
+        c->n_lbls = lbls0;
+        c->n_fixups = fix0;
+        c->n_chunks = chunks0;
+        rom_open_chunk(c, AGC_CHUNK_FIXED);
+        emit_runtime_helpers(c);
+        rom_close_chunk(c);
+        if (c->err) {
+            if (!c->over) return false;
+            c->err = false; /* over のままだと知らせが出ない */
+            cg_err(c, 0, "startup code and runtime do not fit in Fixed-Fixed 2048 words");
+            return false;
+        }
+        uint32_t fixed_words = rom_place_fixed(c);
+        if (fixed_words > AGC_ROM_MAX) {
+            cg_err(c, 0, "startup code and runtime do not fit in Fixed-Fixed 2048 words");
+            return false;
+        }
+        if (rom_place(c, fixed_words)) return true;
+        if (c->err) return false;
+    }
+    for (int i = 0; i < c->n_chunks; i++) total += c->chunks[i].len;
+    cg_err(c, 0, "program does not fit in the AGC ROM: %lu words of code and data "
+           "for %u banks of %u words (%u words)",
+           (unsigned long)total, AGC_ROM_BANKS, AGC_BANK_WORDS, AGC_ROM_WORDS);
+    return false;
+}
+
+static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag,
+                         bool banked) {
     memset(c, 0, sizeof *c);
     c->unit = unit;
     c->diag = diag;
+    c->banked = banked;
     c->ram_next = AGC_RAM_GLOB_START;
     c->break_lbl = -1;
     c->cont_lbl = -1;
 
-    c->lbl_push    = new_lbl(c);
-    c->lbl_pop     = new_lbl(c);
-    c->lbl_shl     = new_lbl(c);
-    c->lbl_shr     = new_lbl(c);
-    c->lbl_puts    = new_lbl(c);
-    c->lbl_putstr  = new_lbl(c);
-    c->lbl_putdec  = new_lbl(c);
-    c->lbl_putoct  = new_lbl(c);
-    c->lbl_puthex  = new_lbl(c);
-    c->lbl_printf  = new_lbl(c);
-    c->lbl_setjmp  = new_lbl(c);
-    c->lbl_longjmp = new_lbl(c);
-    c->lbl_memset  = new_lbl(c);
-    c->lbl_memcpy  = new_lbl(c);
-    c->lbl_strlen  = new_lbl(c);
-    c->lbl_strcpy  = new_lbl(c);
-    c->lbl_strcmp  = new_lbl(c);
+    c->lbl_push    = new_fixed_lbl(c);
+    c->lbl_pop     = new_fixed_lbl(c);
+    c->lbl_shl     = new_fixed_lbl(c);
+    c->lbl_shr     = new_fixed_lbl(c);
+    c->lbl_puts    = new_fixed_lbl(c);
+    c->lbl_putstr  = new_fixed_lbl(c);
+    c->lbl_putdec  = new_fixed_lbl(c);
+    c->lbl_putoct  = new_fixed_lbl(c);
+    c->lbl_puthex  = new_fixed_lbl(c);
+    c->lbl_printf  = new_fixed_lbl(c);
+    c->lbl_setjmp  = new_fixed_lbl(c);
+    c->lbl_longjmp = new_fixed_lbl(c);
+    c->lbl_memset  = new_fixed_lbl(c);
+    c->lbl_memcpy  = new_fixed_lbl(c);
+    c->lbl_strlen  = new_fixed_lbl(c);
+    c->lbl_strcpy  = new_fixed_lbl(c);
+    c->lbl_strcmp  = new_fixed_lbl(c);
+    c->lbl_farcall     = new_fixed_lbl(c);
+    c->lbl_farcall_s   = new_fixed_lbl(c);
+    c->lbl_farcall_ind = new_fixed_lbl(c);
+    c->lbl_farjmp      = new_fixed_lbl(c);
+    c->lbl_farjmp_s    = new_fixed_lbl(c);
+    c->lbl_far_ld      = new_fixed_lbl(c);
+    if (c->err) return false;
 
     /* Compute functions reachable from main() (and global initializers) */
     agc_reach_t reach = { 0 };
@@ -2221,121 +2549,55 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
     free(reach.fns);
 
     /* 1. Startup vector at 04000 (GOJAM) */
+    rom_open_chunk(c, AGC_CHUNK_FIXED);
     emit(c, OP_INHINT);
     emit_load_const(c, (int32_t)AGC_STACK_TOP);
     emit_ts(c, R_SP);
     emit_ts(c, R_FP);
 
     /* Copy initialized RAM globals */
-    for (int i = 0; i < c->n_syms && !c->err; i++) {
-        const sgcc_obj_t *g = c->syms[i].obj;
-        if (!c->syms[i].ram_addr || !g->has_init) continue;
-        if (g->init_data || g->init_relocs) {
-            emit_ginit_obj(c, g, g->ty, c->syms[i].ram_addr, 0);
-        } else if (g->init_ival != 0) {
-            emit_load_const(c, (int32_t)g->init_ival);
-            emit_ts(c, c->syms[i].ram_addr);
+    int l_ginit = -1;
+    if (!banked) {
+        emit_ginit_all(c);
+    } else {
+        for (int i = 0; i < c->n_syms && l_ginit < 0; i++) {
+            if (c->syms[i].ram_addr && c->syms[i].obj->has_init) l_ginit = new_lbl(c);
         }
+        if (l_ginit >= 0) emit_pair(c, AGC_FIX_FARCALL, l_ginit);
     }
 
     /* Call main(), halt with return value via EMUHALT (CH 077) */
-    emit_fixup(c, 000000u, main_lbl);
+    if (banked) emit_pair(c, AGC_FIX_FARCALL, main_lbl);
+    else emit_fixup(c, 000000u, main_lbl);
     emit(c, OP_EXTEND);
     emit(c, EXT_WRITE(AGC_CH_EMUHALT));
     int l_halt = new_lbl(c);
     bind_lbl(c, l_halt);
     emit_fixup(c, 010000u, l_halt);
 
+    if (banked) {
+        rom_close_chunk(c);
+        if (l_ginit >= 0) {
+            c->reserve = 32u;
+            rom_open_chunk(c, AGC_CHUNK_CODE);
+            bind_lbl(c, l_ginit);
+            int first = c->n_chunks;
+            emit_leaf_enter(c);
+            emit_ginit_all(c);
+            emit(c, OP_CA(R_LEAFQ));
+            emit_ts(c, AGC_REG_Q);
+            emit(c, OP_RETURN);
+            rom_close_chunk(c);
+            if (!c->err) c->lbls[l_ginit].split = c->n_chunks > first;
+        }
+    }
+
     /* 2. Compile all reachable defined functions */
     for (int i = 0; i < c->n_syms && !c->err; i++) {
         const sgcc_obj_t *fn = c->syms[i].obj;
         if (!fn || !fn->is_func || !fn->is_defined) continue;
-
-        /* Assign local + param frame offsets (fn->params is in reverse declaration order) */
-        for (sgcc_obj_t *l = fn->locals; l; l = l->next) l->offset = 0;
-        for (sgcc_obj_t *p = fn->params; p; p = p->next) p->offset = 0;
-        int frame_sz = 0;
-        int nparams = 0;
-        const sgcc_obj_t *pobjs[R_MAX_ARGS];
-        for (sgcc_obj_t *l = fn->locals; l; l = l->next) {
-            int sz = (l->ty && l->ty->size > 0) ? l->ty->size : 2;
-            frame_sz += sz;
-            l->offset = frame_sz;
-        }
-        for (sgcc_obj_t *p = fn->params; p; p = p->next) {
-            if (nparams >= R_MAX_ARGS) {
-                cg_err(c, 0, "function '%s' has more than %d parameters",
-                       fn->name ? fn->name : "?", R_MAX_ARGS);
-                return false;
-            }
-            if (p->offset == 0) {
-                int sz = (p->ty && p->ty->size > 0) ? p->ty->size : 2;
-                frame_sz += sz;
-                p->offset = frame_sz;
-            }
-            pobjs[nparams++] = p;
-        }
-
-        c->n_fn_lbls = 0;
-        c->n_sw_cases = 0;
-        c->cur_ret_lbl = new_lbl(c);
-        c->cur_is_variadic = (fn->ty && fn->ty->is_variadic);
-        c->cur_va_delta = 0;
-        int va_count = 0;
-        if (c->cur_is_variadic) {
-            va_count = (nparams < R_MAX_ARGS) ? (R_MAX_ARGS - nparams) : 1;
-            if (va_count > 8) va_count = 8;
-            frame_sz += va_count;
-            c->cur_va_delta = -(frame_sz - 1);
-        }
-
-        bind_lbl(c, c->syms[i].lbl);
-        /* Prologue: save Q, save FP, FP = SP, SP -= frame_sz */
-        emit(c, OP_CA(AGC_REG_Q));
-        emit_push(c);
-        emit(c, OP_CA(R_FP));
-        emit_push(c);
-        emit(c, OP_CA(R_SP));
-        emit_ts(c, R_FP);
-        if (frame_sz > 0) {
-            emit_fixup(c, 060000u, const_lbl(c, -frame_sz));
-            emit_ts(c, R_SP);
-        }
-        /* Copy incoming arguments R_ARG0.. into param frame slots (pobjs is reversed) */
-        for (int k = 0; k < nparams; k++) {
-            const sgcc_obj_t *po = pobjs[nparams - 1 - k];
-            emit_local_ptr(c, po);
-            emit(c, OP_CA((uint16_t)(R_ARG0 + (uint16_t)k)));
-            emit(c, OP_INDEX(R_PTR));
-            emit(c, OP_TS(0000u));
-        }
-        /* For variadic functions, spill remaining R_ARG[nparams..] into contiguous frame slots */
-        if (c->cur_is_variadic && va_count > 0) {
-            for (int j = 0; j < va_count; j++) {
-                int delta = c->cur_va_delta + j;
-                emit(c, OP_CA(R_FP));
-                if (delta != 0) emit_fixup(c, 060000u, const_lbl(c, delta));
-                emit_ts(c, R_PTR);
-                emit(c, OP_CA((uint16_t)(R_ARG0 + (uint16_t)(nparams + j))));
-                emit(c, OP_INDEX(R_PTR));
-                emit(c, OP_TS(0000u));
-            }
-        }
-
-        gen_stmt(c, fn->body);
-        emit(c, OP_CA(AGC_REG_ZERO));
-
-        /* Epilogue */
-        bind_lbl(c, c->cur_ret_lbl);
-        emit_ts(c, R_RES);
-        emit(c, OP_CA(R_FP));
-        emit_ts(c, R_SP);
-        emit_pop(c);
-        emit_ts(c, R_FP);
-        emit_pop(c);
-        emit_ts(c, AGC_REG_Q);
-        emit(c, OP_CA(R_RES));
-        emit(c, OP_RETURN);
+        if (banked) gen_function_banked(c, i);
+        else gen_function(c, i);
     }
 
     if (c->err) return false;
@@ -2345,50 +2607,45 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
         c->need_push = true;
         c->need_pop = true;
     }
-    emit_runtime_helpers(c);
+    if (!banked) emit_runtime_helpers(c);
 
     /* 4. Emit ROM string literals */
     for (int i = 0; i < c->n_syms && !c->err; i++) {
         if (!c->syms[i].is_rom_str) continue;
         const sgcc_obj_t *g = c->syms[i].obj;
+        bool add_nul = g->init_len == 0 || g->init_data[g->init_len - 1] != 0;
+        if (banked) {
+            if (g->init_len + (add_nul ? 1 : 0) >= (int)AGC_BANK_WORDS) {
+                cg_err(c, 0, "a string literal of %d characters does not fit in a %u-word ROM bank",
+                       g->init_len, AGC_BANK_WORDS);
+                break;
+            }
+            rom_open_chunk(c, AGC_CHUNK_DATA);
+        }
         bind_lbl(c, c->syms[i].lbl);
         for (int k = 0; k < g->init_len; k++) {
             emit(c, (uint16_t)(uint8_t)g->init_data[k]);
         }
-        if (g->init_len == 0 || g->init_data[g->init_len - 1] != 0) {
-            emit(c, 0u);
-        }
-    }
-
-    /* 5. Emit constant pool and ROM address constants */
-    for (int i = 0; i < c->n_consts && !c->err; i++) {
-        bind_lbl(c, c->consts[i].lbl);
-        emit(c, c->consts[i].w15);
-    }
-    for (int i = 0; i < c->n_aconsts && !c->err; i++) {
-        bind_lbl(c, c->aconsts[i].lbl);
-        emit_fixup(c, 0xFFFFu, c->aconsts[i].target_lbl);
+        if (add_nul) emit(c, 0u);
+        if (banked) rom_close_chunk(c);
     }
     if (c->err) return false;
 
-    /* 6. Apply all fixups */
-    for (int i = 0; i < c->n_fixups; i++) {
-        int addr = c->lbls[c->fixups[i].lbl].addr;
-        if (addr < 0) {
-            cg_err(c, 0, "unresolved internal label %d", c->fixups[i].lbl);
-            return false;
-        }
-        uint16_t idx = c->fixups[i].rom_idx;
-        if (c->fixups[i].base_op == 0xFFFFu) {
-            c->rom[idx] = (uint16_t)(addr & 077777u);
-        } else {
-            c->rom[idx] = (uint16_t)(c->fixups[i].base_op | ((uint16_t)addr & 07777u));
-        }
+    /* 5. Close the last chunk (constant pool), place every chunk, resolve labels */
+    if (banked) {
+        if (!rom_layout(c)) return false;
+    } else {
+        rom_close_chunk(c);
+        if (c->err) return false;
+        (void)rom_place_fixed(c);
     }
-    return true;
+    return rom_resolve(c) && rom_build_image(c);
 }
 
 static void free_cg(agc_cg_t *c) {
+    free(c->rom);
+    free(c->img);
+    free(c->chunks);
     free(c->lbls);
     free(c->fixups);
     free(c->consts);
@@ -2398,31 +2655,88 @@ static void free_cg(agc_cg_t *c) {
     free(c->sw_cases);
 }
 
+/* 固定の領域（2,048 語）に収まればそのまま、収まらなければ 36 バンクに分けて組む */
+static bool compile_program(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag) {
+    if (compile_unit(c, unit, diag, false)) return true;
+    if (!c->over) return false;
+    free_cg(c);
+    return compile_unit(c, unit, diag, true);
+}
+
+/* 1 語を実機の ROM（ロープ）の形にする: 上 15 ビットがデータ、最下位が奇数パリティ */
+static uint16_t agc_rope_word(uint16_t w15) {
+    unsigned int p = 1u;
+    for (unsigned int b = 0; b < 15u; b++) p ^= (w15 >> b) & 1u;
+    return (uint16_t)((w15 << 1) | p);
+}
+
 static bool tagc_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                            const char *out_path, sgcc_diag_t *diag) {
-    (void)opts;
     agc_cg_t *cg = (agc_cg_t *)calloc(1, sizeof(agc_cg_t));
     if (!cg) {
         sgcc_error(diag, NULL, 0, "agc: out of memory");
         return false;
     }
-    bool ok = compile_unit(cg, unit, diag);
+    bool ok = compile_program(cg, unit, diag);
     if (ok) {
         FILE *fp = fopen(out_path, "wb");
         if (!fp) {
             sgcc_error(diag, NULL, 0, "agc: cannot open '%s' for writing", out_path);
             ok = false;
         } else {
-            for (uint32_t i = 0; i < cg->pc; i++) {
-                uint8_t b[2] = { (uint8_t)(cg->rom[i] >> 8), (uint8_t)(cg->rom[i] & 0xFFu) };
+            /* 既定は使った所まで。rope は実機の大きさ（36,864 語）を丸ごと */
+            const bool rope = opts && opts->agc_rope;
+            const uint32_t n = rope ? AGC_ROM_WORDS : cg->img_words;
+            for (uint32_t i = 0; i < n; i++) {
+                /* ちょうど 36,864 語の flat は、読む側がバンク 0 から順とみなす */
+                uint32_t at = i;
+                if (!rope && n == AGC_ROM_WORDS) {
+                    at = rom_slot_bank(i / AGC_BANK_WORDS) * AGC_BANK_WORDS + i % AGC_BANK_WORDS;
+                }
+                uint16_t w = rope ? agc_rope_word(cg->img[at]) : cg->img[at];
+                const uint8_t b[2] = { (uint8_t)(w >> 8), (uint8_t)(w & 0xFFu) };
                 if (fwrite(b, 1, 2, fp) != 2) { ok = false; break; }
             }
-            fclose(fp);
+            if (fclose(fp) != 0) ok = false;
+            if (!ok) sgcc_error(diag, NULL, 0, "agc: write error on '%s'", out_path);
         }
     }
     free_cg(cg);
     free(cg);
     return ok;
+}
+
+/* バンク 1 つ（slot = 書き出す順）の語を、逆アセンブルの注記つきで書く */
+static void emit_asm_bank(const agc_cg_t *cg, uint32_t slot, FILE *out) {
+    const uint32_t bank = rom_slot_bank(slot);
+    const uint16_t *w = &cg->img[slot * AGC_BANK_WORDS];
+    const unsigned int org = rom_addr12(bank * AGC_BANK_WORDS);
+    uint8_t bytes[4] = { 0 };
+    uint32_t n = cg->img_words - slot * AGC_BANK_WORDS; /* 最後のバンクは使った所まで */
+
+    if (n > AGC_BANK_WORDS) {
+        n = AGC_BANK_WORDS;
+        while (n > 0u && w[n - 1u] == 0u) n--;
+    }
+    if (n == 0u) return;
+    if (slot == 0u) fprintf(out, "        SETLOC  04000\n");
+    else fprintf(out, "        BANK    %02o\n", (unsigned)bank);
+    for (uint32_t i = 0; i < n;) {
+        uint32_t pair = (i + 1u < n) ? 2u : 1u;
+        for (uint32_t k = 0; k < pair; k++) {
+            bytes[k * 2u]      = (uint8_t)(w[i + k] >> 8);
+            bytes[k * 2u + 1u] = (uint8_t)(w[i + k] & 0xFFu);
+        }
+        fdis_insn_t ins;
+        fdis_decode(FDIS_AGC, bytes, pair * 2u, i * 2u, &ins);
+        uint32_t len = (ins.len == 4u) ? 2u : 1u;
+        for (uint32_t k = 0; k < len; k++) {
+            fprintf(out, "        OCT     %05o           # ", (unsigned)w[i + k]);
+            if (slot > 1u) fprintf(out, "%02o,", (unsigned)bank);
+            fprintf(out, k == 0u ? "%04o: %s\n" : "%04o:\n", org + (unsigned)(i + k), ins.text);
+        }
+        i += len;
+    }
 }
 
 static bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
@@ -2433,30 +2747,12 @@ static bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         sgcc_error(diag, NULL, 0, "agc: out of memory");
         return false;
     }
-    bool ok = compile_unit(cg, unit, diag);
+    bool ok = compile_program(cg, unit, diag);
     if (ok && out) {
-        fprintf(out, "# sgcc Apollo AGC Block II assembly (%lu words)\n", (unsigned long)cg->pc);
-        fprintf(out, "        SETLOC  04000\n");
-        uint8_t *bytes = (uint8_t *)malloc(cg->pc * 2u);
-        if (bytes) {
-            for (uint32_t i = 0; i < cg->pc; i++) {
-                bytes[i * 2u]      = (uint8_t)(cg->rom[i] >> 8);
-                bytes[i * 2u + 1u] = (uint8_t)(cg->rom[i] & 0xFFu);
-            }
-            for (uint32_t i = 0; i < cg->pc * 2u;) {
-                fdis_insn_t ins;
-                fdis_decode(FDIS_AGC, bytes + i, cg->pc * 2u - i, i, &ins);
-                uint32_t n = ins.len ? ins.len : 2u;
-                uint16_t w = cg->rom[i / 2u];
-                fprintf(out, "        OCT     %05o           # %04o: %s\n",
-                        (unsigned)w, (unsigned)(AGC_ROM_BASE + i / 2u), ins.text);
-                if (n == 4u && (i / 2u + 1u) < cg->pc) {
-                    fprintf(out, "        OCT     %05o           # %04o:\n",
-                            (unsigned)cg->rom[i / 2u + 1u], (unsigned)(AGC_ROM_BASE + i / 2u + 1u));
-                }
-                i += n;
-            }
-            free(bytes);
+        fprintf(out, "# sgcc Apollo AGC Block II assembly (%lu of %u ROM words)\n",
+                (unsigned long)cg->rom_used, AGC_ROM_WORDS);
+        for (uint32_t slot = 0; slot * AGC_BANK_WORDS < cg->img_words; slot++) {
+            emit_asm_bank(cg, slot, out);
         }
     }
     free_cg(cg);
