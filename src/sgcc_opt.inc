@@ -38,8 +38,9 @@ static bool opt_is_num(const sgcc_node_t *n) {
 }
 
 // 型の幅と符号に合わせて値を直す
-static int64_t opt_norm(const sgcc_type_t *t, int64_t v) {
+static int64_t opt_norm(const opt_ctx_t *c, const sgcc_type_t *t, int64_t v) {
     if (t->kind == TY_BOOL) return (v != 0);
+    if (c->ones_comp && t->is_unsigned && (t->size > 1)) return (v & 0x3FFF); // AGC の符号なしは 14 ビット
     const int bits = (t->size * 8);
     if (bits >= 64) return v;
     const uint64_t mask = ((1ull << bits) - 1u);
@@ -52,7 +53,7 @@ static sgcc_node_t *opt_num(opt_ctx_t *c, sgcc_type_t *ty, int64_t v, int line) 
     sgcc_node_t *n = opt_new(c, ND_NUM, line);
     if (n == NULL) return NULL;
     n->ty = ty;
-    n->ival = opt_norm(ty, v);
+    n->ival = opt_norm(c, ty, v);
     return n;
 }
 
@@ -73,6 +74,12 @@ static sgcc_node_t *opt_cast(opt_ctx_t *c, sgcc_node_t *x, sgcc_type_t *ty) {
     n->ty = ty;
     n->lhs = x;
     return n;
+}
+
+// 変換 x を飛ばして ty へ直に変えても同じ値か。1 の補数では、負の数を符号なしにすると
+// 別の値（16384 を足した値）になり、符号つきに戻しても元に戻らない
+static bool opt_cast_is_moot(const opt_ctx_t *c, const sgcc_node_t *x, const sgcc_type_t *ty) {
+    return ((!c->ones_comp) || (!x->ty->is_unsigned) || ty->is_unsigned);
 }
 
 // 呼び出し・代入などを含まない（メモリは読むかもしれない）
@@ -360,7 +367,7 @@ static bool opt_fold2(const opt_ctx_t *c, const sgcc_node_t *n, int64_t *out) {
     if ((n->kind == ND_SHL) || (n->kind == ND_SHR)) {
         const int bits = (n->ty->size * 8);
         if ((r->ival < 0) || (r->ival >= bits)) return false;
-        const int64_t v = opt_norm(n->ty, l->ival);
+        const int64_t v = opt_norm(c, n->ty, l->ival);
         if (c->ones_comp && (v < 0)) return false;
         if (n->kind == ND_SHL) {
             *out = (int64_t)((uint64_t)v << r->ival);
@@ -373,7 +380,7 @@ static bool opt_fold2(const opt_ctx_t *c, const sgcc_node_t *n, int64_t *out) {
     }
     sgcc_type_t t;
     opt_common(c, l->ty, r->ty, &t);
-    const int64_t a = opt_norm(&t, l->ival), b = opt_norm(&t, r->ival);
+    const int64_t a = opt_norm(c, &t, l->ival), b = opt_norm(c, &t, r->ival);
     const uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
     if (c->ones_comp && ((a < 0) || (b < 0)) &&
         ((n->kind == ND_BITAND) || (n->kind == ND_BITOR) || (n->kind == ND_BITXOR))) return false;
@@ -465,14 +472,14 @@ static sgcc_node_t *opt_binary(opt_ctx_t *c, sgcc_node_t *n) {
     }
     if (!li) return n;
     const int64_t k = r->ival;
-    const int64_t ones = opt_norm(n->ty, -1);
+    const int64_t ones = opt_norm(c, n->ty, -1);
     switch (n->kind) {
     case ND_ADD: case ND_SUB: case ND_BITOR: case ND_BITXOR: case ND_SHL: case ND_SHR:
         if (k == 0) return opt_cast(c, l, n->ty);
         break;
     case ND_BITAND:
         // 1 の補数の -1 は、いちばん下のビットが 0
-        if ((opt_norm(n->ty, k) == ones) && ((!c->ones_comp) || n->ty->is_unsigned)) {
+        if ((opt_norm(c, n->ty, k) == ones) && ((!c->ones_comp) || n->ty->is_unsigned)) {
             return opt_cast(c, l, n->ty);
         }
         if ((k == 0) && opt_pure(l)) return opt_num(c, n->ty, 0, n->line);
@@ -490,7 +497,7 @@ static sgcc_node_t *opt_binary(opt_ctx_t *c, sgcc_node_t *n) {
     case ND_MUL: {
         if (k == 1) return opt_cast(c, l, n->ty);
         if ((k == 0) && opt_pure(l)) return opt_num(c, n->ty, 0, n->line);
-        const int s = opt_log2(n->ty, opt_norm(n->ty, k));
+        const int s = opt_log2(n->ty, opt_norm(c, n->ty, k));
         if ((s > 0) && c->fold_mul && (n->ty->size <= 4)) {
             sgcc_node_t *m = opt_num(c, sgcc_ty_int(c->u, false), s, n->line);
             if (m != NULL) {
@@ -503,7 +510,7 @@ static sgcc_node_t *opt_binary(opt_ctx_t *c, sgcc_node_t *n) {
     }
     case ND_DIV: {
         if (k == 1) return opt_cast(c, l, n->ty);
-        const int s = opt_log2(n->ty, opt_norm(n->ty, k));
+        const int s = opt_log2(n->ty, opt_norm(c, n->ty, k));
         if ((s > 0) && n->ty->is_unsigned && (n->ty->size <= 4)) {
             sgcc_node_t *m = opt_num(c, sgcc_ty_int(c->u, false), s, n->line);
             if (m != NULL) {
@@ -515,7 +522,7 @@ static sgcc_node_t *opt_binary(opt_ctx_t *c, sgcc_node_t *n) {
         break;
     }
     case ND_MOD: {
-        const int64_t d = opt_norm(n->ty, k);
+        const int64_t d = opt_norm(c, n->ty, k);
         if (n->ty->is_unsigned && (opt_log2(n->ty, d) >= 0) && (n->ty->size <= 4)) {
             sgcc_node_t *m = opt_num(c, n->ty, (d - 1), n->line);
             if (m != NULL) {
@@ -761,7 +768,7 @@ static sgcc_node_t *opt_expr(opt_ctx_t *c, sgcc_node_t *n) {
         if (opt_is_int(n->ty) && (n->ty->kind != TY_BOOL) && (l->kind == ND_CAST) &&
             opt_is_int(l->ty) && (l->ty->kind != TY_BOOL) && (l->lhs != NULL) &&
             opt_is_int(l->lhs->ty) && (n->ty->size <= l->ty->size) &&
-            (n->ty->size <= l->lhs->ty->size)) {
+            (n->ty->size <= l->lhs->ty->size) && opt_cast_is_moot(c, l, n->ty)) {
             n->lhs = l->lhs;
         }
         return n;
@@ -771,10 +778,8 @@ static sgcc_node_t *opt_expr(opt_ctx_t *c, sgcc_node_t *n) {
         n->lhs = opt_expr(c, n->lhs);
         if (opt_is_num(n->lhs) && opt_is_int(n->ty)) {
             const int64_t v = n->lhs->ival;
-            if (c->ones_comp && (n->kind == ND_BITNOT) && (!n->ty->is_unsigned)) {
-                // ~v は -v。~0 は「負の 0」で、数では表せない
-                return ((v == 0) ? n : opt_num(c, n->ty, -v, n->line));
-            }
+            // 1 の補数では ~7 は -7 だが、ビットの並びとして使うので、まとめずに生成器へ渡す
+            if (c->ones_comp && (n->kind == ND_BITNOT) && (!n->ty->is_unsigned)) return n;
             return opt_num(c, n->ty,
                            ((n->kind == ND_NEG) ? (int64_t)(0u - (uint64_t)v) : ~v), n->line);
         }
@@ -830,7 +835,8 @@ static sgcc_node_t *opt_expr(opt_ctx_t *c, sgcc_node_t *n) {
             opt_is_int(n->rhs->ty) && (n->rhs->ty->kind != TY_BOOL) &&
             opt_is_int(n->rhs->lhs->ty) && (n->lhs->kind != ND_MEMBER) &&
             (n->lhs->ty->size <= n->rhs->ty->size) &&
-            (n->lhs->ty->size <= n->rhs->lhs->ty->size)) {
+            (n->lhs->ty->size <= n->rhs->lhs->ty->size) &&
+            opt_cast_is_moot(c, n->rhs, n->lhs->ty)) {
             n->rhs = n->rhs->lhs;
         }
         return n;

@@ -180,28 +180,9 @@ static sgcc_node_t *low_bf_write(low_ctx_t *c, sgcc_node_t *n, bool need_value) 
     if (m->ty->kind == TY_BOOL) rv = low_cast(c, m->ty, rv);
     sgcc_node_t *first = low_stmt(c, low_bin(c, ND_ASSIGN, ut, low_var(c, t, line),
                                              low_cast(c, ut, rv), line));
-    sgcc_node_t *adj = NULL;
-    if (strncmp(c->u->target->name, "agc", 3) == 0 &&
-        !m->ty->is_unsigned && m->ty->kind != TY_BOOL) {
-        /* 1's complement: negative values differ by 1 in low bits vs 2's complement */
-        sgcc_type_t *st = sgcc_ty_int(c->u, false);
-        sgcc_node_t *cond = low_bin(c, ND_LT, st, low_cast(c, st, low_var(c, t, line)),
-                                    low_num(c, st, 0, line), line);
-        sgcc_node_t *add1 = low_bin(c, ND_ADD, st, low_cast(c, st, low_var(c, t, line)),
-                                    low_num(c, st, 1, line), line);
-        sgcc_node_t *sel = low_node(c, ND_COND, line);
-        if (sel) {
-            sel->cond = cond;
-            sel->then_br = low_cast(c, ut, add1);
-            sel->else_br = low_var(c, t, line);
-            sel->ty = ut;
-            adj = low_stmt(c, low_bin(c, ND_ASSIGN, ut, low_var(c, t, line), sel, line));
-        }
-    }
     sgcc_node_t *tail = low_set_ptr(c, p, mem);
     if ((first == NULL) || (tail == NULL)) return n;
-    if (adj != NULL) { first->next = adj; adj->next = tail; }
-    else first->next = tail;
+    first->next = tail;
     const uint64_t field = ((((uint64_t)1 << w) - 1u) << bo);
     const int bytes = ((bo + w + 7) / 8);
     for (int k = 0; k < bytes; k++) {

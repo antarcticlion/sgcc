@@ -11,8 +11,8 @@ SGCC(1)                   sgnano ユーザーコマンド                     SG
     実行ファイルを生成します。既定のターゲットは m33-sgx（ARM
     Cortex-M33 Thumb-2 -> .sgx）です。x86 の DOS .COM、6502/65C02 の
     CP/M-65 再配置可能 .COM、Z80 の CP/M-80 .COM、Motorola 68000 の
-    各形式（フラット、Human68k .X、CP/M-68K .68K、OS-9/68K モジュール）
-    も生成できます。
+    各形式（フラット、Human68k .X、CP/M-68K .68K、OS-9/68K モジュール）、
+    Apollo Guidance Computer Block II の像（.agc）も生成できます。
 
     ターゲットに依存しないフロントエンド（C99 プリプロセッサ、字句・
     構文・型の解析）と、組み込みの C99 標準ヘッダ 24 本、comrun の
@@ -24,11 +24,14 @@ SGCC(1)                   sgnano ユーザーコマンド                     SG
 オプション
     -o <file>             出力ファイル名（既定: a.sgx / a.com / a.bin）
     --target=<name>       ターゲット: m33-sgx（既定）、x86、6502、z80、
-                          68000、68000-human、68000-cpm、68000-os9
+                          68000、68000-human、68000-cpm、68000-os9、
+                          agc、agc-64k
     --cpu=<name>          x86: 8086（既定）、186、286
                           6502: 6502（既定）、65c02
                           z80: z80、68000: 68000
     --fpu=<name>          x86 のみ: none（既定）、8087、287
+    --fmt=<name>          agc のみ: flat（既定、使った所まで）、vagc
+                          （36 バンクを丸ごと、パリティつきのロープの像）
     -T <script>           GNU ld 風のリンカースクリプト（フラット形式のみ）
     --linker-script <script>
     --list-targets        ターゲット一覧を表示
@@ -47,6 +50,10 @@ SGCC(1)                   sgnano ユーザーコマンド                     SG
     68000-human  Human68k .X（別名 human68k / x68000）
     68000-cpm    CP/M-68K .68K（別名 cpm68k / cpm-68k）
     68000-os9    OS-9/68K プログラムモジュール（別名 os9）
+    agc          Apollo Guidance Computer Block II -> .agc（ROM 36 バンク、
+                 36,864 語。別名 block2 / apollo）
+    agc-64k      Block II を ROM・RAM とも 64K 語に広げたもの（comrun の
+                 エミュレータ用）-> .agc（別名 agc64k / block2-64k）
 
 制限
     x86 は .COM だけを出力します（MZ/NE/PE なし、8086/186/286 まで）。
@@ -55,6 +62,10 @@ SGCC(1)                   sgnano ユーザーコマンド                     SG
     指定すれば x87 の float/double に対応し、printf は整数と文字列だけ
     （%f/%g なし）、malloc とファイル I/O はスタブです。出力は各ターゲット
     の番地空間と形式の範囲に限られます。
+
+    agc は 15 ビットの 1 の補数の機械です。int は 1 語（-16383〜16383）、
+    unsigned int は 14 ビット（UINT_MAX は 16383）、long は int と同じ大きさ、
+    float・double・long long は使えず、呼び出しの引数は 16 語までです。docs/notes/sgcc_agc.md を見てください。
 
 関連
     sgas(1), comrun(1), make(1), man(1)

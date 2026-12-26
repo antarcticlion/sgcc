@@ -279,6 +279,7 @@ static void emit_far_helpers(agc_cg_t *c) {
 
 /* 大きい塊から順に、入る最初のバンクへ置く。置けなければ偽 */
 static bool rom_place(agc_cg_t *c, uint32_t fixed_words) {
+    c->low_full = false;
     static const uint8_t k_order[4] = { 2u, 3u, 0u, 1u };
     uint16_t used[AGC_X_ROM_BANKS] = { 0 };
     int n_banks = c->use_super ? (int)rom_max_banks(c) : 32;
@@ -332,7 +333,10 @@ static bool rom_place(agc_cg_t *c, uint32_t fixed_words) {
             ch->off = used[b];
             used[b] = (uint16_t)(used[b] + ch->len);
         }
-        if (ch->bank < 0) ok = false;
+        if (ch->bank < 0) {
+            ok = false;
+            c->low_full = ch->kind == AGC_CHUNK_DATA || ch->no_super;
+        }
     }
     free(ord);
     return ok;

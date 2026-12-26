@@ -233,6 +233,7 @@ typedef struct {
     bool ext;       /* 64K 語の拡張 */
     bool banked;    /* 36 バンクに分ける */
     bool use_super; /* バンク 32..35 も使う */
+    bool low_full;       /* 先頭の 32 バンクにしか置けないものが入りきらなかった */
     bool over;      /* 収まらなかった（組み直せば入るかもしれない） */
     uint32_t reserve; /* 文の頭で空けておく語数 */
     int scan_mark;
@@ -282,6 +283,7 @@ typedef struct {
     /* Built-in helper labels & usage flags */
     int lbl_push, lbl_pop;
     int lbl_shl, lbl_shr;
+    int lbl_canon, lbl_neg, lbl_tou;
     int lbl_puts, lbl_putstr, lbl_putdec, lbl_putoct, lbl_puthex, lbl_printf;
     int lbl_setjmp, lbl_longjmp;
     int lbl_memset, lbl_memcpy, lbl_strlen, lbl_strcpy, lbl_strcmp;
@@ -289,6 +291,7 @@ typedef struct {
     int lbl_farcall_s[4], lbl_farjmp_s[4]; /* FEB 4..7（実機は 4 だけ） */
     bool need_push, need_pop;
     bool need_shl, need_shr;
+    bool need_canon, need_tou;
     bool need_puts, need_putstr, need_putdec, need_putoct, need_puthex, need_printf;
     bool need_setjmp, need_longjmp;
     bool need_memset, need_memcpy, need_strlen, need_strcpy, need_strcmp;
@@ -452,6 +455,25 @@ static void emit_push(agc_cg_t *c) {
 static void emit_pop(agc_cg_t *c) {
     c->need_pop = true;
     emit_fixup(c, 000000u, c->lbl_pop);
+}
+
+/* 計算の結果（A）の -0 を +0 に揃える。1 の補数では 5 + (-5) が -0（全部 1）になり、
+ * そのままではビット演算や添字の計算で 0 と違う値になる。~0 のようにビット演算で
+ * 作った -0 には使わない（C の規格の 6.2.6.2 と同じ分け方） */
+static void emit_canon(agc_cg_t *c) {
+    c->need_canon = true;
+    emit_fixup(c, 000000u, c->lbl_canon);
+}
+
+/* 足し算の結果（A。あふれているかもしれない）を値にする。nonneg = 足した両方が 0 以上。
+ * そのときは -0 にならない。あふれは TS が捨てるので、符号なしの折り返しにもなる */
+static void emit_sum_result(agc_cg_t *c, bool nonneg) {
+    if (nonneg) {
+        emit_ts_safe(c, R_T0);
+        emit(c, OP_CA(R_T0));
+        return;
+    }
+    emit_canon(c);
 }
 
 static agc_sym_t *find_sym_by_obj(agc_cg_t *c, const sgcc_obj_t *o) {
@@ -674,18 +696,6 @@ static void emit_store_indirect(agc_cg_t *c, const sgcc_type_t *ty) {
 }
 
 /* Check if AST node is a compile-time integer constant */
-static bool is_const_num(const sgcc_node_t *n, int32_t *out) {
-    if (!n) return false;
-    if (n->kind == ND_NUM) {
-        if (out) *out = (int32_t)n->ival;
-        return true;
-    }
-    if (n->kind == ND_CAST && n->lhs && n->lhs->kind == ND_NUM) {
-        if (out) *out = (int32_t)n->lhs->ival;
-        return true;
-    }
-    return false;
-}
 
 static bool is_agc_builtin_name(const char *fn) {
     if (!fn) return false;
@@ -709,6 +719,172 @@ static bool is_agc_builtin_name(const char *fn) {
 static const sgcc_greloc_t *find_greloc(const sgcc_obj_t *g, int byte_off);
 static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n);
 
+/* 符号なしの整数の型（値は 14 ビットで、語の符号のビットはいつも 0）か */
+static bool is_uns_ty(const sgcc_type_t *t) {
+    return t && sgcc_ty_is_int(t) && t->is_unsigned && t->kind != TY_BOOL;
+}
+
+/* 符号なしのまま計算する型か（unsigned char は int に上がってから計算する） */
+static bool is_uint_op(const sgcc_type_t *t) {
+    return is_uns_ty(t) && t->kind != TY_CHAR;
+}
+
+/* 負（と -0）にならないと分かる整数の式か */
+static bool never_negative(const sgcc_node_t *n) {
+    if (!n || !n->ty || !sgcc_ty_is_int(n->ty)) return false;
+    if (n->ty->is_unsigned || n->ty->kind == TY_BOOL) return true;
+    switch (n->kind) {
+    case ND_NUM:
+        return n->ival >= 0;
+    case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
+    case ND_LOGNOT: case ND_LOGAND: case ND_LOGOR:
+        return true;
+    case ND_BITAND:
+        return never_negative(n->lhs) || never_negative(n->rhs);
+    case ND_ADD: case ND_MUL: case ND_DIV: case ND_BITOR: case ND_BITXOR:
+        return never_negative(n->lhs) && never_negative(n->rhs);
+    case ND_MOD: case ND_SHL: case ND_SHR: case ND_CAST:
+        return never_negative(n->lhs);
+    case ND_COND:
+        return never_negative(n->then_br) && never_negative(n->else_br);
+    default:
+        return false;
+    }
+}
+
+/* ~x の形の式か。値でなくビットの並びを使うつもりで書かれている */
+static const sgcc_node_t *as_bitnot(const sgcc_node_t *n) {
+    while (n && n->kind == ND_CAST && n->ty && n->lhs && n->lhs->ty && !is_uns_ty(n->ty) &&
+           sgcc_ty_is_int(n->ty) && n->ty->kind != TY_BOOL && sgcc_ty_is_int(n->lhs->ty)) n = n->lhs;
+    return n && n->kind == ND_BITNOT && !is_uint_op(n->ty) ? n : NULL;
+}
+
+/* 整数の値 v を ty の値にする（符号なしなら 2 の冪で割った余り） */
+static int32_t conv_const(const sgcc_type_t *ty, int32_t v) {
+    if (ty && ty->kind == TY_BOOL) return v != 0;
+    if (!is_uns_ty(ty)) return v;
+    return v & (ty->kind == TY_CHAR ? 0xFF : 037777);
+}
+
+/* 15 ビットの 1 語に書ける定数か。16384〜32767 は、語の並び（040000 など）を書いたものとみなす */
+static bool fits_word(int64_t v) {
+    return v >= -037777 && v <= 077777;
+}
+
+/* 1 語で表せない型か */
+static bool is_wide_ty(const sgcc_type_t *t) {
+    return t && (t->kind == TY_FLOAT || t->kind == TY_DOUBLE || t->kind == TY_COMPLEX || t->kind == TY_LLONG);
+}
+
+/* 1 語で表せない型と定数は、黙って違う答えにせず断る */
+static bool refuse_wide(agc_cg_t *c, const sgcc_node_t *n) {
+    if (n->kind == ND_NUM && sgcc_ty_is_int(n->ty) &&
+        (is_wide_ty(n->ty) || !n->ty->is_unsigned) && !fits_word(n->ival)) {
+        cg_err(c, n->line, "constant %lld does not fit in a 15-bit word", (long long)n->ival);
+        return true;
+    }
+    if (is_wide_ty(n->ty)) {
+        cg_err(c, n->line, n->ty->kind == TY_LLONG
+                   ? "long long is not supported (int and long are one 15-bit word)"
+                   : "floating point is not supported");
+        return true;
+    }
+    return false;
+}
+
+/* 大域変数の初期値（1 語）を、その型の値にする */
+static int32_t init_const(agc_cg_t *c, const sgcc_obj_t *g, const sgcc_type_t *ty, int32_t v) {
+    if (v != 0 && (is_wide_ty(ty) || (sgcc_ty_is_int(ty) && !ty->is_unsigned && ty->kind != TY_BOOL && !fits_word(v)))) {
+        cg_err(c, 0, "the initial value of '%s' does not fit in a 15-bit word", g->name ? g->name : "?");
+    }
+    return conv_const(ty, v);
+}
+
+static bool const_num_raw(const sgcc_node_t *n, int32_t *out) {
+    if (!n) return false;
+    if (n->kind == ND_NUM) {
+        if (out) *out = (int32_t)n->ival;
+        return true;
+    }
+    if (n->kind == ND_CAST && n->lhs && n->lhs->kind == ND_NUM) {
+        if (out) *out = conv_const(n->ty, (int32_t)n->lhs->ival);
+        return true;
+    }
+    return false;
+}
+
+/* 計算にそのまま使える定数か */
+static bool is_const_num(const sgcc_node_t *n, int32_t *out) {
+    int32_t v = 0;
+    if (!const_num_raw(n, &v) || is_wide_ty(n->ty) || !fits_word(v)) return false;
+    if (out) *out = v;
+    return true;
+}
+
+/* ビット演算の相手になる定数の、語の並びか。uop = 符号なしの演算（-8 は 16376 になる）。
+ * ~7 は、どちらでも 2 の補数の機械と同じ並び */
+static bool const_pattern(const sgcc_node_t *n, bool uop, uint16_t *w) {
+    int32_t k = 0;
+    if (const_num_raw(n, &k)) {
+        *w = agc_i15(uop ? k & 037777 : k);
+        return true;
+    }
+    const sgcc_node_t *b = as_bitnot(n);
+    if (!b && n && n->kind == ND_BITNOT) b = n;
+    if (!b || !const_num_raw(b->lhs, &k)) return false;
+    *w = (uint16_t)(~agc_i15(k) & (uop ? 037777u : 077777u));
+    return true;
+}
+
+/* 負の値かもしれない A を、14 ビットの符号なしの値にする */
+static void emit_to_uint(agc_cg_t *c) {
+    c->need_tou = true;
+    emit_fixup(c, 000000u, c->lbl_tou);
+}
+
+/* A を 0 か 1 に */
+static void emit_to_bool(agc_cg_t *c) {
+    const int l_zero = new_lbl(c), l_end = new_lbl(c);
+    emit(c, OP_EXTEND);
+    emit_fixup(c, 010000u, l_zero);
+    emit_load_const(c, 1);
+    emit_fixup(c, 010000u, l_end);
+    bind_lbl(c, l_zero);
+    emit(c, OP_CA(AGC_REG_ZERO));
+    bind_lbl(c, l_end);
+}
+
+/* 0 か 1 にしかならない式か */
+static bool is_truth(const sgcc_node_t *n) {
+    switch (n->kind) {
+    case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
+    case ND_LOGNOT: case ND_LOGAND: case ND_LOGOR:
+        return true;
+    default:
+        return n->ty->kind == TY_BOOL;
+    }
+}
+
+/* 式 n の値（A）を ty に変える。変わるのは符号なしの型と _Bool。signed char は 1 語のまま使う */
+static void emit_conv(agc_cg_t *c, const sgcc_node_t *n, const sgcc_type_t *ty) {
+    if (n && n->ty && ty && ty->kind == TY_BOOL && !is_truth(n)) {
+        emit_to_bool(c);
+        return;
+    }
+    if (!n || !n->ty || !is_uns_ty(ty)) return;
+    const bool byte = ty->kind == TY_CHAR;
+    if (sgcc_ty_is_int(n->ty)) {
+        if (n->ty->kind == TY_BOOL || (byte && is_uns_ty(n->ty) && n->ty->kind == TY_CHAR)) return;
+        if (n->kind == ND_NUM && conv_const(ty, (int32_t)n->ival) == n->ival) return;
+        if (as_bitnot(n)) {
+            if (!byte) emit_fixup(c, 070000u, const_lbl(c, 037777));
+        } else if (!never_negative(n)) {
+            emit_to_uint(c);
+        }
+    }
+    if (byte) emit_fixup(c, 070000u, const_lbl(c, 0xFF));
+}
+
 #include "target_agc_ext.inc"
 
 /* 構造体を返す関数は、値の番地を A で返す。それが関数の中の変数なら、戻ったあとは
@@ -727,14 +903,19 @@ static void keep_struct_result(agc_cg_t *c, const sgcc_node_t *n) {
     }
 }
 
-static void emit_eval_args_to_regs(agc_cg_t *c, const sgcc_node_t *const *args, int nargs) {
+static const sgcc_type_t *arg_ty(const sgcc_type_t *fty, const sgcc_node_t *arg, int i) {
+    return (fty && fty->has_proto && i < fty->n_params && fty->param_tys[i]) ? fty->param_tys[i] : arg->ty;
+}
+
+static void emit_eval_args_to_regs(agc_cg_t *c, const sgcc_type_t *fty,
+                                   const sgcc_node_t *const *args, int nargs) {
     if (nargs == 1) {
-        gen_expr(c, args[0]);
+        gen_as(c, args[0], arg_ty(fty, args[0], 0));
         emit_ts(c, R_ARG0);
         return;
     }
     for (int i = 0; i < nargs; i++) {
-        gen_expr(c, args[i]);
+        gen_as(c, args[i], arg_ty(fty, args[i], i));
         emit_push(c);
     }
     for (int i = nargs - 1; i >= 0; i--) {
@@ -899,7 +1080,7 @@ static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n) {
         return true;
     }
     if (strcmp(fn, "printf") == 0) {
-        emit_eval_args_to_regs(c, args, nargs);
+        emit_eval_args_to_regs(c, NULL, args, nargs);
         c->need_printf = true;
         c->need_putstr = true;
         c->need_putdec = true;
@@ -909,31 +1090,31 @@ static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n) {
         return true;
     }
     if (strcmp(fn, "memset") == 0 && nargs >= 3) {
-        emit_eval_args_to_regs(c, args, 3);
+        emit_eval_args_to_regs(c, NULL, args, 3);
         c->need_memset = true;
         emit_fixup(c, 000000u, c->lbl_memset);
         return true;
     }
     if (strcmp(fn, "memcpy") == 0 && nargs >= 3) {
-        emit_eval_args_to_regs(c, args, 3);
+        emit_eval_args_to_regs(c, NULL, args, 3);
         c->need_memcpy = true;
         emit_fixup(c, 000000u, c->lbl_memcpy);
         return true;
     }
     if (strcmp(fn, "strlen") == 0 && nargs >= 1) {
-        emit_eval_args_to_regs(c, args, 1);
+        emit_eval_args_to_regs(c, NULL, args, 1);
         c->need_strlen = true;
         emit_fixup(c, 000000u, c->lbl_strlen);
         return true;
     }
     if (strcmp(fn, "strcpy") == 0 && nargs >= 2) {
-        emit_eval_args_to_regs(c, args, 2);
+        emit_eval_args_to_regs(c, NULL, args, 2);
         c->need_strcpy = true;
         emit_fixup(c, 000000u, c->lbl_strcpy);
         return true;
     }
     if (strcmp(fn, "strcmp") == 0 && nargs >= 2) {
-        emit_eval_args_to_regs(c, args, 2);
+        emit_eval_args_to_regs(c, NULL, args, 2);
         c->need_strcmp = true;
         emit_fixup(c, 000000u, c->lbl_strcmp);
         return true;
@@ -941,17 +1122,18 @@ static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n) {
     return false;
 }
 
-/* 2 つの整数の式を R_LHS と R_RHS に */
-static void gen_operands(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t *rhs) {
-    gen_expr(c, lhs);
+/* 2 つの整数の式を R_LHS と R_RHS に。ty が NULL でなければ、どちらもその型にする */
+static void gen_operands(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t *rhs,
+                         const sgcc_type_t *ty) {
+    gen_as(c, lhs, ty ? ty : lhs->ty);
     if (c->ext && x_leaf(c, rhs)) { /* 右が変数や定数なら、積まなくてよい */
         emit_ts(c, R_LHS);
-        gen_expr(c, rhs);
+        gen_as(c, rhs, ty ? ty : rhs->ty);
         emit_ts(c, R_RHS);
         return;
     }
     emit_push(c);
-    gen_expr(c, rhs);
+    gen_as(c, rhs, ty ? ty : rhs->ty);
     emit_ts(c, R_RHS);
     emit_pop(c);
     emit_ts(c, R_LHS);
@@ -963,8 +1145,10 @@ static void emit_cmp_diff(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t
         x_cmp_diff(c, lhs, rhs);
         return;
     }
+    const sgcc_type_t *ty = is_uint_op(lhs->ty) ? lhs->ty : is_uint_op(rhs->ty) ? rhs->ty : NULL;
     if (is_const_num(rhs, &k)) {
-        gen_expr(c, lhs);
+        gen_as(c, lhs, ty ? ty : lhs->ty);
+        k = conv_const(ty, k);
         if (k != 0) {
             emit_fixup(c, 060000u, const_lbl(c, -k));
             emit_ts_safe(c, R_T0);
@@ -973,7 +1157,7 @@ static void emit_cmp_diff(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t
         }
         return;
     }
-    gen_operands(c, lhs, rhs);
+    gen_operands(c, lhs, rhs, ty);
     emit(c, OP_CS(R_RHS));
     emit(c, OP_AD(R_LHS));
     emit_ts_safe(c, R_T0);
@@ -1092,7 +1276,7 @@ static void gen_branch_if_false(agc_cg_t *c, const sgcc_node_t *n, int l_false) 
 }
 
 static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
-    if (!n || c->err) { emit(c, OP_CA(AGC_REG_ZERO)); return; }
+    if (!n || c->err || refuse_wide(c, n)) { emit(c, OP_CA(AGC_REG_ZERO)); return; }
     if (c->ext && xgen_expr(c, n)) return;
 
     switch (n->kind) {
@@ -1139,7 +1323,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
     case ND_ASSIGN:
         if (is_scalar_ty(n->ty) && n->lhs && n->lhs->kind == ND_VAR && n->lhs->var) {
             if (n->lhs->var->is_local) {
-                gen_expr(c, n->rhs);
+                gen_as(c, n->rhs, n->ty);
                 emit_ts(c, R_T0);
                 emit_local_ptr(c, n->lhs->var);
                 emit(c, OP_CA(R_T0));
@@ -1150,7 +1334,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             }
             uint16_t raddr = get_ram_global_addr(c, n->lhs->var);
             if (raddr) {
-                gen_expr(c, n->rhs);
+                gen_as(c, n->rhs, n->ty);
                 emit_ts(c, raddr);
                 return;
             }
@@ -1160,7 +1344,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             if (is_const_num(n->rhs, &kv)) {
                 gen_expr(c, n->lhs->lhs);
                 emit_ts(c, R_PTR);
-                emit_load_const(c, kv);
+                emit_load_const(c, conv_const(n->ty, kv));
                 emit(c, OP_INDEX(R_PTR));
                 emit(c, OP_TS(0000u));
                 return;
@@ -1168,7 +1352,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
         }
         gen_addr(c, n->lhs);
         emit_push(c);
-        gen_expr(c, n->rhs);
+        gen_as(c, n->rhs, n->ty);
         emit_store_indirect(c, n->ty);
         return;
 
@@ -1188,27 +1372,28 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
         return;
 
     case ND_CAST:
-        gen_expr(c, n->lhs);
-        if (n->ty && n->ty->kind == TY_BOOL) {
-            int l_zero = new_lbl(c), l_end = new_lbl(c);
-            emit(c, OP_EXTEND);
-            emit_fixup(c, 010000u, l_zero);
-            emit_load_const(c, 1);
-            emit_fixup(c, 010000u, l_end);
-            bind_lbl(c, l_zero);
-            emit(c, OP_CA(AGC_REG_ZERO));
-            bind_lbl(c, l_end);
-        } else if (n->ty && n->ty->kind == TY_CHAR && n->ty->is_unsigned) {
-            emit_fixup(c, 070000u, const_lbl(c, 0xFF));
-        }
+        gen_as(c, n->lhs, n->ty);
         return;
 
     case ND_NEG:
-    case ND_BITNOT:
+        gen_expr(c, n->lhs);
+        c->need_canon = true;
+        emit_fixup(c, 000000u, c->lbl_neg);
+        if (is_uint_op(n->ty)) emit_to_uint(c);
+        return;
+
+    case ND_BITNOT: {
+        uint16_t w = 0;
+        if (const_pattern(n, is_uint_op(n->ty), &w)) {
+            emit_fixup(c, 030000u, const_lbl_w15(c, w));
+            return;
+        }
         gen_expr(c, n->lhs);
         emit_ts(c, R_T0);
         emit(c, OP_CS(R_T0));
+        if (is_uint_op(n->ty)) emit_fixup(c, 070000u, const_lbl(c, 037777));
         return;
+    }
 
     case ND_LOGNOT: {
         int l_zero = new_lbl(c), l_end = new_lbl(c);
@@ -1260,6 +1445,13 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
     }
 
     case ND_CALL: {
+        int n_args = 0;
+        for (const sgcc_node_t *a = n->args; a; a = a->next) n_args++;
+        if (n_args > R_MAX_ARGS) {
+            cg_err(c, n->line, "too many arguments in a call to '%s' (at most %d)",
+                   n->func_name ? n->func_name : "?", R_MAX_ARGS);
+            return;
+        }
         if (try_emit_builtin_call(c, n)) return;
 
         const sgcc_node_t *args[R_MAX_ARGS];
@@ -1267,6 +1459,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
         for (const sgcc_node_t *a = n->args; a && nargs < R_MAX_ARGS; a = a->next) {
             args[nargs++] = a;
         }
+        const sgcc_type_t *fty = x_call_fty(c, n);
         /* Direct or indirect target */
         agc_sym_t *direct = NULL;
         if (n->func_name) {
@@ -1277,14 +1470,14 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
                 direct = find_sym_by_name(c, n->lhs->var->name, true);
         }
         if (direct) {
-            if (nargs > 0) emit_eval_args_to_regs(c, args, nargs);
+            if (nargs > 0) emit_eval_args_to_regs(c, fty, args, nargs);
             if (c->banked) emit_pair(c, AGC_FIX_FARCALL, direct->lbl);
             else emit_fixup(c, 000000u, direct->lbl);
         } else if (n->lhs) {
             gen_expr(c, n->lhs);
             emit_push(c);
             for (int i = 0; i < nargs; i++) {
-                gen_expr(c, args[i]);
+                gen_as(c, args[i], arg_ty(fty, args[i], i));
                 emit_push(c);
             }
             for (int i = nargs - 1; i >= 0; i--) {
@@ -1322,30 +1515,23 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
     case ND_LT:
     case ND_LE: {
         int32_t k = 0;
-        if (is_const_num(n->rhs, &k)) {
-            if (n->kind == ND_ADD) {
-                gen_expr(c, n->lhs);
-                if (k != 0) {
-                    emit_fixup(c, 060000u, const_lbl(c, k));
-                    emit_ts_safe(c, R_T0);
-                    emit(c, OP_CA(R_T0));
-                }
-                return;
+        uint16_t w = 0;
+        const sgcc_type_t *uty = is_uint_op(n->ty) ? n->ty : NULL;
+        const bool nonneg = uty || (n->ty && n->ty->kind == TY_PTR) || never_negative(n);
+        if ((n->kind == ND_ADD || n->kind == ND_SUB) && is_const_num(n->rhs, &k)) {
+            if (n->kind == ND_SUB) k = -k;
+            k = conv_const(uty, k); /* 符号なしの u - 1 は u + 16383 */
+            gen_as(c, n->lhs, uty ? uty : n->lhs->ty);
+            if (k != 0) {
+                emit_fixup(c, 060000u, const_lbl(c, k));
+                emit_sum_result(c, nonneg);
             }
-            if (n->kind == ND_SUB) {
-                gen_expr(c, n->lhs);
-                if (k != 0) {
-                    emit_fixup(c, 060000u, const_lbl(c, -k));
-                    emit_ts_safe(c, R_T0);
-                    emit(c, OP_CA(R_T0));
-                }
-                return;
-            }
-            if (n->kind == ND_BITAND) {
-                gen_expr(c, n->lhs);
-                emit_fixup(c, 070000u, const_lbl(c, k));
-                return;
-            }
+            return;
+        }
+        if (n->kind == ND_BITAND && const_pattern(n->rhs, uty != NULL, &w)) {
+            gen_as(c, n->lhs, uty ? uty : n->lhs->ty);
+            emit_fixup(c, 070000u, const_lbl_w15(c, w));
+            return;
         }
         if (n->kind == ND_EQ || n->kind == ND_NE) {
             int l_zero = new_lbl(c), l_end = new_lbl(c);
@@ -1380,21 +1566,23 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             return;
         }
 
-        gen_operands(c, n->lhs, n->rhs);
+        gen_operands(c, n->lhs, n->rhs,
+                     (n->kind == ND_SHL || n->kind == ND_SHR) ? NULL : uty);
 
         switch (n->kind) {
         case ND_ADD:
             emit(c, OP_CA(R_LHS));
             emit(c, OP_AD(R_RHS));
-            emit_ts_safe(c, R_T0);
-            emit(c, OP_CA(R_T0));
+            emit_sum_result(c, nonneg);
             return;
 
         case ND_SUB:
-            emit(c, OP_CS(R_RHS));
-            emit(c, OP_AD(R_LHS));
+            /* 逆に引いて符号を替えると、差が 0 のとき +0 になる */
+            emit(c, OP_CS(R_LHS));
+            emit(c, OP_AD(R_RHS));
             emit_ts_safe(c, R_T0);
-            emit(c, OP_CA(R_T0));
+            emit(c, OP_CS(R_T0));
+            if (uty) emit_to_uint(c);
             return;
 
         case ND_MUL:
@@ -1402,6 +1590,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             emit(c, OP_EXTEND);
             emit(c, EXT_MP(R_RHS));
             emit(c, OP_CA(AGC_REG_L));
+            if (!nonneg) emit_canon(c);
             return;
 
         case ND_DIV:
@@ -1410,6 +1599,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             emit(c, OP_CA(AGC_REG_ZERO));
             emit(c, OP_EXTEND);
             emit(c, EXT_DV(R_RHS));
+            if (!nonneg) emit_canon(c);
             return;
 
         case ND_MOD:
@@ -1419,6 +1609,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             emit(c, OP_EXTEND);
             emit(c, EXT_DV(R_RHS));
             emit(c, OP_CA(AGC_REG_L));
+            if (!nonneg) emit_canon(c);
             return;
 
         case ND_BITAND:
@@ -1492,7 +1683,7 @@ static void gen_stmt(agc_cg_t *c, const sgcc_node_t *n) {
             x_return(c, n->lhs);
             return;
         }
-        if (n->lhs) gen_expr(c, n->lhs);
+        if (n->lhs) gen_as(c, n->lhs, c->cur_ret_ty);
         else emit(c, OP_CA(AGC_REG_ZERO));
         emit_fixup(c, 010000u, c->cur_ret_lbl);
         return;
@@ -1706,6 +1897,38 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit_fixup(c, 010000u, l_lp);
         bind_lbl(c, l_done);
         emit(c, OP_CA(R_LHS));
+        c->need_canon = true;
+        emit_fixup(c, 010000u, c->lbl_canon); /* -1 >> 1 は 0 */
+    }
+
+    /* __rt_canon: A の -0 を +0 に（あふれも直す）。__rt_neg: -A を A に。
+     * x + (-0) は、x が 0 のときだけ -0 で、ほかは x のまま。符号を替えると +0 になる */
+    if (c->need_canon) {
+        bind_lbl(c, c->lbl_canon);
+        emit_ts_safe(c, R_T0);
+        emit(c, OP_CS(R_T0));
+        bind_lbl(c, c->lbl_neg);
+        emit_fixup(c, 060000u, const_lbl_w15(c, 077777u));
+        emit_ts(c, R_T0);
+        emit(c, OP_CS(R_T0));
+        emit(c, OP_RETURN);
+    }
+
+    /* __rt_tou: 負の値 A を、14 ビットの符号なしの値（16384 + A）に。0 以上はそのまま */
+    if (c->need_tou) {
+        const int l_pos = new_lbl(c);
+        bind_lbl(c, c->lbl_tou);
+        emit_ts(c, R_T0);
+        emit(c, OP_CCS(R_T0)); /* 負なら A = |A| - 1 で 2 つ飛ぶ */
+        emit_fixup(c, 010000u, l_pos);
+        emit(c, OP_RETURN); /* +0 */
+        emit(c, OP_NOOP);
+        emit_ts(c, R_T0);
+        emit(c, OP_CS(R_T0));
+        emit_fixup(c, 070000u, const_lbl(c, 037777));
+        emit(c, OP_RETURN);
+        bind_lbl(c, l_pos);
+        emit(c, OP_CA(R_T0));
         emit(c, OP_RETURN);
     }
 
@@ -2288,7 +2511,7 @@ static void emit_ginit_obj(agc_cg_t *c, const sgcc_obj_t *g, const sgcc_type_t *
             int32_t v = ty->is_unsigned ? (int32_t)(uint8_t)g->init_data[byte_off]
                                         : (int32_t)(int8_t)g->init_data[byte_off];
             if (v != 0) {
-                emit_load_const(c, v);
+                emit_load_const(c, init_const(c, g, ty, v));
                 emit_ts_safe(c, dst);
             }
         }
@@ -2299,7 +2522,7 @@ static void emit_ginit_obj(agc_cg_t *c, const sgcc_obj_t *g, const sgcc_type_t *
             int16_t v = (int16_t)(((uint16_t)g->init_data[byte_off] << 8) |
                                   (uint16_t)g->init_data[byte_off + 1]);
             if (v != 0) {
-                emit_load_const(c, (int32_t)v);
+                emit_load_const(c, init_const(c, g, ty, v));
                 emit_ts_safe(c, dst);
             }
         }
@@ -2426,7 +2649,7 @@ static void emit_ginit_all(agc_cg_t *c) {
         if (g->init_data || g->init_relocs) {
             emit_ginit_obj(c, g, g->ty, c->syms[i].ram_addr, 0);
         } else if (g->init_ival != 0) {
-            emit_load_const(c, (int32_t)g->init_ival);
+            emit_load_const(c, init_const(c, g, g->ty, (int32_t)g->init_ival));
             emit_ts(c, c->syms[i].ram_addr);
         }
     }
@@ -2467,6 +2690,7 @@ static void gen_function(agc_cg_t *c, int i) {
     c->n_fn_lbls = 0;
     c->n_sw_cases = 0;
     c->cur_ret_lbl = new_lbl(c);
+    c->cur_ret_ty = fn->ty ? fn->ty->ret_ty : NULL;
     c->cur_is_variadic = (fn->ty && fn->ty->is_variadic);
     c->cur_va_delta = 0;
     int va_count = 0;
@@ -2611,7 +2835,18 @@ static bool rom_layout(agc_cg_t *c) {
         if (rom_place(c, fixed_words)) return true;
         if (c->err) return false;
     }
-    for (int i = 0; i < c->n_chunks; i++) total += c->chunks[i].len;
+    uint32_t low = 0;
+    for (int i = 0; i < c->n_chunks; i++) {
+        const agc_chunk_t *ch = &c->chunks[i];
+        total += ch->len;
+        if (ch->kind == AGC_CHUNK_DATA || ch->no_super) low += ch->len;
+    }
+    if (c->low_full) {
+        /* 番地が 1 語（FCADR）で表せるのは先頭の 32 バンクだけ */
+        cg_err(c, 0, "constant data and functions whose address is taken do not fit in the first "
+               "32 AGC ROM banks: %lu words", (unsigned long)low);
+        return false;
+    }
     cg_err(c, 0, "program does not fit in the AGC ROM: %lu words of code and data "
            "for %u banks of %u words (%u words)",
            (unsigned long)total, rom_max_banks(c), AGC_BANK_WORDS,
@@ -2634,6 +2869,9 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
     c->lbl_pop     = new_fixed_lbl(c);
     c->lbl_shl     = new_fixed_lbl(c);
     c->lbl_shr     = new_fixed_lbl(c);
+    c->lbl_canon   = new_fixed_lbl(c);
+    c->lbl_neg     = new_fixed_lbl(c);
+    c->lbl_tou     = new_fixed_lbl(c);
     c->lbl_puts    = new_fixed_lbl(c);
     c->lbl_putstr  = new_fixed_lbl(c);
     c->lbl_putdec  = new_fixed_lbl(c);
