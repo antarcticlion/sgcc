@@ -12,6 +12,9 @@
 //   - 04000..07777 : コード・組込みランタイム・定数プール・文字列リテラル
 //   2,048 語に収まらないプログラムは、実機の ROM 全体（36 バンク x 1,024 語 =
 //   36,864 語）に分けて置く（target_agc_rom.inc）
+//
+// --target=agc-64k は、ROM・RAM とも 64K 語まで使う拡張（target_agc_ext.inc）。
+// 実機には無く、sgnano の comrun だけで動く
 #include "sgcc.h"
 
 #include "fdisasm.h"
@@ -86,6 +89,7 @@
 #define AGC_RAM_GLOB_START 00100u
 #define AGC_RAM_GLOB_LIMIT 01000u
 #define AGC_STACK_TOP      01377u
+#define AGC_FRAME_MAX      250 /* 戻り番地と FP のぶんを残す */
 #define AGC_ROM_BASE       04000u
 #define AGC_ROM_MAX        2048u /* 04000..07777 Fixed-Fixed */
 
@@ -105,13 +109,43 @@
 #define AGC_ROM_BANKS    36u
 #define AGC_BANK_WORDS   1024u
 #define AGC_ROM_WORDS    (AGC_ROM_BANKS * AGC_BANK_WORDS)
+#define AGC_X_ROM_BANKS  64u /* 拡張: FEB 4..7 で 040..077 も */
 #define AGC_SPLIT_MIN    64u /* これより短い塊は分けない */
 
 /* agc_fixup_t.base_op の特別な値（ほかは命令そのもの） */
 #define AGC_FIX_SPECIAL  0xFFF0u
+#define AGC_FIX_XLO      0xFFFBu /* 拡張: ROM の番地の下 14 ビット（元の語を足す） */
+#define AGC_FIX_XHI      0xFFFCu /* 拡張: ROM の番地のページ（4 か 5） */
 #define AGC_FIX_FARJMP   0xFFFDu /* 2 語: ほかの塊への飛び先 */
 #define AGC_FIX_FARCALL  0xFFFEu /* 2 語: 関数の呼び出し */
 #define AGC_FIX_WORD     0xFFFFu /* 番地そのもの */
+
+/* 64K 語の拡張（target_agc_ext.inc）の作業場と、近い大域変数 */
+#define AGC_REG_EB       00003u
+#define R_PHI            00100u /* 2 語の値の上（ページ） */
+#define R_XLO            00101u
+#define R_XT             00102u
+#define R_XV             00103u
+#define R_DLO            00104u /* 書く先の番地 */
+#define R_DHI            00105u
+#define R_SLO            00106u /* 写す元の番地 */
+#define R_SHI            00107u
+#define R_XN             00110u
+#define R_XQ             00111u
+#define R_XQ2            00112u
+#define R_XRL            00113u
+#define R_XRH            00114u
+#define R_POFF           00115u
+#define R_FMTL           00116u
+#define R_FMTH           00117u
+#define R_APTR           00120u
+#define R_XC             00121u
+#define AGC_X_NEAR_START 00130u
+#define AGC_X_NEAR_LIMIT 00400u /* 0400..01377 はスタック */
+#define AGC_X_FRAME_MAX  448
+#define AGC_X_INIT_PIECE 256u   /* 初期値の像を分ける語数 */
+#define AGC_X_HELPERS    32
+#define AGC_X_HEADER     16u    /* 像の頭のバイト数 */
 
 static uint16_t agc_i15(int32_t v) {
     if (v < 0) {
@@ -180,7 +214,13 @@ typedef struct {
 typedef struct {
     int target_lbl;
     int lbl;
+    uint16_t fix; /* AGC_FIX_WORD / XLO / XHI */
 } agc_addr_const_t;
+
+typedef struct {
+    const sgcc_node_t *node;
+    int delta;
+} agc_xtmp_t;
 
 typedef struct {
     const sgcc_unit_t *unit;
@@ -190,6 +230,7 @@ typedef struct {
     uint16_t *rom; /* 作った順の並び。置き場は塊ごとに決める */
     uint32_t pc, cap_rom;
 
+    bool ext;       /* 64K 語の拡張 */
     bool banked;    /* 36 バンクに分ける */
     bool use_super; /* バンク 32..35 も使う */
     bool over;      /* 収まらなかった（組み直せば入るかもしれない） */
@@ -215,7 +256,17 @@ typedef struct {
     agc_sym_t *syms;
     int n_syms, cap_syms;
 
-    uint16_t ram_next;
+    uint32_t ram_next;
+
+    /* 64K 語の拡張 */
+    int lbl_x[AGC_X_HELPERS];
+    bool need_x[AGC_X_HELPERS];
+    int l_cpy_loop;
+    uint32_t xnear_init, xfar_init; /* 初期値のある大域変数の終わり */
+    uint32_t xret_addr;             /* 構造体の戻り値の置き場 */
+    agc_xtmp_t *xtmps;              /* 構造体を返す呼び出しの、局所の写し先 */
+    int n_xtmps, cap_xtmps;
+    const sgcc_type_t *cur_ret_ty;
 
     /* Per-function state */
     int cur_ret_lbl;
@@ -234,7 +285,8 @@ typedef struct {
     int lbl_puts, lbl_putstr, lbl_putdec, lbl_putoct, lbl_puthex, lbl_printf;
     int lbl_setjmp, lbl_longjmp;
     int lbl_memset, lbl_memcpy, lbl_strlen, lbl_strcpy, lbl_strcmp;
-    int lbl_farcall, lbl_farcall_s, lbl_farcall_ind, lbl_farjmp, lbl_farjmp_s, lbl_far_ld;
+    int lbl_farcall, lbl_farcall_ind, lbl_farjmp, lbl_far_ld;
+    int lbl_farcall_s[4], lbl_farjmp_s[4]; /* FEB 4..7（実機は 4 だけ） */
     bool need_push, need_pop;
     bool need_shl, need_shr;
     bool need_puts, need_putstr, need_putdec, need_putoct, need_puthex, need_printf;
@@ -368,9 +420,10 @@ static void emit_ts_safe(agc_cg_t *c, uint16_t reg) {
     emit(c, OP_NOOP);
 }
 
-static int addr_const_lbl(agc_cg_t *c, int target_lbl) {
+static int addr_const_part(agc_cg_t *c, int target_lbl, uint16_t fix) {
     for (int i = 0; i < c->n_aconsts; i++) {
-        if (c->aconsts[i].target_lbl == target_lbl) return c->aconsts[i].lbl;
+        if (c->aconsts[i].target_lbl == target_lbl && c->aconsts[i].fix == fix)
+            return c->aconsts[i].lbl;
     }
     if (c->n_aconsts >= c->cap_aconsts) {
         int nc = c->cap_aconsts ? c->cap_aconsts * 2 : 32;
@@ -381,8 +434,12 @@ static int addr_const_lbl(agc_cg_t *c, int target_lbl) {
     }
     int l = new_const_lbl(c);
     if (!c->err) c->lbls[target_lbl].addr_taken = true;
-    c->aconsts[c->n_aconsts++] = (agc_addr_const_t){ target_lbl, l };
+    c->aconsts[c->n_aconsts++] = (agc_addr_const_t){ target_lbl, l, fix };
     return l;
+}
+
+static int addr_const_lbl(agc_cg_t *c, int target_lbl) {
+    return addr_const_part(c, target_lbl, AGC_FIX_WORD);
 }
 
 #include "target_agc_rom.inc"
@@ -521,6 +578,14 @@ static void gen_addr(agc_cg_t *c, const sgcc_node_t *n) {
         gen_expr(c, n->lhs);
         gen_addr(c, n->rhs);
         return;
+    case ND_CALL:
+    case ND_ASSIGN:
+    case ND_COND: /* 構造体の値は番地で持つ（呼び出しの分は keep_struct_result） */
+        if (n->ty && (n->ty->kind == TY_STRUCT || n->ty->kind == TY_UNION)) {
+            gen_expr(c, n);
+            return;
+        }
+        /* fall through */
     default:
         cg_err(c, n->line, "not an lvalue (kind=%d)", (int)n->kind);
         return;
@@ -561,28 +626,42 @@ static void emit_load_indirect(agc_cg_t *c, const sgcc_type_t *ty, bool ram) {
     emit_load_a(c, ram);
 }
 
+/* 構造体を写す。R_T1 の番地から R_T2 の番地へ nwords 語。写した先の番地が A に残る */
+static void emit_copy_words(agc_cg_t *c, int nwords) {
+    if (nwords >= 3) { /* 語ごとに並べるより memcpy の部品のほうが小さい */
+        emit(c, OP_CA(R_T1));
+        emit_ts(c, R_ARG0 + 1u);
+        emit(c, OP_CA(R_T2));
+        emit_ts(c, R_ARG0);
+        emit_load_const(c, nwords);
+        emit_ts(c, R_ARG0 + 2u);
+        c->need_memcpy = true;
+        emit_fixup(c, 000000u, c->lbl_memcpy);
+        return;
+    }
+    for (int i = 0; i < nwords; i++) {
+        emit(c, OP_CA(R_T1));
+        if (i > 0) emit_fixup(c, 060000u, const_lbl(c, i));
+        emit_load_a(c, false);
+        emit_ts(c, R_T0);
+
+        emit(c, OP_CA(R_T2));
+        if (i > 0) emit_fixup(c, 060000u, const_lbl(c, i));
+        emit_ts(c, R_PTR);
+        emit(c, OP_CA(R_T0));
+        emit(c, OP_INDEX(R_PTR));
+        emit(c, OP_TS(0000u));
+    }
+    emit(c, OP_CA(R_T2));
+}
+
 /* Store value in A to address popped from stack (or R_PTR); leaves value in A */
 static void emit_store_indirect(agc_cg_t *c, const sgcc_type_t *ty) {
     if (ty && (ty->kind == TY_STRUCT || ty->kind == TY_UNION)) {
-        /* Copy ty->size words from src (A) to dst (stack top) */
-        int nwords = ty->size > 0 ? ty->size : 1;
         emit_ts(c, R_T1); /* src */
         emit_pop(c);
         emit_ts(c, R_T2); /* dst */
-        for (int i = 0; i < nwords; i++) {
-            emit(c, OP_CA(R_T1));
-            if (i > 0) emit_fixup(c, 060000u, const_lbl(c, i));
-            emit_load_a(c, false);
-            emit_ts(c, R_T0);
-
-            emit(c, OP_CA(R_T2));
-            if (i > 0) emit_fixup(c, 060000u, const_lbl(c, i));
-            emit_ts(c, R_PTR);
-            emit(c, OP_CA(R_T0));
-            emit(c, OP_INDEX(R_PTR));
-            emit(c, OP_TS(0000u));
-        }
-        emit(c, OP_CA(R_T2));
+        emit_copy_words(c, ty->size > 0 ? ty->size : 1);
         return;
     }
     emit_ts(c, R_T0);
@@ -625,6 +704,27 @@ static bool is_agc_builtin_name(const char *fn) {
            strcmp(fn, "memset") == 0 || strcmp(fn, "memcpy") == 0 ||
            strcmp(fn, "strlen") == 0 || strcmp(fn, "strcpy") == 0 ||
            strcmp(fn, "strcmp") == 0;
+}
+
+static const sgcc_greloc_t *find_greloc(const sgcc_obj_t *g, int byte_off);
+static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n);
+
+#include "target_agc_ext.inc"
+
+/* 構造体を返す関数は、値の番地を A で返す。それが関数の中の変数なら、戻ったあとは
+ * スタックの使い終わった所にあり、次に積むまでしか残らない。すぐ写されない値は、
+ * 呼んだ側の自分の場所へ先に写す（場所は x_find_tmps が決める） */
+static void keep_struct_result(agc_cg_t *c, const sgcc_node_t *n) {
+    if (!is_struct_ty(n->ty)) return;
+    for (int i = 0; i < c->n_xtmps; i++) {
+        if (c->xtmps[i].node != n) continue;
+        emit_ts(c, R_T1);
+        emit(c, OP_CA(R_FP));
+        if (c->xtmps[i].delta != 0) emit_fixup(c, 060000u, const_lbl(c, c->xtmps[i].delta));
+        emit_ts(c, R_T2);
+        emit_copy_words(c, n->ty->size);
+        return;
+    }
 }
 
 static void emit_eval_args_to_regs(agc_cg_t *c, const sgcc_node_t *const *args, int nargs) {
@@ -841,8 +941,28 @@ static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n) {
     return false;
 }
 
+/* 2 つの整数の式を R_LHS と R_RHS に */
+static void gen_operands(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t *rhs) {
+    gen_expr(c, lhs);
+    if (c->ext && x_leaf(c, rhs)) { /* 右が変数や定数なら、積まなくてよい */
+        emit_ts(c, R_LHS);
+        gen_expr(c, rhs);
+        emit_ts(c, R_RHS);
+        return;
+    }
+    emit_push(c);
+    gen_expr(c, rhs);
+    emit_ts(c, R_RHS);
+    emit_pop(c);
+    emit_ts(c, R_LHS);
+}
+
 static void emit_cmp_diff(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t *rhs) {
     int32_t k = 0;
+    if (c->ext && (wide_ty(c, lhs->ty) || wide_ty(c, rhs->ty))) {
+        x_cmp_diff(c, lhs, rhs);
+        return;
+    }
     if (is_const_num(rhs, &k)) {
         gen_expr(c, lhs);
         if (k != 0) {
@@ -853,12 +973,7 @@ static void emit_cmp_diff(agc_cg_t *c, const sgcc_node_t *lhs, const sgcc_node_t
         }
         return;
     }
-    gen_expr(c, lhs);
-    emit_push(c);
-    gen_expr(c, rhs);
-    emit_ts(c, R_RHS);
-    emit_pop(c);
-    emit_ts(c, R_LHS);
+    gen_operands(c, lhs, rhs);
     emit(c, OP_CS(R_RHS));
     emit(c, OP_AD(R_LHS));
     emit_ts_safe(c, R_T0);
@@ -912,7 +1027,7 @@ static void gen_branch_if_true(agc_cg_t *c, const sgcc_node_t *n, int l_true) {
     }
     default: {
         int l_skip = new_lbl(c);
-        gen_expr(c, n);
+        gen_cond_value(c, n);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_skip);
         emit_fixup(c, 010000u, l_true);
@@ -969,7 +1084,7 @@ static void gen_branch_if_false(agc_cg_t *c, const sgcc_node_t *n, int l_false) 
         return;
     }
     default:
-        gen_expr(c, n);
+        gen_cond_value(c, n);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_false);
         return;
@@ -978,6 +1093,7 @@ static void gen_branch_if_false(agc_cg_t *c, const sgcc_node_t *n, int l_false) 
 
 static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
     if (!n || c->err) { emit(c, OP_CA(AGC_REG_ZERO)); return; }
+    if (c->ext && xgen_expr(c, n)) return;
 
     switch (n->kind) {
     case ND_NUM:
@@ -1096,7 +1212,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
 
     case ND_LOGNOT: {
         int l_zero = new_lbl(c), l_end = new_lbl(c);
-        gen_expr(c, n->lhs);
+        gen_cond_value(c, n->lhs);
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_zero);
         emit(c, OP_CA(AGC_REG_ZERO));
@@ -1135,10 +1251,10 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
     case ND_COND: {
         int l_else = new_lbl(c), l_end = new_lbl(c);
         gen_branch_if_false(c, n->cond, l_else);
-        gen_expr(c, n->then_br);
+        gen_as(c, n->then_br, n->ty);
         emit_fixup(c, 010000u, l_end);
         bind_lbl(c, l_else);
-        gen_expr(c, n->else_br);
+        gen_as(c, n->else_br, n->ty);
         bind_lbl(c, l_end);
         return;
     }
@@ -1187,6 +1303,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
         } else {
             cg_err(c, n->line, "undefined function '%s'", n->func_name ? n->func_name : "?");
         }
+        keep_struct_result(c, n);
         return;
     }
 
@@ -1263,12 +1380,7 @@ static void gen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             return;
         }
 
-        gen_expr(c, n->lhs);
-        emit_push(c);
-        gen_expr(c, n->rhs);
-        emit_ts(c, R_RHS);
-        emit_pop(c);
-        emit_ts(c, R_LHS);
+        gen_operands(c, n->lhs, n->rhs);
 
         switch (n->kind) {
         case ND_ADD:
@@ -1371,10 +1483,15 @@ static void gen_stmt(agc_cg_t *c, const sgcc_node_t *n) {
         return;
 
     case ND_EXPR_STMT:
-        if (n->lhs) gen_expr(c, n->lhs);
+        if (c->ext && n->lhs && n->lhs->kind == ND_ASSIGN) x_assign(c, n->lhs, false);
+        else if (n->lhs) gen_expr(c, n->lhs);
         return;
 
     case ND_RETURN:
+        if (c->ext) {
+            x_return(c, n->lhs);
+            return;
+        }
         if (n->lhs) gen_expr(c, n->lhs);
         else emit(c, OP_CA(AGC_REG_ZERO));
         emit_fixup(c, 010000u, c->cur_ret_lbl);
@@ -1443,7 +1560,8 @@ static void gen_stmt(agc_cg_t *c, const sgcc_node_t *n) {
         }
         gen_stmt(c, n->then_br);
         bind_lbl(c, l_cont);
-        if (n->inc) gen_expr(c, n->inc);
+        if (c->ext && n->inc && n->inc->kind == ND_ASSIGN) x_assign(c, n->inc, false);
+        else if (n->inc) gen_expr(c, n->inc);
         emit_fixup(c, 010000u, l_top);
         bind_lbl(c, l_end);
         c->break_lbl = ob;
@@ -1520,6 +1638,8 @@ static void gen_stmt(agc_cg_t *c, const sgcc_node_t *n) {
 
 /* ---- Runtime Helpers (emitted on demand) ---- */
 static void emit_runtime_helpers(agc_cg_t *c) {
+    if (c->ext) emit_x_helpers(c);
+
     /* __rt_push: push A onto descending software stack at R_SP */
     if (c->need_push) {
         bind_lbl(c, c->lbl_push);
@@ -2025,6 +2145,10 @@ static void emit_runtime_helpers(agc_cg_t *c) {
         emit(c, OP_EXTEND);
         emit_fixup(c, 010000u, l_lit);
 
+        /* %ld などの l は読み飛ばす（long も 1 語） */
+        emit(c, OP_CA(R_RHS)); emit_fixup(c, 060000u, const_lbl(c, -'l'));
+        emit(c, OP_EXTEND); emit_fixup(c, 010000u, l_fmt);
+
         /* Fetch next arg into R_T1, save fmt ptr & arg ptr (push clobbers R_T0, NOT R_RHS) */
         emit(c, OP_INDEX(R_LHS));
         emit(c, OP_CA(0000u));
@@ -2323,10 +2447,13 @@ static void gen_function(agc_cg_t *c, int i) {
         frame_sz += sz;
         l->offset = frame_sz;
     }
+    int param_words = 0;
     for (sgcc_obj_t *p = fn->params; p; p = p->next) {
-        if (nparams >= R_MAX_ARGS) {
-            cg_err(c, 0, "function '%s' has more than %d parameters",
-                   fn->name ? fn->name : "?", R_MAX_ARGS);
+        param_words += x_param_words(c, p->ty);
+        if (param_words > R_MAX_ARGS) {
+            cg_err(c, 0, "function '%s' has more than %d %s",
+                   fn->name ? fn->name : "?", R_MAX_ARGS,
+                   c->ext ? "words of parameters (pointers take 2)" : "parameters");
             return;
         }
         if (p->offset == 0) {
@@ -2344,12 +2471,24 @@ static void gen_function(agc_cg_t *c, int i) {
     c->cur_va_delta = 0;
     int va_count = 0;
     if (c->cur_is_variadic) {
-        va_count = (nparams < R_MAX_ARGS) ? (R_MAX_ARGS - nparams) : 1;
-        if (va_count > 8) va_count = 8;
+        va_count = (param_words < R_MAX_ARGS) ? (R_MAX_ARGS - param_words) : 1;
+        if (va_count > 8 && !c->ext) va_count = 8;
         frame_sz += va_count;
         c->cur_va_delta = -(frame_sz - 1);
     }
 
+    if (c->ext) {
+        x_function_body(c, i, pobjs, nparams, va_count, param_words, frame_sz);
+        return;
+    }
+    c->n_xtmps = 0;
+    x_find_tmps(c, fn->body, false, &frame_sz);
+    if (frame_sz > AGC_FRAME_MAX) {
+        cg_err(c, 0, "function '%s': local variables (%d words) do not fit in the stack "
+               "(at most %d; make large arrays static)",
+               fn->name ? fn->name : "?", frame_sz, AGC_FRAME_MAX);
+        return;
+    }
     bind_lbl(c, c->syms[i].lbl);
     /* Prologue: save Q, save FP, FP = SP, SP -= frame_sz */
     emit(c, OP_CA(AGC_REG_Q));
@@ -2381,6 +2520,19 @@ static void gen_function(agc_cg_t *c, int i) {
             emit(c, OP_INDEX(R_PTR));
             emit(c, OP_TS(0000u));
         }
+    }
+    /* 値で渡された構造体: 渡されたのは番地なので、中身を自分の場所へ写す
+     * （写す部品が R_ARG0.. を使うので、引数をすべて置いてから） */
+    for (int k = 0; k < nparams; k++) {
+        const sgcc_obj_t *po = pobjs[nparams - 1 - k];
+        if (!is_struct_ty(po->ty)) continue;
+        emit_local_ptr(c, po);
+        emit(c, OP_CA(R_PTR));
+        emit_ts(c, R_T2);
+        emit(c, OP_INDEX(R_PTR));
+        emit(c, OP_CA(0000u));
+        emit_ts(c, R_T1);
+        emit_copy_words(c, po->ty->size);
     }
 
     gen_stmt(c, fn->body);
@@ -2462,13 +2614,15 @@ static bool rom_layout(agc_cg_t *c) {
     for (int i = 0; i < c->n_chunks; i++) total += c->chunks[i].len;
     cg_err(c, 0, "program does not fit in the AGC ROM: %lu words of code and data "
            "for %u banks of %u words (%u words)",
-           (unsigned long)total, AGC_ROM_BANKS, AGC_BANK_WORDS, AGC_ROM_WORDS);
+           (unsigned long)total, rom_max_banks(c), AGC_BANK_WORDS,
+           rom_max_banks(c) * AGC_BANK_WORDS);
     return false;
 }
 
 static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag,
-                         bool banked) {
+                         bool banked, bool ext) {
     memset(c, 0, sizeof *c);
+    c->ext = ext;
     c->unit = unit;
     c->diag = diag;
     c->banked = banked;
@@ -2494,10 +2648,13 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
     c->lbl_strcpy  = new_fixed_lbl(c);
     c->lbl_strcmp  = new_fixed_lbl(c);
     c->lbl_farcall     = new_fixed_lbl(c);
-    c->lbl_farcall_s   = new_fixed_lbl(c);
+    for (int k = 0; k < 4; k++) {
+        c->lbl_farcall_s[k] = new_fixed_lbl(c);
+        c->lbl_farjmp_s[k]  = new_fixed_lbl(c);
+    }
+    for (int k = 0; k < AGC_X_HELPERS; k++) c->lbl_x[k] = new_fixed_lbl(c);
     c->lbl_farcall_ind = new_fixed_lbl(c);
     c->lbl_farjmp      = new_fixed_lbl(c);
-    c->lbl_farjmp_s    = new_fixed_lbl(c);
     c->lbl_far_ld      = new_fixed_lbl(c);
     if (c->err) return false;
 
@@ -2533,20 +2690,29 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
             bool rom_str = is_rom_string_obj(g);
             int l = new_lbl(c);
             uint16_t raddr = 0;
-            if (!rom_str) {
+            if (!rom_str && !ext) {
                 int sz = (g->ty && g->ty->size > 0) ? g->ty->size : 2;
                 if (c->ram_next + (uint32_t)sz > AGC_RAM_GLOB_LIMIT) {
                     free(reach.fns);
                     cg_err(c, 0, "global data exceeds unswitched Erasable RAM (0100..0777)");
                     return false;
                 }
-                raddr = c->ram_next;
-                c->ram_next = (uint16_t)(c->ram_next + (uint16_t)sz);
+                raddr = (uint16_t)c->ram_next;
+                c->ram_next += (uint32_t)sz;
             }
             if (!add_sym(c, g, l, raddr, rom_str)) { free(reach.fns); return false; }
         }
     }
     free(reach.fns);
+    if (ext) {
+        int ret_words = 0;
+        for (int i = 0; i < c->n_syms; i++) {
+            const sgcc_type_t *ft = c->syms[i].obj->is_func ? c->syms[i].obj->ty : NULL;
+            if (ft && is_struct_ty(ft->ret_ty) && ft->ret_ty->size > ret_words)
+                ret_words = ft->ret_ty->size;
+        }
+        if (!x_place_globals(c, ret_words)) return false;
+    }
 
     /* 1. Startup vector at 04000 (GOJAM) */
     rom_open_chunk(c, AGC_CHUNK_FIXED);
@@ -2561,7 +2727,8 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
         emit_ginit_all(c);
     } else {
         for (int i = 0; i < c->n_syms && l_ginit < 0; i++) {
-            if (c->syms[i].ram_addr && c->syms[i].obj->has_init) l_ginit = new_lbl(c);
+            if (c->syms[i].ram_addr && (ext ? x_has_init(c->syms[i].obj)
+                                            : c->syms[i].obj->has_init)) l_ginit = new_lbl(c);
         }
         if (l_ginit >= 0) emit_pair(c, AGC_FIX_FARCALL, l_ginit);
     }
@@ -2577,7 +2744,9 @@ static bool compile_unit(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag
 
     if (banked) {
         rom_close_chunk(c);
-        if (l_ginit >= 0) {
+        if (l_ginit >= 0 && ext) {
+            x_emit_ginit(c, l_ginit);
+        } else if (l_ginit >= 0) {
             c->reserve = 32u;
             rom_open_chunk(c, AGC_CHUNK_CODE);
             bind_lbl(c, l_ginit);
@@ -2653,14 +2822,16 @@ static void free_cg(agc_cg_t *c) {
     free(c->syms);
     free(c->fn_lbls);
     free(c->sw_cases);
+    free(c->xtmps);
 }
 
 /* 固定の領域（2,048 語）に収まればそのまま、収まらなければ 36 バンクに分けて組む */
 static bool compile_program(agc_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag) {
-    if (compile_unit(c, unit, diag, false)) return true;
+    if (unit->target == &g_sgcc_target_agc_64k) return compile_unit(c, unit, diag, true, true);
+    if (compile_unit(c, unit, diag, false, false)) return true;
     if (!c->over) return false;
     free_cg(c);
-    return compile_unit(c, unit, diag, true);
+    return compile_unit(c, unit, diag, true, false);
 }
 
 /* 1 語を実機の ROM（ロープ）の形にする: 上 15 ビットがデータ、最下位が奇数パリティ */
@@ -2687,10 +2858,17 @@ static bool tagc_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             /* 既定は使った所まで。rope は実機の大きさ（36,864 語）を丸ごと */
             const bool rope = opts && opts->agc_rope;
             const uint32_t n = rope ? AGC_ROM_WORDS : cg->img_words;
-            for (uint32_t i = 0; i < n; i++) {
+            if (cg->ext) {
+                /* 版 1・ROM のバンクの数・RAM のバンクの数（上位から 2 バイト） */
+                static const uint8_t k_head[AGC_X_HEADER] = {
+                    0x89u, 'A', 'G', 'X', 1u, AGC_X_ROM_BANKS, 1u, 0u
+                };
+                if (fwrite(k_head, 1, sizeof k_head, fp) != sizeof k_head) ok = false;
+            }
+            for (uint32_t i = 0; i < n && ok; i++) {
                 /* ちょうど 36,864 語の flat は、読む側がバンク 0 から順とみなす */
                 uint32_t at = i;
-                if (!rope && n == AGC_ROM_WORDS) {
+                if (!rope && !cg->ext && n == AGC_ROM_WORDS) {
                     at = rom_slot_bank(i / AGC_BANK_WORDS) * AGC_BANK_WORDS + i % AGC_BANK_WORDS;
                 }
                 uint16_t w = rope ? agc_rope_word(cg->img[at]) : cg->img[at];
@@ -2750,7 +2928,8 @@ static bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     bool ok = compile_program(cg, unit, diag);
     if (ok && out) {
         fprintf(out, "# sgcc Apollo AGC Block II assembly (%lu of %u ROM words)\n",
-                (unsigned long)cg->rom_used, AGC_ROM_WORDS);
+                (unsigned long)cg->rom_used, rom_max_banks(cg) * AGC_BANK_WORDS);
+        if (cg->ext) fprintf(out, "# assemble with: sgas --target=agc-64k\n");
         for (uint32_t slot = 0; slot * AGC_BANK_WORDS < cg->img_words; slot++) {
             emit_asm_bank(cg, slot, out);
         }
@@ -2762,6 +2941,17 @@ static bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
 
 static const char *const k_agc_predefs[] = {
     "__AGC__=1",
+    "__SGCC_AGC__=1",
+    "__APOLLO_AGC__=1",
+    "__SIZEOF_INT__=2",
+    "__SIZEOF_LONG__=2",
+    "__SIZEOF_POINTER__=2",
+    NULL
+};
+
+static const char *const k_agc_64k_predefs[] = {
+    "__AGC__=1",
+    "__AGC_64K__=1",
     "__SGCC_AGC__=1",
     "__APOLLO_AGC__=1",
     "__SIZEOF_INT__=2",
@@ -2784,6 +2974,25 @@ const sgcc_target_t g_sgcc_target_agc = {
     .char_is_unsigned = false,
     .out_ext = ".agc",
     .predef_macros = k_agc_predefs,
+    .emit_file = tagc_emit_file,
+    .emit_asm = tagc_emit_asm,
+    .build_object = NULL,
+};
+
+const sgcc_target_t g_sgcc_target_agc_64k = {
+    .name = "agc-64k",
+    .desc = "AGC Block II with 64K words of ROM and RAM (sgnano comrun only) -> .agc",
+    .ptr_size = 2,
+    .ptr_align = 2,
+    .long_size = 2,
+    .long_align = 2,
+    .int_size = 2,
+    .int_align = 2,
+    .double_align = 2,
+    .is_little_endian = false,
+    .char_is_unsigned = false,
+    .out_ext = ".agc",
+    .predef_macros = k_agc_64k_predefs,
     .emit_file = tagc_emit_file,
     .emit_asm = tagc_emit_asm,
     .build_object = NULL,

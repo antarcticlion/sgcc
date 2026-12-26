@@ -15,6 +15,11 @@
 //   - 関数の呼び出しは `TC farcall / FCADR` の 2 語。同じバンクか固定の領域に
 //     置けたときは `TC 関数 / TCF 次` に直す（語数は同じ）
 
+/* 使えるバンクの数（実機は 36、64K 語の拡張は 64） */
+static unsigned int rom_max_banks(const agc_cg_t *c) {
+    return c->ext ? AGC_X_ROM_BANKS : AGC_ROM_BANKS;
+}
+
 /* 塊を閉じる: ほかの塊の番地への飛び先（stub）と、定数を後ろに置く */
 static void rom_close_chunk(agc_cg_t *c) {
     if (c->err) return;
@@ -42,7 +47,7 @@ static void rom_close_chunk(agc_cg_t *c) {
     }
     for (int i = 0; i < c->n_aconsts && !c->err; i++) {
         bind_lbl(c, c->aconsts[i].lbl);
-        emit_fixup(c, AGC_FIX_WORD, c->aconsts[i].target_lbl);
+        emit_fixup(c, c->aconsts[i].fix, c->aconsts[i].target_lbl);
     }
     c->n_consts = 0;
     c->n_aconsts = 0;
@@ -138,7 +143,7 @@ static void emit_get_bank(agc_cg_t *c) {
     if (c->use_super) {
         emit(c, OP_EXTEND);
         emit(c, EXT_READ(AGC_CH_SUPERBNK));
-        emit_fixup(c, 070000u, const_lbl_w15(c, AGC_SUPER_BIT));
+        emit_fixup(c, 070000u, const_lbl_w15(c, c->ext ? 0160u : AGC_SUPER_BIT));
         emit(c, OP_AD(AGC_REG_FB));
     } else {
         emit(c, OP_CA(AGC_REG_FB));
@@ -188,13 +193,14 @@ static void emit_far_helpers(agc_cg_t *c) {
     /* farcall: 呼び手の次の語が FCADR。戻り先とバンクをスタックに控えて呼ぶ。
      * farcall_ind は R_FADR に FCADR を入れて呼ぶ形（関数へのポインタ） */
     int l_set = new_lbl(c);
-    if (c->use_super) {
-        bind_lbl(c, c->lbl_farcall_s);
+    const int n_feb = c->use_super ? (c->ext ? 4 : 1) : 0;
+    for (int k = 0; k < n_feb; k++) {
+        bind_lbl(c, c->lbl_farcall_s[k]);
         emit(c, OP_INDEX(AGC_REG_Q));
         emit(c, OP_CA(0000u));
         emit_ts(c, R_FADR);
         emit(c, OP_INCR(AGC_REG_Q));
-        emit_fixup(c, 030000u, const_lbl_w15(c, AGC_SUPER_BIT));
+        emit_fixup(c, 030000u, const_lbl_w15(c, (uint16_t)(AGC_SUPER_BIT + ((unsigned)k << 4))));
         emit_fixup(c, 010000u, l_set);
     }
     bind_lbl(c, c->lbl_farcall);
@@ -238,33 +244,44 @@ static void emit_far_helpers(agc_cg_t *c) {
     emit(c, OP_CA(R_FSV));
     emit(c, OP_RETURN);
 
-    /* farjmp: 呼び手の次の語が飛び先の FCADR。A は保つ（戻り値を持って飛ぶ） */
-    for (int s = c->use_super ? 1 : 0; s >= 0; s--) {
-        bind_lbl(c, s ? c->lbl_farjmp_s : c->lbl_farjmp);
+    /* farjmp: 呼び手の次の語が飛び先の FCADR。A は保つ（戻り値を持って飛ぶ）。
+     * FCADR は呼び手のバンクにあるので、CH 7 を替える前に読む */
+    int l_jset = new_lbl(c);
+    for (int k = 0; k < n_feb; k++) {
+        bind_lbl(c, c->lbl_farjmp_s[k]);
         emit(c, OP_XCH(R_FSV));
-        if (c->use_super) {
-            if (s) emit_fixup(c, 030000u, const_lbl_w15(c, AGC_SUPER_BIT));
-            else emit(c, OP_CA(AGC_REG_ZERO));
-            emit(c, OP_EXTEND);
-            emit(c, EXT_WRITE(AGC_CH_SUPERBNK));
-        }
-        emit(c, OP_INDEX(AGC_REG_Q));
-        emit(c, OP_CA(0000u));
-        emit_ts(c, R_FADR);
-        emit_ts(c, AGC_REG_FB);
-        emit_fadr_offset(c);
-        emit_ts(c, R_FADR);
-        emit(c, OP_CA(R_FSV));
-        emit(c, OP_INDEX(R_FADR));
-        emit(c, OP_TCF(AGC_BANK_WINDOW));
+        emit_fixup(c, 030000u, const_lbl_w15(c, (uint16_t)(AGC_SUPER_BIT + ((unsigned)k << 4))));
+        emit_fixup(c, 010000u, l_jset);
     }
+    bind_lbl(c, c->lbl_farjmp);
+    emit(c, OP_XCH(R_FSV));
+    if (c->use_super) {
+        emit(c, OP_CA(AGC_REG_ZERO));
+        bind_lbl(c, l_jset);
+        emit_ts(c, R_FSW);
+    }
+    emit(c, OP_INDEX(AGC_REG_Q));
+    emit(c, OP_CA(0000u));
+    emit_ts(c, R_FADR);
+    if (c->use_super) {
+        emit(c, OP_CA(R_FSW));
+        emit(c, OP_EXTEND);
+        emit(c, EXT_WRITE(AGC_CH_SUPERBNK));
+        emit(c, OP_CA(R_FADR));
+    }
+    emit_ts(c, AGC_REG_FB);
+    emit_fadr_offset(c);
+    emit_ts(c, R_FADR);
+    emit(c, OP_CA(R_FSV));
+    emit(c, OP_INDEX(R_FADR));
+    emit(c, OP_TCF(AGC_BANK_WINDOW));
 }
 
 /* 大きい塊から順に、入る最初のバンクへ置く。置けなければ偽 */
 static bool rom_place(agc_cg_t *c, uint32_t fixed_words) {
     static const uint8_t k_order[4] = { 2u, 3u, 0u, 1u };
-    uint16_t used[AGC_ROM_BANKS] = { 0 };
-    int n_banks = c->use_super ? (int)AGC_ROM_BANKS : 32;
+    uint16_t used[AGC_X_ROM_BANKS] = { 0 };
+    int n_banks = c->use_super ? (int)rom_max_banks(c) : 32;
     used[0] = 1u; /* FCADR 0 は NULL と同じになるので空けておく */
     used[2] = (uint16_t)(fixed_words < AGC_BANK_WORDS ? fixed_words : AGC_BANK_WORDS);
     used[3] = (uint16_t)(fixed_words > AGC_BANK_WORDS ? fixed_words - AGC_BANK_WORDS : 0u);
@@ -303,7 +320,8 @@ static bool rom_place(agc_cg_t *c, uint32_t fixed_words) {
             uint32_t cap = AGC_BANK_WORDS;
             if (ch->kind == AGC_CHUNK_DATA) {
                 if (b == 0 || b >= 32) continue;
-                if (c->use_super && b >= 030 && b <= 033) continue;
+                /* FEB で読み替わるバンクは、いつでも読めるとは限らない */
+                if (c->use_super && b >= 030 && b <= (c->ext ? 037 : 033)) continue;
                 /* 終わりの次を指すポインタが 040000・0 をまたがないように 1 語空ける */
                 if (b == 017 || b == 037) cap--;
             } else if (ch->no_super && b >= 32) {
@@ -361,18 +379,21 @@ static bool rom_resolve(agc_cg_t *c) {
         uint32_t here = rom_flat_pos(c, f->chunk, f->rom_idx);
         uint32_t to = rom_flat_pos(c, l->chunk, (uint32_t)l->pos);
         bool super = to >= 32u * AGC_BANK_WORDS;
-        uint16_t fcadr = (uint16_t)(super ? to - 8u * AGC_BANK_WORDS : to);
+        const uint32_t feb = super ? (to / AGC_BANK_WORDS - 32u) / 8u : 0u;
+        uint16_t fcadr = (uint16_t)(super ? to - 8u * (feb + 1u) * AGC_BANK_WORDS : to);
         bool reach = rom_is_fixed(to) || here / AGC_BANK_WORDS == to / AGC_BANK_WORDS;
         uint16_t *w = &c->rom[f->rom_idx];
-        if (f->base_op == AGC_FIX_WORD) {
+        if (f->base_op == AGC_FIX_WORD || f->base_op == AGC_FIX_XLO || f->base_op == AGC_FIX_XHI) {
             if (super) { cg_err(c, 0, "internal: address of superbank label %d", f->lbl); return false; }
-            w[0] = fcadr;
+            if (f->base_op == AGC_FIX_WORD) w[0] = fcadr;
+            else if (f->base_op == AGC_FIX_XLO) w[0] = (uint16_t)(w[0] + (fcadr & 037777u));
+            else w[0] = (uint16_t)(4u + (fcadr >> 14));
         } else if (f->base_op == AGC_FIX_FARCALL) {
             if (reach && !l->split) {
                 w[0] = OP_TC(rom_addr12(to));
                 w[1] = OP_TCF(rom_addr12(here + 2u));
             } else {
-                int h = super ? c->lbl_farcall_s : c->lbl_farcall;
+                int h = super ? c->lbl_farcall_s[feb] : c->lbl_farcall;
                 w[0] = OP_TC(rom_addr12(rom_flat_pos(c, c->lbls[h].chunk, (uint32_t)c->lbls[h].pos)));
                 w[1] = fcadr;
             }
@@ -381,7 +402,7 @@ static bool rom_resolve(agc_cg_t *c) {
                 w[0] = OP_TCF(rom_addr12(to));
                 w[1] = 0u;
             } else {
-                int h = super ? c->lbl_farjmp_s : c->lbl_farjmp;
+                int h = super ? c->lbl_farjmp_s[feb] : c->lbl_farjmp;
                 w[0] = OP_TC(rom_addr12(rom_flat_pos(c, c->lbls[h].chunk, (uint32_t)c->lbls[h].pos)));
                 w[1] = fcadr;
             }
@@ -404,7 +425,7 @@ static uint32_t rom_slot_bank(uint32_t slot) {
 
 /* 塊を実機の並びの像にする。img は最後に使った語まで */
 static bool rom_build_image(agc_cg_t *c) {
-    c->img = (uint16_t *)calloc(AGC_ROM_WORDS, sizeof(uint16_t));
+    c->img = (uint16_t *)calloc((size_t)rom_max_banks(c) * AGC_BANK_WORDS, sizeof(uint16_t));
     if (!c->img) { cg_err(c, 0, "out of memory"); return false; }
     c->img_words = 0;
     for (int i = 0; i < c->n_chunks; i++) {

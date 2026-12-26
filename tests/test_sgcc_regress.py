@@ -13,7 +13,7 @@ import tempfile
 
 from test_sgcc_agc import Bench
 
-TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc")
+TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k")
 
 PROGS = {
     # 自分を指す構造体（連結リスト・木・互いに指し合うもの）で、型をたどり続けて止まっていた
@@ -54,6 +54,40 @@ int main(void) {
 """,
 }
 
+# 構造体の値渡しと、構造体を返す関数（AGC の標準と 64K 語の拡張）
+BYVAL = r"""
+#include <stdio.h>
+#include <stdarg.h>
+struct P { int x, y; char t; };
+struct W { int v[5]; struct P p; };
+struct O { int a; };
+union U { int i; struct P p; };
+const struct P kp = { 11, 12, 13 };
+struct W gw = { { 1, 2, 3, 4, 5 }, { 6, 7, 8 } };
+static struct P mk(int a, int b) { struct P r; r.x = a; r.y = b; r.t = 5; return r; }
+static struct O one(int a) { struct O o; o.a = a; return o; }
+static struct W wide(struct W w, struct P p, struct O o) { w.v[o.a]++; w.p = p; return w; }
+static int va(int n, struct P p, ...) { va_list ap; int t = p.x * 100 + p.y, i; va_start(ap, p); for (i = 0; i < n; i++) t += va_arg(ap, int); va_end(ap); return t; }
+static int vs(int n, ...) { va_list ap; int t = 0; va_start(ap, n); while (n--) { struct P p = va_arg(ap, struct P); t = t * 3 + p.x - p.y; } va_end(ap); return t; }
+static struct P rec(struct P p, int n) { if (n == 0) return p; p.x += n; p.t++; return rec(rec(p, n - 1), n - 1); }
+static union U un(int a) { union U u; u.p = mk(a, a + 1); return u; }
+static int sumw(struct W w) { int i, t = 0; for (i = 0; i < 5; i++) t = t * 2 + w.v[i]; return t + w.p.x + w.p.y + w.p.t; }
+int main(void) {
+  struct P a, b, *pp = &a; struct W w; struct P (*fp)(int, int) = mk; int k;
+  a = b = mk(1, 2); printf("%d %d %d %d\n", a.x, a.y, b.x, b.t);
+  a = kp; printf("%d %d %d\n", a.x, a.y, a.t);
+  printf("%d %d\n", mk(3, 4).x + mk(5, 6).y, one(7).a);
+  w = wide(gw, kp, one(2)); printf("%d %d %d\n", w.v[2], gw.v[2], w.p.t);
+  printf("%d %d\n", sumw(wide(w, mk(20, 21), one(0))), wide(w, a, one(4)).v[4]);
+  printf("%d\n", va(3, mk(2, 3), 4, 5, 6)); printf("%d\n", vs(3, mk(9, 1), kp, a));
+  for (k = 0; k < 3; k++) { b = rec(mk(k, 1), k); printf("%d %d\n", b.x, b.t); }
+  *pp = fp(30, 31); printf("%d %d\n", pp->x, fp(8, 9).y);
+  b = k > 1 ? mk(40, 41) : a; printf("%d %d\n", b.x, a.y);
+  printf("%d %d\n", un(50).i, un(51).p.y); a = mk(60, 61); printf("%d\n", a.y); printf("%d\n", (k++, mk(k, 5)).x);
+  return 0;
+}
+"""
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -77,10 +111,16 @@ def main():
                 for opt in (("-Os",) if tgt == "68000-os9" else ("-O0", "-Os")):
                     r = sgcc(f"--target={tgt}", opt, path, "-o", os.path.join(td, "out.bin"))
                     b.check(r.returncode == 0, f"{name}: {tgt} {opt} builds {r.stderr.strip()[:120]}")
-            for opt in ("-O0", "-Os"):
-                _, image = b.compile(name, opt)
-                h, e = b.host(name), b.emulate(image)
-                b.check((e.stdout, e.returncode) == (h.stdout, h.returncode), f"{name}: agc {opt} runs like the host")
+
+        b.write("byval", BYVAL)
+        for tgt in ("agc", "agc-64k"):
+            for name in ("byval", *PROGS):
+                h = b.host(name)
+                for opt in ("-O0", "-Os"):
+                    image = os.path.join(td, "x.agc")
+                    r = sgcc(f"--target={tgt}", opt, os.path.join(td, name + ".c"), "-o", image)
+                    e = b.emulate(image) if r.returncode == 0 else r
+                    b.check((e.stdout, e.returncode) == (h.stdout, h.returncode), f"{name}: {tgt} {opt} runs like the host")
 
         # 番地の定数でないものは、今までどおり断る
         for k, line in enumerate(("int i, a[3]; int *p = &a[i];", "int *q, *p = &q[1];")):

@@ -26,6 +26,23 @@
 #define AGC_FIXED_BSIZE     02000       /* 1024 words per fixed bank */
 #define AGC_FIXED_WORDS     (AGC_FIXED_BANKS * AGC_FIXED_BSIZE)       /* 36864 words */
 
+/* 64K-word extension (opt-in, never active for ordinary Block II images)
+ * - Fixed: channel 7 bits 5-7 (FEB, 0160) select what banks 030..037 mean.
+ *   FEB 0..3 = 030..037, 4 = 040..047, 5 = 050..057, 6 = 060..067, 7 = 070..077.
+ *   Real hardware wired only FEB 4 with banks 040..043.
+ * - Erasable: EB grows from 3 to 8 bits. Bits 9-14 (037400) hold bank bits 0..5
+ *   and bits 1-2 (3) hold bank bits 6..7, so EB = (address & 037400) + (address >> 14).
+ *   BB still carries only the low 3 bits of EB.
+ * - Image: a 16-byte header (see AGC_X64_*) followed by the usual flat words. */
+#define AGC_X64_FIXED_BANKS    64
+#define AGC_X64_FIXED_WORDS    (AGC_X64_FIXED_BANKS * AGC_FIXED_BSIZE)       /* 65536 */
+#define AGC_X64_ERASABLE_BANKS 256
+#define AGC_X64_ERASABLE_WORDS (AGC_X64_ERASABLE_BANKS * AGC_ERASABLE_BSIZE) /* 65536 */
+#define AGC_X64_EB_MASK        037403u
+#define AGC_EB_MASK            003400u
+#define AGC_X64_HEADER         16u
+#define AGC_X64_VERSION        1u
+
 #define AGC_MAX_CHANNELS    01000       /* 9-bit I/O channel space (000..777 octal) */
 
 /* Memory-mapped Central Registers (Unswitched Erasable Bank 0) */
@@ -107,7 +124,7 @@ enum {
 #define AGC_CH_LOSCALAR     0004
 #define AGC_CH_PYJETS       0005
 #define AGC_CH_ROLLJETS     0006
-#define AGC_CH_SUPERBNK     0007        /* Bit 6 (0100 octal) = Superbank bit */
+#define AGC_CH_SUPERBNK     0007        /* Bit 7 (0100 octal) = superbank; bits 5-7 = FEB */
 #define AGC_CH_DSKY_OUT     0010        /* DSKY 7-segment display relayword */
 #define AGC_CH_DSKY_IND     0011        /* DSKY discrete annunciator lights */
 #define AGC_CH_OUT12        0012
@@ -256,10 +273,10 @@ typedef uint16_t (*agc_io_read_fn)(agc_cpu_t *cpu, uint16_t ch, void *user);
 typedef void     (*agc_io_write_fn)(agc_cpu_t *cpu, uint16_t ch, uint16_t val, void *user);
 
 struct agc_cpu {
-    /* Erasable memory (RAM): 8 banks x 256 words */
-    uint16_t erasable[AGC_ERASABLE_BANKS][AGC_ERASABLE_BSIZE];
-    /* Fixed memory (Core Rope ROM): 36 banks x 1024 words */
-    uint16_t fixed[AGC_FIXED_BANKS][AGC_FIXED_BSIZE];
+    /* Erasable memory (RAM): 8 banks x 256 words (256 banks with ext64) */
+    uint16_t erasable[AGC_X64_ERASABLE_BANKS][AGC_ERASABLE_BSIZE];
+    /* Fixed memory (Core Rope ROM): 36 banks x 1024 words (64 banks with ext64) */
+    uint16_t fixed[AGC_X64_FIXED_BANKS][AGC_FIXED_BSIZE];
     /* I/O channels (000..777 octal) */
     uint16_t channels[AGC_MAX_CHANNELS];
 
@@ -267,6 +284,8 @@ struct agc_cpu {
     uint16_t A;
     uint16_t L;
     uint16_t Q;
+
+    bool     ext64;          /* 64K-word extension enabled (survives reset) */
 
     /* Control state */
     bool     extend;         /* Extracode latch */
@@ -304,6 +323,10 @@ struct agc_cpu {
 
 void agc_cpu_init(agc_cpu_t *cpu);
 void agc_cpu_reset(agc_cpu_t *cpu);
+/* Turn the 64K-word extension on or off (before loading an image) */
+void agc_cpu_set_ext64(agc_cpu_t *cpu, bool on);
+/* True if the file starts with the 64K-word extension header */
+bool agc_image_is_ext64(const uint8_t *data, size_t size);
 void agc_cpu_set_io(agc_cpu_t *cpu, agc_io_read_fn rfn, agc_io_write_fn wfn, void *user);
 
 /* Memory access (12-bit logical address 0000..7777 octal) */
@@ -327,7 +350,8 @@ void agc_raise_irq(agc_cpu_t *cpu, int irq_id);
 /* Execute one instruction (returns MCT consumed, 0 if halted) */
 int agc_cpu_step(agc_cpu_t *cpu);
 
-/* Binary image loader (returns number of words loaded, or < 0 on error) */
+/* Binary image loader (returns number of words loaded, or < 0 on error).
+ * An image with the 64K-word header turns ext64 on by itself. */
 int agc_load_binary(agc_cpu_t *cpu, const uint8_t *data, size_t size,
                     agc_bin_format_t fmt, uint16_t load_addr);
 

@@ -5692,8 +5692,15 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
         if (dot && (dot[1] == 'a' || dot[1] == 'A') &&
             (dot[2] == 'g' || dot[2] == 'G') &&
             (dot[3] == 'c' || dot[3] == 'C') && dot[4] == '\0') {
-            fprintf(out, "; sgcc Apollo AGC Block II .agc disassembly: %s\n", path);
-            for (uint32_t i = 0; i < len;) {
+            uint32_t start = 0;
+            if (len >= 16u && img[0] == 0x89u && img[1] == 'A' && img[2] == 'G' && img[3] == 'X') {
+                fprintf(out, "; sgcc Apollo AGC-64K .agc disassembly: %s (v%u, %u ROM banks)\n",
+                        path, (unsigned)img[4], (unsigned)img[5]);
+                start = 16u;
+            } else {
+                fprintf(out, "; sgcc Apollo AGC Block II .agc disassembly: %s\n", path);
+            }
+            for (uint32_t i = start; i < len;) {
                 el_print_insn(out, FDIS_AGC, i, img + i, len - i);
                 fdis_insn_t in;
                 fdis_decode(FDIS_AGC, img + i, len - i, i, &in);

@@ -20,6 +20,7 @@ static const uint16_t k_irq_vectors[AGC_IRQ_COUNT] = {
 
 /* Virtual AGC rope bank mapping order (36 banks):
  * File bank slots 0..35 map to hardware banks: 2, 3, 0, 1, 4, 5, ..., 35
+ * (the 64K-word extension simply goes on to 63)
  */
 static int vagc_slot_to_hw_bank(int slot) {
     if (slot == 0) return 2;
@@ -35,6 +36,15 @@ void agc_cpu_init(agc_cpu_t *cpu) {
     cpu->enable_downrupt = false;
     cpu->halt_on_self_loop = false;
     agc_cpu_reset(cpu);
+}
+
+void agc_cpu_set_ext64(agc_cpu_t *cpu, bool on) {
+    cpu->ext64 = on;
+}
+
+bool agc_image_is_ext64(const uint8_t *data, size_t size) {
+    static const uint8_t k_magic[5] = { 0x89u, 'A', 'G', 'X', AGC_X64_VERSION };
+    return data && size > AGC_X64_HEADER && memcmp(data, k_magic, sizeof k_magic) == 0;
 }
 
 void agc_cpu_reset(agc_cpu_t *cpu) {
@@ -78,8 +88,18 @@ void agc_cpu_set_io(agc_cpu_t *cpu, agc_io_read_fn rfn, agc_io_write_fn wfn, voi
     cpu->io_user = user;
 }
 
+static uint16_t eb_mask(const agc_cpu_t *cpu) {
+    return cpu->ext64 ? AGC_X64_EB_MASK : AGC_EB_MASK;
+}
+
 uint16_t agc_get_eb(const agc_cpu_t *cpu) {
-    return (uint16_t)(cpu->erasable[0][AGC_REG_EB] & 03400u);
+    return (uint16_t)(cpu->erasable[0][AGC_REG_EB] & eb_mask(cpu));
+}
+
+/* Erasable bank behind the 1400..1777 window (EB always holds masked bits) */
+static int switched_erasable_bank(const agc_cpu_t *cpu) {
+    uint16_t eb = cpu->erasable[0][AGC_REG_EB];
+    return (int)(((eb >> 8) & 077u) | ((eb & 3u) << 6));
 }
 
 uint16_t agc_get_fb(const agc_cpu_t *cpu) {
@@ -101,7 +121,7 @@ int agc_get_superbank(const agc_cpu_t *cpu) {
 }
 
 static void sync_banks_from_eb(agc_cpu_t *cpu, uint16_t eb_val) {
-    uint16_t eb = (uint16_t)(eb_val & 03400u);
+    uint16_t eb = (uint16_t)(eb_val & eb_mask(cpu));
     cpu->erasable[0][AGC_REG_EB] = eb;
     cpu->erasable[0][AGC_REG_BB] = (uint16_t)((cpu->erasable[0][AGC_REG_FB] & 076000u) | ((eb >> 8) & 07u));
 }
@@ -125,20 +145,28 @@ static int resolve_fixed_bank(const agc_cpu_t *cpu, uint16_t addr) {
     if (addr >= 06000u && addr <= 07777u) return 3;
     /* Switched fixed 02000..03777 */
     int fb = (int)((cpu->erasable[0][AGC_REG_FB] >> 10) & 037u);
-    if (fb >= 030 && fb <= 033 && agc_get_superbank(cpu)) {
-        fb += 8; /* Superbank maps 030..033 -> 040..043 (banks 32..35) */
+    if (fb >= 030 && agc_get_superbank(cpu)) {
+        if (cpu->ext64) {
+            /* FEB 4..7 map 030..037 -> 040..047, 050..057, 060..067, 070..077 */
+            fb += (int)(((cpu->channels[AGC_CH_SUPERBNK] >> 4) & 3u) + 1u) * 8;
+        } else if (fb <= 033) {
+            fb += 8; /* Superbank maps 030..033 -> 040..043 (banks 32..35) */
+        }
     }
-    if (fb >= AGC_FIXED_BANKS) fb = AGC_FIXED_BANKS - 1;
     return fb;
 }
 
+static int fixed_bank_count(const agc_cpu_t *cpu) {
+    return cpu->ext64 ? AGC_X64_FIXED_BANKS : AGC_FIXED_BANKS;
+}
+
 uint16_t agc_fixed_get(const agc_cpu_t *cpu, int bank, uint16_t offset) {
-    if (bank < 0 || bank >= AGC_FIXED_BANKS) return 0;
+    if (bank < 0 || bank >= fixed_bank_count(cpu)) return 0;
     return (uint16_t)(cpu->fixed[bank][offset & 01777u] & AGC_WORD_MASK);
 }
 
 void agc_fixed_set(agc_cpu_t *cpu, int bank, uint16_t offset, uint16_t val) {
-    if (bank < 0 || bank >= AGC_FIXED_BANKS) return;
+    if (bank < 0 || bank >= fixed_bank_count(cpu)) return;
     cpu->fixed[bank][offset & 01777u] = (uint16_t)(val & AGC_WORD_MASK);
 }
 
@@ -151,7 +179,7 @@ static uint16_t mem_read_raw16(agc_cpu_t *cpu, uint16_t addr) {
         if (addr < 01400u) {
             bank = (int)(addr >> 8);
         } else {
-            bank = (int)((cpu->erasable[0][AGC_REG_EB] >> 8) & 07u);
+            bank = switched_erasable_bank(cpu);
         }
         if (bank == 0) {
             switch (off) {
@@ -193,7 +221,7 @@ static void mem_write_raw16(agc_cpu_t *cpu, uint16_t addr, uint16_t val16) {
     if (addr < 01400u) {
         bank = (int)(addr >> 8);
     } else {
-        bank = (int)((cpu->erasable[0][AGC_REG_EB] >> 8) & 07u);
+        bank = switched_erasable_bank(cpu);
     }
 
     uint16_t w15 = agc_overflow_correct(val16);
@@ -884,8 +912,18 @@ int agc_load_binary(agc_cpu_t *cpu, const uint8_t *data, size_t size,
     if (!cpu || !data || size < 2 || (size & 1u) != 0) {
         return -1;
     }
+    if (agc_image_is_ext64(data, size)) {
+        /* 64K-word image: header, then flat words from bank 2 */
+        if (fmt == AGC_BIN_VAGC || load_addr != 0) return -1;
+        agc_cpu_set_ext64(cpu, true);
+        data += AGC_X64_HEADER;
+        size -= AGC_X64_HEADER;
+        fmt = AGC_BIN_FLAT;
+    }
     size_t words = size / 2;
+    if (words > (size_t)fixed_bank_count(cpu) * AGC_FIXED_BSIZE) return -1;
 
+    if (fmt == AGC_BIN_AUTO && cpu->ext64) fmt = AGC_BIN_FLAT;
     if (fmt == AGC_BIN_AUTO) {
         /* Heuristic: full 36-bank VAGC rope is exactly 36864 words (73728 bytes)
          * and usually has bit 15 set on some words because VAGC shifts (word15 << 1) | parity. */
@@ -902,25 +940,21 @@ int agc_load_binary(agc_cpu_t *cpu, const uint8_t *data, size_t size,
     }
 
     if (fmt == AGC_BIN_VAGC) {
-        size_t max_w = words > AGC_FIXED_WORDS ? AGC_FIXED_WORDS : words;
-        for (size_t i = 0; i < max_w; i++) {
+        for (size_t i = 0; i < words; i++) {
             uint16_t raw = (uint16_t)(((uint16_t)data[i * 2] << 8) | data[i * 2 + 1]);
             uint16_t w15 = (uint16_t)((raw >> 1) & AGC_WORD_MASK);
             int slot = (int)(i / AGC_FIXED_BSIZE);
             uint16_t off = (uint16_t)(i % AGC_FIXED_BSIZE);
-            int hw_bank = vagc_slot_to_hw_bank(slot);
-            if (hw_bank >= 0 && hw_bank < AGC_FIXED_BANKS) {
-                cpu->fixed[hw_bank][off] = w15;
-            }
+            cpu->fixed[vagc_slot_to_hw_bank(slot)][off] = w15;
         }
-        return (int)max_w;
+        return (int)words;
     }
 
     /* AGC_BIN_FLAT:
      * - If size == full 36-bank rope (36864 words), load banks 0..35 sequentially.
      * - Otherwise load starting at load_addr (default 04000 = Bank 2 offset 0, continuing into Bank 3, then Bank 0, 1, 4..).
      */
-    if (words == AGC_FIXED_WORDS && load_addr == 0) {
+    if (words == AGC_FIXED_WORDS && load_addr == 0 && !cpu->ext64) {
         for (size_t i = 0; i < words; i++) {
             uint16_t w = (uint16_t)((((uint16_t)data[i * 2] << 8) | data[i * 2 + 1]) & AGC_WORD_MASK);
             cpu->fixed[i / AGC_FIXED_BSIZE][i % AGC_FIXED_BSIZE] = w;
@@ -954,7 +988,7 @@ int agc_load_binary(agc_cpu_t *cpu, const uint8_t *data, size_t size,
     size_t loaded = 0;
     for (size_t i = 0; i < words; i++) {
         int hw_bank = vagc_slot_to_hw_bank(cur_slot);
-        if (hw_bank >= AGC_FIXED_BANKS) break;
+        if (hw_bank >= fixed_bank_count(cpu)) break;
         uint16_t w = (uint16_t)((((uint16_t)data[i * 2] << 8) | data[i * 2 + 1]) & AGC_WORD_MASK);
         cpu->fixed[hw_bank][cur_off] = w;
         loaded++;

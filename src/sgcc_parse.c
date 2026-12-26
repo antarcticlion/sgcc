@@ -422,12 +422,28 @@ static double eval_const_fp(parser_t *p, const sgcc_node_t *n) {
     }
 }
 
+// ビットの演算を、ターゲットの負の数の形でする（AGC は 1 の補数）
+static bool ones_complement(const parser_t *p) {
+    return p->unit->target && (strncmp(p->unit->target->name, "agc", 3) == 0);
+}
+static int64_t eval_const_bits(const parser_t *p, sgcc_node_kind_t kind, int64_t a, int64_t b) {
+    const bool ones = ones_complement(p);
+    if (ones && (a < 0)) a--;
+    if (ones && (b < 0)) b--;
+    int64_t v = ((kind == ND_BITAND) ? (a & b) : (kind == ND_BITOR) ? (a | b) : (a ^ b));
+    return ((ones && (v < -1)) ? (v + 1) : v);
+}
+
 static int64_t eval_const_node(parser_t *p, const sgcc_node_t *n, const char **sym_out) {
     if (!n) return 0;
     switch (n->kind) {
     case ND_NUM: return n->ival;
     case ND_NEG: return -eval_const_node(p, n->lhs, NULL);
-    case ND_BITNOT: return ~eval_const_node(p, n->lhs, NULL);
+    case ND_BITNOT: {
+        int64_t v = eval_const_node(p, n->lhs, NULL);
+        if (ones_complement(p) && (v != 0) && !(n->ty && n->ty->is_unsigned)) return -v;
+        return ~v;
+    }
     case ND_LOGNOT: return !eval_const_node(p, n->lhs, NULL);
     case ND_CAST: {
         int64_t v = eval_const_node(p, n->lhs, sym_out);
@@ -459,9 +475,12 @@ static int64_t eval_const_node(parser_t *p, const sgcc_node_t *n, const char **s
         int64_t r = eval_const_node(p, n->rhs, NULL);
         return r ? eval_const_node(p, n->lhs, NULL) % r : 0;
     }
-    case ND_BITAND: return eval_const_node(p, n->lhs, NULL) & eval_const_node(p, n->rhs, NULL);
-    case ND_BITOR:  return eval_const_node(p, n->lhs, NULL) | eval_const_node(p, n->rhs, NULL);
-    case ND_BITXOR: return eval_const_node(p, n->lhs, NULL) ^ eval_const_node(p, n->rhs, NULL);
+    case ND_BITAND:
+    case ND_BITOR:
+    case ND_BITXOR: {
+        int64_t l = eval_const_node(p, n->lhs, NULL);
+        return eval_const_bits(p, n->kind, l, eval_const_node(p, n->rhs, NULL));
+    }
     case ND_SHL: {
         int64_t l = eval_const_node(p, n->lhs, NULL);
         int64_t sh = eval_const_node(p, n->rhs, NULL);
@@ -1689,14 +1708,16 @@ static sgcc_node_t *parse_builtin_va_arg(parser_t *p, int line) {
      * スカラはその型の幅で積む（sgcc_soft.c の約束）。 */
     const char *tname = p->unit->target ? p->unit->target->name : "";
     bool is_cray1 = strcmp(tname, "cray1") == 0;
-    bool is_agc = strcmp(tname, "agc") == 0;
+    bool is_agc = strcmp(tname, "agc") == 0 || strcmp(tname, "agc-64k") == 0;
     bool mem_abi = strcmp(tname, "m33-sgx") != 0 && !is_cray1 && !is_agc;
     bool aggr;
     unsigned int align, step;
     if (is_agc) {
-        aggr = false;
+        /* 1 語ずつ積む。64K 語の拡張では、番地（構造体も番地で渡す）が 2 語 */
+        aggr = ty->kind == TY_STRUCT || ty->kind == TY_UNION;
         align = 1u;
-        step = 1u;
+        step = (strcmp(tname, "agc-64k") == 0 &&
+                (aggr || (ty->kind == TY_PTR && !(ty->base && ty->base->kind == TY_FUNC)))) ? 2u : 1u;
     } else if (is_cray1) {
         aggr = ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_COMPLEX;
         align = 1u;

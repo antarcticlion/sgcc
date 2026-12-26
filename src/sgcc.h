@@ -103,6 +103,7 @@ extern const sgcc_target_t g_sgcc_target_68000_human;
 extern const sgcc_target_t g_sgcc_target_68000_cpm;
 extern const sgcc_target_t g_sgcc_target_cray1;
 extern const sgcc_target_t g_sgcc_target_agc;
+extern const sgcc_target_t g_sgcc_target_agc_64k;
 
 bool sgcc_target_is_x86(const sgcc_target_t *t);
 bool sgcc_target_is_x86_exe(const sgcc_target_t *t);

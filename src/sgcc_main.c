@@ -549,12 +549,14 @@ static int sgcc_main_impl(int argc, char **argv) {
             }
         }
     }
-    if (opts.agc_rope &&
-        !(opts.target_name && sgcc_target_find(opts.target_name) == &g_sgcc_target_agc)) {
+    const sgcc_target_t *agc_tgt = opts.target_name ? sgcc_target_find(opts.target_name) : NULL;
+    const bool is_agc = agc_tgt &&
+                        (agc_tgt == &g_sgcc_target_agc || agc_tgt == &g_sgcc_target_agc_64k);
+    if (opts.agc_rope && agc_tgt != &g_sgcc_target_agc) {
         sgcc_errf("sgcc: --fmt=vagc is only supported for --target=agc\n");
         return 1;
     }
-    if (opts.target_name && sgcc_target_find(opts.target_name) == &g_sgcc_target_agc) {
+    if (is_agc) {
         if (opts.linker_script) {
             sgcc_errf("sgcc: agc target does not support -T linker script\n");
             return 1;
@@ -578,8 +580,7 @@ static int sgcc_main_impl(int argc, char **argv) {
     }
     if (opts.emit_asm_only &&
         !(opts.target_name &&
-          (sgcc_target_find(opts.target_name) == &g_sgcc_target_agc ||
-           sgcc_target_find(opts.target_name) == &g_sgcc_target_cray1))) {
+          (is_agc || sgcc_target_find(opts.target_name) == &g_sgcc_target_cray1))) {
         sgcc_errf("sgcc: -S is only supported for --target=cray1 or --target=agc\n");
         return 1;
     }
@@ -798,7 +799,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         if (!diag.has_error) sgcc_lower(unit, &diag);
     } else {
         sgcc_lower(unit, &diag);
-        if (tgt != &g_sgcc_target_agc) {
+        if (!is_agc) {
             sgcc_args_prepare(unit, &opts, &diag);
             sgcc_stdio_prepare(unit, &opts);
             sgcc_libc_prepare(unit, &opts, &diag);
