@@ -11,6 +11,7 @@
 *.sgx
 *.map
 *.com
+*.exe
 *.bin
 *.cry
 *.agc

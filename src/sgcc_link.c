@@ -5721,7 +5721,7 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                 (unsigned)e_cs, (unsigned)e_ip, (unsigned)e_ss, (unsigned)e_sp,
                 (unsigned long)hdr_bytes, (unsigned)e_crlc,
                 (unsigned long)(file_end > hdr_bytes ? file_end - hdr_bytes : 0u));
-        uint32_t start = hdr_bytes + ((uint32_t)e_cs * 16u) + e_ip;
+        uint32_t start = hdr_bytes + (((uint32_t)e_cs * 16u + e_ip) & 0xFFFFFu);
         if (start < file_end) {
             for (uint32_t i = start; i < file_end;) {
                 uint32_t addr = i - hdr_bytes;

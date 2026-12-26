@@ -11,12 +11,13 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 ## Supported Codegen Targets
 
 - `m33-sgx` (default): ARM Cortex-M33 (ARMv8-M Mainline Thumb-2 + FPv5-SP) -> sgnano `.sgx` / ELF `.o`
-- `x86`: Intel 8086 / 186 / 286 (optional 8087/287 FPU) -> DOS `.com` / ELF `.o`
+- `x86`: Intel 8086 / 186 / 286 (optional 8087/287 FPU) -> DOS `.com` (tiny model) / ELF `.o`
+- `x86-exe`: Intel 8086 / 186 / 286 -> DOS MZ `.exe` (`--model=small` / `-ms`: 1 code segment + 1 data segment; `--model=tiny` / `-mt` selects `.com`)
 - `6502`: MOS 6502 / WDC 65C02 -> flat binary / CP/M-65 `.com` / ELF `.o`
 - `z80`: Zilog Z80 -> CP/M-80 `.com` / ELF `.o`
 - `68000`: Motorola 68000 -> flat / Human68k / CP/M-68K / OS-9 / ELF `.o`
-- `cray1`: Cray-1 -> `.cry`
-- `agc`: Apollo Guidance Computer (Block II) -> `.agc` / `.s`
+- `cray1`: Cray-1 (native LP64 backend + C99 standard library) -> `.cry` / `.s`
+- `agc`: Apollo Guidance Computer Block II (15-bit 1's complement + standard library & `<agc.h>`) -> `.agc` / `.s`
 
 ## Building
 
@@ -79,8 +80,12 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 ./build/sgcc --list-targets
 ./build/sgcc --version
 ./build/sgcc hello.c -o hello.sgx
+./build/sgcc --target=x86 hello.c -o hello.com
+./build/sgcc --target=x86 --model=small hello.c -o hello.exe
 ./build/sgcc --target=z80 hello.c -o hello.com
 ./build/sgcc --target=6502 -c module.c -o module.o
+./build/sgcc --target=cray1 hello.c -o hello.cry
+./build/sgcc --target=agc hello.c -o hello.agc
 ./build/sgcc -d hello.sgx
 ```
 
@@ -89,8 +94,8 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 - `src/` — Compiler front-end, preprocessor, optimizer, linker, soft-float/VM runtime, target backends (`cray1/`, `disasm/`, `include/`), and platform portability header (`sgcc_compat.h`)
 - `sdk/sgx/` — Minimal sgnano SGX ABI headers and SGX cross-build SDK
 - `cmake/` — Cross-compilation toolchain file (`arm-none-eabi-sgx.cmake`)
-- `tools/` — Code generators (`gen_sgcc_soft_rt.py`, `gen_sgcc_iconv.py`)
-- `tests/` — Host unit and compiler test suites
+- `tools/` — Code generators (`gen_sgcc_soft_rt.py`, `gen_sgcc_iconv.py`, `gen_cray1_libc.py`)
+- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ test runner)
 - `docs/` — Specification (`SPEC_sgcc.md`), manual (`sgcc_manual.md`), man pages (`man/`), and design notes (`notes/`)
 - `.github/workflows/ci.yml` — CI matrix for Linux, Windows (MSVC & MinGW-w64), and sgnano SGX
 

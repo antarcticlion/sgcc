@@ -1196,6 +1196,49 @@ int main(void) {
                                 capture_output=True, text=True)
             check(rr.returncode == 0, f"{nm}: accepted (rc={rr.returncode} stderr={rr.stderr.strip()})")
 
+        # ---- x86 DOS .EXE（small モデル）・Cray-1・AGC の出力の構造確認（エミュレータ不要）----
+        hello = os.path.join(td, "hello_dos.c")
+        with open(hello, "w", encoding="utf-8") as f:
+            f.write('#include <stdio.h>\nint g = 5;\nint main(void){ printf("hi %d\\n", g + 37); return 3; }\n')
+        exe_p = os.path.join(td, "hello_dos.exe")
+        rr = subprocess.run([exe, "--target=x86", "--model=small", "-o", exe_p, hello],
+                            capture_output=True, text=True)
+        check(rr.returncode == 0 and os.path.exists(exe_p), f"x86 small .EXE builds ({rr.stderr.strip()})")
+        if os.path.exists(exe_p):
+            with open(exe_p, "rb") as f:
+                d = f.read()
+            check(d[:2] == b"MZ", "x86 .EXE: MZ signature")
+            cblp, cp, nrel, hpar = struct.unpack_from("<HHHH", d, 2)
+            ss, sp = struct.unpack_from("<HH", d, 14)
+            ip, cs = struct.unpack_from("<HH", d, 20)
+            total = cp * 512 - ((512 - cblp) if cblp else 0)
+            check(total == len(d), f"x86 .EXE: header size matches file ({total} vs {len(d)})")
+            check(nrel == 1 and cs == 0xFFF0 and ip == 0x100 and sp == 0xFFFE,
+                  f"x86 .EXE: entry/stack fields (relocs={nrel} cs={cs:#x} ip={ip:#x} sp={sp:#x})")
+            check(ss > 0, "x86 .EXE: SS is the data segment")
+            rd = subprocess.run([exe, "--disasm", exe_p], capture_output=True, text=True)
+            check(rd.returncode == 0 and "MZ .EXE disassembly" in rd.stdout,
+                  f"x86 .EXE: --disasm ({rd.stderr.strip()})")
+        for model in ("tiny", "small"):
+            rr = subprocess.run([exe, "--target=x86", f"--model={model}", "-o",
+                                 os.path.join(td, f"m_{model}.bin"), hello], capture_output=True, text=True)
+            check(rr.returncode == 0, f"x86 --model={model} accepted")
+        for model in ("compact", "medium", "large", "huge"):
+            rr = subprocess.run([exe, "--target=x86", f"--model={model}", "-o",
+                                 os.path.join(td, "m_x.bin"), hello], capture_output=True, text=True)
+            check(rr.returncode != 0 and "not implemented" in rr.stderr,
+                  f"x86 --model={model} reports not implemented")
+        for tgt, ext in (("cray1", ".cry"), ("agc", ".agc")):
+            outp = os.path.join(td, "hello_t" + ext)
+            src_p = os.path.join(td, "hello_t.c")
+            with open(src_p, "w", encoding="utf-8") as f:
+                f.write('#include <stdio.h>\nint main(void){ puts("hi"); return 0; }\n')
+            rr = subprocess.run([exe, f"--target={tgt}", "-o", outp, src_p], capture_output=True, text=True)
+            check(rr.returncode == 0 and os.path.getsize(outp) > 0, f"{tgt}: hello builds ({rr.stderr.strip()})")
+            rr = subprocess.run([exe, f"--target={tgt}", "-S", "-o", outp + ".s", src_p],
+                                capture_output=True, text=True)
+            check(rr.returncode == 0 and os.path.getsize(outp + ".s") > 0, f"{tgt}: -S builds ({rr.stderr.strip()})")
+
     print(f"test_sgcc: {ok} OK, {ng} NG")
     return 0 if ng == 0 else 1
 
