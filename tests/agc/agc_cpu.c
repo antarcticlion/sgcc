@@ -201,7 +201,7 @@ static uint16_t mem_read_raw16(const agc_cpu_t *cpu, uint16_t addr) {
     }
 }
 
-uint16_t agc_mem_read(agc_cpu_t *cpu, uint16_t addr) {
+uint16_t agc_mem_read(const agc_cpu_t *cpu, uint16_t addr) {
     addr &= 07777u;
     if (addr == AGC_REG_A) return agc_overflow_correct(cpu->A);
     if (addr == AGC_REG_L) return agc_overflow_correct(cpu->L);

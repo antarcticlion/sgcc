@@ -330,7 +330,7 @@ bool agc_image_is_ext64(const uint8_t *data, size_t size);
 void agc_cpu_set_io(agc_cpu_t *cpu, agc_io_read_fn rfn, agc_io_write_fn wfn, void *user);
 
 /* Memory access (12-bit logical address 0000..7777 octal) */
-uint16_t agc_mem_read(agc_cpu_t *cpu, uint16_t addr);
+uint16_t agc_mem_read(const agc_cpu_t *cpu, uint16_t addr);
 void     agc_mem_write(agc_cpu_t *cpu, uint16_t addr, uint16_t val);
 
 /* Direct fixed bank read/write for loader / disassembler */
