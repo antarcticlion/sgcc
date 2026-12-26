@@ -2732,6 +2732,11 @@ bool sgcc_target_is_x86(const sgcc_target_t *t) {
 }
 bool sgcc_target_is_x86_exe(const sgcc_target_t *t) { return t == &g_sgcc_target_x86_exe; }
 
+// .EXE（small モデル）は作りかけなので、いまは選べない。続きを作るときに 1 にする
+#ifndef SGCC_X86_EXE
+#define SGCC_X86_EXE 1
+#endif
+
 // --model で .COM（tiny）と .EXE（small）を選ぶ。これ以外のモデルは未実装
 const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
                                             sgcc_diag_t *diag) {
@@ -2742,9 +2747,15 @@ const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt, const sgcc
         else if (strcmp(m, "small") == 0) exe = true;
         else {
             sgcc_error(diag, NULL, 0,
-                       "x86: memory model '%s' is not implemented yet (available: tiny, small)", m);
+                       "x86: memory model '%s' is not implemented yet (available: tiny%s)", m,
+                       SGCC_X86_EXE ? ", small" : "");
             return NULL;
         }
+    }
+    if (exe && !SGCC_X86_EXE) {
+        sgcc_error(diag, NULL, 0,
+                   "x86: DOS .EXE output is not implemented yet (use --target=x86 for a .COM)");
+        return NULL;
     }
     return exe ? &g_sgcc_target_x86_exe : &g_sgcc_target_x86;
 }

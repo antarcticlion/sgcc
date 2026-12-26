@@ -1077,27 +1077,41 @@ static sgcc_node_t *soft_stmt(soft_ctx_t *c, sgcc_node_t *n) {
 }
 
 /* ---- 型にメモリ型が含まれるか ---- */
-static bool soft_type_has_mem(const sgcc_type_t *t) {
+/* 構造体は自分を指せる（連結リストなど）ので、1 回の調べで同じ型を 2 度たどらない */
+static bool soft_find_mem(sgcc_type_t *t, uint32_t turn) {
     if (!t) return false;
-    if (soft_is_mem(t)) return true;
-    if (t->kind == TY_ARRAY || t->kind == TY_PTR) return soft_type_has_mem(t->base);
+    if (soft_is_mem(t) || t->has_mem == 2u) return true;
+    if (t->has_mem == 1u || t->mem_seen == turn) return false;
+    t->mem_seen = turn;
+    if (t->kind == TY_ARRAY || t->kind == TY_PTR) return soft_find_mem(t->base, turn);
     if (t->kind == TY_STRUCT || t->kind == TY_UNION) {
         for (sgcc_member_t *m = t->members; m; m = m->next)
-            if (soft_type_has_mem(m->ty)) return true;
+            if (soft_find_mem(m->ty, turn)) return true;
     }
     if (t->kind == TY_FUNC) {
-        if (soft_type_has_mem(t->ret_ty)) return true;
+        if (soft_find_mem(t->ret_ty, turn)) return true;
         for (int i = 0; i < t->n_params; i++)
-            if (t->param_tys && soft_type_has_mem(t->param_tys[i])) return true;
+            if (t->param_tys && soft_find_mem(t->param_tys[i], turn)) return true;
     }
     return false;
+}
+static bool soft_type_has_mem(sgcc_type_t *t) {
+    if (!t) return false;
+    if (t->has_mem == 0u) {
+        static uint32_t turn;
+        turn++;
+        const bool found = soft_find_mem(t, turn);
+        /* 途中の型の答えは、輪の途中で打ち切ったものかもしれないので控えない */
+        t->has_mem = found ? 2u : 1u;
+    }
+    return t->has_mem == 2u;
 }
 static bool soft_node_uses_mem(const sgcc_node_t *n) {
     if (!n) return false;
     if (n->ty && soft_type_has_mem(n->ty)) return true;
     if (n->kind == ND_VAR && n->var && n->var->ty && soft_type_has_mem(n->var->ty)) return true;
     if (n->kind == ND_CALL) {
-        const sgcc_type_t *ft = NULL;
+        sgcc_type_t *ft = NULL;
         if (n->var && n->var->ty) ft = n->var->ty;
         else if (n->lhs && n->lhs->ty) ft = n->lhs->ty;
         if (ft && ft->kind == TY_PTR) ft = ft->base;

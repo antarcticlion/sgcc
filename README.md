@@ -17,7 +17,8 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 - `z80`: Zilog Z80 -> CP/M-80 `.com` / ELF `.o`
 - `68000`: Motorola 68000 -> flat / Human68k / CP/M-68K / OS-9 / ELF `.o`
 - `cray1`: Cray-1 (native LP64 backend + C99 standard library) -> `.cry` / `.s`
-- `agc`: Apollo Guidance Computer Block II (15-bit 1's complement + standard library & `<agc.h>`) -> `.agc` / `.s`
+- `agc`: Apollo Guidance Computer Block II (full 36-bank 36,864-word ROM, `--fmt=flat|vagc`, standard library & `<agc.h>`) -> `.agc` / `.s`
+- `agc-64k`: Extended 64K-word AGC emulator target (64 ROM banks, 256 RAM banks, 2-word data pointers) -> `.agc` / `.s`
 
 ## Building
 

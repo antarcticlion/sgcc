@@ -12,6 +12,7 @@ typedef struct {
     int int_size;
     int ptr_size;
     bool fold_mul; // 2 のべき乗の掛け算をシフトに替える
+    bool ones_comp; // 負の数が 1 の補数（AGC）
 } opt_ctx_t;
 
 static sgcc_node_t *opt_expr(opt_ctx_t *c, sgcc_node_t *n);
@@ -360,6 +361,7 @@ static bool opt_fold2(const opt_ctx_t *c, const sgcc_node_t *n, int64_t *out) {
         const int bits = (n->ty->size * 8);
         if ((r->ival < 0) || (r->ival >= bits)) return false;
         const int64_t v = opt_norm(n->ty, l->ival);
+        if (c->ones_comp && (v < 0)) return false;
         if (n->kind == ND_SHL) {
             *out = (int64_t)((uint64_t)v << r->ival);
         } else if (n->ty->is_unsigned) {
@@ -373,6 +375,8 @@ static bool opt_fold2(const opt_ctx_t *c, const sgcc_node_t *n, int64_t *out) {
     opt_common(c, l->ty, r->ty, &t);
     const int64_t a = opt_norm(&t, l->ival), b = opt_norm(&t, r->ival);
     const uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
+    if (c->ones_comp && ((a < 0) || (b < 0)) &&
+        ((n->kind == ND_BITAND) || (n->kind == ND_BITOR) || (n->kind == ND_BITXOR))) return false;
     switch (n->kind) {
     case ND_ADD: *out = (int64_t)(ua + ub); break;
     case ND_SUB: *out = (int64_t)(ua - ub); break;
@@ -467,11 +471,15 @@ static sgcc_node_t *opt_binary(opt_ctx_t *c, sgcc_node_t *n) {
         if (k == 0) return opt_cast(c, l, n->ty);
         break;
     case ND_BITAND:
-        if (opt_norm(n->ty, k) == ones) return opt_cast(c, l, n->ty);
+        // 1 の補数の -1 は、いちばん下のビットが 0
+        if ((opt_norm(n->ty, k) == ones) && ((!c->ones_comp) || n->ty->is_unsigned)) {
+            return opt_cast(c, l, n->ty);
+        }
         if ((k == 0) && opt_pure(l)) return opt_num(c, n->ty, 0, n->line);
         // (x & c1) & c2
         if ((l->kind == ND_BITAND) && opt_is_num(l->rhs) && (l->ty != NULL) &&
-            (l->ty->size == w) && (r->ty->size == w) && (l->rhs->ty->size == w)) {
+            (l->ty->size == w) && (r->ty->size == w) && (l->rhs->ty->size == w) &&
+            ((!c->ones_comp) || ((k >= 0) && (l->rhs->ival >= 0)))) {
             sgcc_node_t *m = opt_num(c, r->ty, (k & l->rhs->ival), n->line);
             if (m != NULL) {
                 n->lhs = l->lhs;
@@ -763,6 +771,10 @@ static sgcc_node_t *opt_expr(opt_ctx_t *c, sgcc_node_t *n) {
         n->lhs = opt_expr(c, n->lhs);
         if (opt_is_num(n->lhs) && opt_is_int(n->ty)) {
             const int64_t v = n->lhs->ival;
+            if (c->ones_comp && (n->kind == ND_BITNOT) && (!n->ty->is_unsigned)) {
+                // ~v は -v。~0 は「負の 0」で、数では表せない
+                return ((v == 0) ? n : opt_num(c, n->ty, -v, n->line));
+            }
             return opt_num(c, n->ty,
                            ((n->kind == ND_NEG) ? (int64_t)(0u - (uint64_t)v) : ~v), n->line);
         }
@@ -1142,6 +1154,7 @@ void sgcc_optimize(sgcc_unit_t *u, const sgcc_opts_t *opts) {
     c.int_size = ((u->target->int_size > 0) ? u->target->int_size : 4);
     c.ptr_size = u->target->ptr_size;
     c.fold_mul = true;
+    c.ones_comp = (strncmp(u->target->name, "agc", 3) == 0);
     for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
         if ((!g->is_func) || (!g->is_defined) || (g->body == NULL)) continue;
         g->body = opt_body(&c, g->body, 0);

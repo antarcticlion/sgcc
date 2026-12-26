@@ -33,6 +33,7 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_68000_cpm);
     sgcc_target_register(&g_sgcc_target_cray1);
     sgcc_target_register(&g_sgcc_target_agc);
+    sgcc_target_register(&g_sgcc_target_agc_64k);
 }
 
 const sgcc_target_t *sgcc_target_find(const char *name) {
@@ -70,6 +71,8 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
     if (strcmp(name, "agc") == 0 || strcmp(name, "apollo") == 0 ||
         strcmp(name, "block2") == 0 || strcmp(name, "agc-block2") == 0)
         return &g_sgcc_target_agc;
+    if (strcmp(name, "agc64k") == 0 || strcmp(name, "block2-64k") == 0)
+        return &g_sgcc_target_agc_64k;
     return NULL;
 }
 

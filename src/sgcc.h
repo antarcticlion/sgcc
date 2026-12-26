@@ -51,6 +51,7 @@ typedef struct {
     bool emit_asm_only;   // -S
     bool emit_object;     // -c（ELF オブジェクト）
     bool disasm_mode;     // -d / --disasm
+    bool agc_rope;        // --fmt=vagc（agc: 実機の ROM 36 バンク丸ごと、パリティつき）
     int opt_level;        // 0 = -O0 / 1 = -O1 / 2 = -Os（既定は 2）
 } sgcc_opts_t;
 
@@ -102,6 +103,7 @@ extern const sgcc_target_t g_sgcc_target_68000_human;
 extern const sgcc_target_t g_sgcc_target_68000_cpm;
 extern const sgcc_target_t g_sgcc_target_cray1;
 extern const sgcc_target_t g_sgcc_target_agc;
+extern const sgcc_target_t g_sgcc_target_agc_64k;
 
 bool sgcc_target_is_x86(const sgcc_target_t *t);
 bool sgcc_target_is_x86_exe(const sgcc_target_t *t);
@@ -166,6 +168,8 @@ struct sgcc_type {
     bool is_vla;              // 可変長配列（C99 6.7.5.2）
     sgcc_node_t *vla_size_expr; // この配列型の大きさ（バイト）を求める式
     sgcc_type_t *ptr_to; // この型へのポインタ（1 つを使い回す）
+    uint32_t mem_seen;   // メモリ型を探した回の番号（sgcc_soft.c。自分を指す構造体で回り続けない）
+    uint8_t has_mem;     // その答えの控え（0 = まだ、1 = 無い、2 = ある）
     sgcc_type_t *next;
 };
 
