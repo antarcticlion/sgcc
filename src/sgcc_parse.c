@@ -449,6 +449,9 @@ static int64_t eval_const_node(parser_t *p, const sgcc_node_t *n, const char **s
         int64_t v = eval_const_node(p, n->lhs, sym_out);
         if (n->ty && n->ty->kind == TY_BOOL) return v != 0 ? 1 : 0;
         if (n->ty && n->ty->size == 1) return n->ty->is_unsigned ? (uint8_t)v : (int8_t)v;
+        if (n->ty && (n->ty->size == 2) && n->ty->is_unsigned && ones_complement(p)) {
+            return (v & 0x3FFF); // AGC の符号なしは 14 ビット
+        }
         if (n->ty && n->ty->size == 2) return n->ty->is_unsigned ? (uint16_t)v : (int16_t)v;
         return v;
     }

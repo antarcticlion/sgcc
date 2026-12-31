@@ -237,6 +237,8 @@ static void gen_as(agc_cg_t *c, const sgcc_node_t *n, const sgcc_type_t *ty) {
         return;
     }
     gen_expr(c, n);
+    if (n && ty && ty->kind == TY_BOOL && wide_ty(c, n->ty)) x_tc(c, XH_PTST);
+    else emit_conv(c, n, ty);
 }
 
 /* 真偽を見る値を A に（2 語のポインタは、和が 0 なら NULL） */
@@ -817,11 +819,6 @@ static bool xgen_expr(agc_cg_t *c, const sgcc_node_t *n) {
             gen_as(c, n->lhs, n->ty);
             return true;
         }
-        if (n->ty && n->ty->kind == TY_BOOL && n->lhs && wide_ty(c, n->lhs->ty)) {
-            gen_expr(c, n->lhs);
-            x_tc(c, XH_PTST);
-            return true;
-        }
         return false;
     case ND_CALL:
         x_call(c, n);
@@ -970,13 +967,13 @@ static void x_ginit_obj(agc_cg_t *c, const sgcc_obj_t *g, const sgcc_type_t *ty,
     case TY_BOOL:
         if (g->init_data && off < g->init_len) {
             uint8_t b = g->init_data[off];
-            x_iput(img, off, agc_i15(ty->is_unsigned ? (int32_t)b : (int32_t)(int8_t)b));
+            x_iput(img, off, agc_i15(init_const(c, g, ty, ty->is_unsigned ? (int32_t)b : (int32_t)(int8_t)b)));
         }
         return;
     default:
         if (g->init_data && off + 1 < g->init_len) {
             int16_t v = (int16_t)(((uint16_t)g->init_data[off] << 8) | (uint16_t)g->init_data[off + 1]);
-            x_iput(img, off, agc_i15((int32_t)v));
+            x_iput(img, off, agc_i15(init_const(c, g, ty, v)));
         }
         return;
     }
@@ -1029,7 +1026,7 @@ static bool x_place_globals(agc_cg_t *c, int ret_words) {
 
 /* 像 [from, to) を ROM の塊にして、写す呼び出しを今の塊に書く */
 static void x_emit_init_image(agc_cg_t *c, const agc_iword_t *img, uint32_t base,
-                              uint32_t n, int *lbls, int *n_lbls, bool emit_calls) {
+                              uint32_t n, const int *lbls, int *n_lbls, bool emit_calls) {
     for (uint32_t at = 0; at < n && !c->err; at += AGC_X_INIT_PIECE) {
         uint32_t end = at + AGC_X_INIT_PIECE < n ? at + AGC_X_INIT_PIECE : n;
         uint32_t a = at;
@@ -1079,7 +1076,7 @@ static void x_emit_ginit(agc_cg_t *c, int l_entry) {
         uint32_t at = s->ram_addr < 01400u ? s->ram_addr - AGC_X_NEAR_START
                                            : nn + (s->ram_addr - 01400u);
         if (s->obj->init_data || s->obj->init_relocs) x_ginit_obj(c, s->obj, s->obj->ty, &img[at], 0);
-        else x_iput(img, (int)at, agc_i15((int32_t)s->obj->init_ival));
+        else x_iput(img, (int)at, agc_i15(init_const(c, s->obj, s->obj->ty, (int32_t)s->obj->init_ival)));
     }
     for (uint32_t i = 0; i < max; i++) {
         lbls[i] = new_lbl(c);
@@ -1604,7 +1601,8 @@ static void emit_x_helpers(agc_cg_t *c) {
         x_ix(c, R_SP, OP_AD(0u), -1);
         emit(c, OP_EXTEND);
         emit(c, EXT_DV(R_XV));
-        emit(c, OP_RETURN);
+        c->need_canon = true;
+        emit_fixup(c, 010000u, c->lbl_canon);
     }
 
     if (x_begin(c, XH_PTST)) { /* NULL なら 0、ほかは 1（R_T0 にも） */

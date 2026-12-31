@@ -171,7 +171,7 @@ void agc_fixed_set(agc_cpu_t *cpu, int bank, uint16_t offset, uint16_t val) {
 }
 
 /* Read 16-bit raw value if central register A/L/Q, otherwise 15-bit sign-extended */
-static uint16_t mem_read_raw16(agc_cpu_t *cpu, uint16_t addr) {
+static uint16_t mem_read_raw16(const agc_cpu_t *cpu, uint16_t addr) {
     addr &= 07777u;
     if (addr < 02000u) {
         int bank;
@@ -201,7 +201,7 @@ static uint16_t mem_read_raw16(agc_cpu_t *cpu, uint16_t addr) {
     }
 }
 
-uint16_t agc_mem_read(agc_cpu_t *cpu, uint16_t addr) {
+uint16_t agc_mem_read(const agc_cpu_t *cpu, uint16_t addr) {
     addr &= 07777u;
     if (addr == AGC_REG_A) return agc_overflow_correct(cpu->A);
     if (addr == AGC_REG_L) return agc_overflow_correct(cpu->L);
@@ -925,15 +925,16 @@ int agc_load_binary(agc_cpu_t *cpu, const uint8_t *data, size_t size,
 
     if (fmt == AGC_BIN_AUTO && cpu->ext64) fmt = AGC_BIN_FLAT;
     if (fmt == AGC_BIN_AUTO) {
-        /* Heuristic: full 36-bank VAGC rope is exactly 36864 words (73728 bytes)
-         * and usually has bit 15 set on some words because VAGC shifts (word15 << 1) | parity. */
+        /* A full 36-bank image (73728 bytes) is a VAGC rope when some word uses bit 15
+         * (flat words have only 15 bits), or when every non-zero word has odd parity. */
         if (words == AGC_FIXED_WORDS) {
-            bool any_bit15 = false;
-            for (size_t i = 0; i < words && i < 2048; i++) {
+            bool any_bit15 = false, all_odd = true;
+            for (size_t i = 0; i < words && !any_bit15; i++) {
                 uint16_t w = (uint16_t)(((uint16_t)data[i * 2] << 8) | data[i * 2 + 1]);
-                if (w & 0x8000u) { any_bit15 = true; break; }
+                if (w & 0x8000u) any_bit15 = true;
+                if (w != 0u && (w & 1u) != agc_odd_parity(w >> 1)) all_odd = false;
             }
-            fmt = any_bit15 ? AGC_BIN_VAGC : AGC_BIN_FLAT;
+            fmt = (any_bit15 || all_odd) ? AGC_BIN_VAGC : AGC_BIN_FLAT;
         } else {
             fmt = AGC_BIN_FLAT;
         }
