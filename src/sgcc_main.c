@@ -404,8 +404,8 @@ static int sgcc_main_impl(int argc, char **argv) {
             sgcc_puts("Usage: sgcc [OPTIONS] <file.c> [file.o ...]\n"
                       "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
-                      "  --cpu=<name>          x86: 8086/186/286; 6502: 6502/65c02; z80: z80; 68000: 68000; hitac10: ext/basic\n"
-                      "  --fpu=<name>          x86: none (default), 8087, 287; i386: 387 (default), none\n"
+                      "  --cpu=<name>          x86: 8086/186/286; i386..pentium-mmx: 386/486/486sx/586/pentium/pentium-mmx; 6502: 6502/65c02; hitac10: ext/basic\n"
+                      "  --fpu=<name>          x86: none (default), 8087, 287; i386..pentium-mmx: 387/486/586 (default except 486sx), none\n"
                       "  --model=<name>        x86 memory model: tiny (.COM), small/compact/medium/large/huge (MZ .EXE), small/compact/medium/large (Win16 NE)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
                       "  --fmt=flat|vagc       i386: flat binary (--fmt=flat); agc: used words only or full 36-bank rope\n"
@@ -674,7 +674,9 @@ static int sgcc_main_impl(int argc, char **argv) {
     bool object_flow = !is_cray1 && !is_x86_exe_req && !is_i386_direct &&
                        (opts.emit_object || n_in_paths > 1 || opts.map_path || opts.disasm_out);
     if (!object_flow && opts.linker_script && !opts.emit_asm_only &&
-        (raw_tgt == &g_sgcc_target_hitac10 || raw_tgt == &g_sgcc_target_i386))
+        (raw_tgt == &g_sgcc_target_hitac10 || raw_tgt == &g_sgcc_target_i386 ||
+         raw_tgt == &g_sgcc_target_i486 || raw_tgt == &g_sgcc_target_i586 ||
+         raw_tgt == &g_sgcc_target_pentium_mmx))
         object_flow = true;
     for (int k = 0; k < n_in_paths && !object_flow; k++)
         if (sgcc_elf_is_elf_file(in_paths[k])) object_flow = true;
@@ -703,10 +705,14 @@ static int sgcc_main_impl(int argc, char **argv) {
                     tn = "m33-sgx";
                 } else if (pm == SGCC_ELF_MACHINE_X86) {
                     if (pf & SGCC_ELF_I386_32BIT) {
-                        tn = "i386";
+                        unsigned c = pf & 0xFFu;
+                        tn = (c >= 6u) ? "pentium-mmx" : (c == 5u ? "i586" : (c == 4u ? "i486" : "i386"));
+                        if (!opts.cpu_name && c >= 4u) {
+                            eopts.cpu_name = (c >= 6u) ? "pentium-mmx" : (c == 5u ? "pentium" : "486");
+                        }
                         if (!opts.fpu_name) {
                             unsigned f = (pf >> 8) & 0xFFu;
-                            eopts.fpu_name = (f == 0) ? "none" : "387";
+                            eopts.fpu_name = (f == 0) ? "none" : (f >= 5u ? "586" : (f == 4u ? "486" : "387"));
                         }
                     } else {
                         tn = "x86";

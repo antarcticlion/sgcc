@@ -30,6 +30,15 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_i386);
     sgcc_target_register(&g_sgcc_target_i386_pe);
     sgcc_target_register(&g_sgcc_target_i386_dos32);
+    sgcc_target_register(&g_sgcc_target_i486);
+    sgcc_target_register(&g_sgcc_target_i486_pe);
+    sgcc_target_register(&g_sgcc_target_i486_dos32);
+    sgcc_target_register(&g_sgcc_target_i586);
+    sgcc_target_register(&g_sgcc_target_i586_pe);
+    sgcc_target_register(&g_sgcc_target_i586_dos32);
+    sgcc_target_register(&g_sgcc_target_pentium_mmx);
+    sgcc_target_register(&g_sgcc_target_pentium_mmx_pe);
+    sgcc_target_register(&g_sgcc_target_pentium_mmx_dos32);
     sgcc_target_register(&g_sgcc_target_6502);
     sgcc_target_register(&g_sgcc_target_z80);
     sgcc_target_register(&g_sgcc_target_68000);
@@ -74,6 +83,43 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         strcmp(name, "dos4gw") == 0 || strcmp(name, "dos32a") == 0 ||
         strcmp(name, "i386-le") == 0 || strcmp(name, "le") == 0)
         return &g_sgcc_target_i386_dos32;
+    if (strcmp(name, "i486") == 0 || strcmp(name, "486") == 0 ||
+        strcmp(name, "80486") == 0 || strcmp(name, "486dx") == 0 ||
+        strcmp(name, "i486-elf") == 0 || strcmp(name, "i486-linux") == 0 ||
+        strcmp(name, "i486-flat") == 0)
+        return &g_sgcc_target_i486;
+    if (strcmp(name, "i486-pe") == 0 || strcmp(name, "486-pe") == 0 ||
+        strcmp(name, "i486-win32") == 0 || strcmp(name, "486-win32") == 0)
+        return &g_sgcc_target_i486_pe;
+    if (strcmp(name, "i486-dos32") == 0 || strcmp(name, "486-dos32") == 0 ||
+        strcmp(name, "i486-le") == 0 || strcmp(name, "486-le") == 0)
+        return &g_sgcc_target_i486_dos32;
+    if (strcmp(name, "i586") == 0 || strcmp(name, "586") == 0 ||
+        strcmp(name, "pentium") == 0 || strcmp(name, "p5") == 0 ||
+        strcmp(name, "i586-elf") == 0 || strcmp(name, "i586-linux") == 0 ||
+        strcmp(name, "i586-flat") == 0 || strcmp(name, "pentium-elf") == 0)
+        return &g_sgcc_target_i586;
+    if (strcmp(name, "i586-pe") == 0 || strcmp(name, "586-pe") == 0 ||
+        strcmp(name, "pentium-pe") == 0 || strcmp(name, "i586-win32") == 0 ||
+        strcmp(name, "pentium-win32") == 0)
+        return &g_sgcc_target_i586_pe;
+    if (strcmp(name, "i586-dos32") == 0 || strcmp(name, "586-dos32") == 0 ||
+        strcmp(name, "pentium-dos32") == 0 || strcmp(name, "i586-le") == 0 ||
+        strcmp(name, "pentium-le") == 0)
+        return &g_sgcc_target_i586_dos32;
+    if (strcmp(name, "pentium-mmx") == 0 || strcmp(name, "i586-mmx") == 0 ||
+        strcmp(name, "586-mmx") == 0 || strcmp(name, "mmx") == 0 ||
+        strcmp(name, "p55c") == 0 || strcmp(name, "pentiummmx") == 0 ||
+        strcmp(name, "pentium-mmx-elf") == 0 || strcmp(name, "pentium-mmx-linux") == 0)
+        return &g_sgcc_target_pentium_mmx;
+    if (strcmp(name, "pentium-mmx-pe") == 0 || strcmp(name, "i586-mmx-pe") == 0 ||
+        strcmp(name, "586-mmx-pe") == 0 || strcmp(name, "mmx-pe") == 0 ||
+        strcmp(name, "pentiummmx-pe") == 0 || strcmp(name, "pentium-mmx-win32") == 0)
+        return &g_sgcc_target_pentium_mmx_pe;
+    if (strcmp(name, "pentium-mmx-dos32") == 0 || strcmp(name, "i586-mmx-dos32") == 0 ||
+        strcmp(name, "586-mmx-dos32") == 0 || strcmp(name, "mmx-dos32") == 0 ||
+        strcmp(name, "pentiummmx-dos32") == 0 || strcmp(name, "pentium-mmx-le") == 0)
+        return &g_sgcc_target_pentium_mmx_dos32;
     if (strcmp(name, "cpm65") == 0 || strcmp(name, "cpm65-6502") == 0 ||
         strcmp(name, "6502-cpm65") == 0)
         return &g_sgcc_target_6502;

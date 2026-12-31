@@ -785,11 +785,11 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                     "sldt", "str", "lldt", "ltr", "verr", "verw", NULL, NULL
                 };
                 static const char *const g7[8] = {
-                    "sgdt", "sidt", "lgdt", "lidt", "smsw", NULL, "lmsw", NULL
+                    "sgdt", "sidt", "lgdt", "lidt", "smsw", NULL, "lmsw", "invlpg"
                 };
                 const char *mn = (op2 == 0x00) ? g6[m.reg] : g7[m.reg];
                 if (!mn) return false;
-                xmr_str(&x, &m, false, false, "word ptr ", a, sizeof a);
+                xmr_str(&x, &m, false, false, (op2 == 0x01 && m.reg == 7) ? "" : "word ptr ", a, sizeof a);
                 xout(o, &x, "%s %s", mn, a);
             } else if (op2 == 0x02 || op2 == 0x03) {
                 xmr_read(&x, &m);
@@ -798,6 +798,48 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                      xrn(&x, m.reg), b);
             } else if (op2 == 0x06) {
                 xout(o, &x, "clts");
+            } else if (op2 == 0x08) {
+                xout(o, &x, "invd");
+            } else if (op2 == 0x09) {
+                xout(o, &x, "wbinvd");
+            } else if (op2 == 0x30) {
+                xout(o, &x, "wrmsr");
+            } else if (op2 == 0x31) {
+                xout(o, &x, "rdtsc");
+            } else if (op2 == 0x32) {
+                xout(o, &x, "rdmsr");
+            } else if (op2 == 0x77) {
+                xout(o, &x, "emms");
+            } else if (op2 == 0xA2) {
+                xout(o, &x, "cpuid");
+            } else if (op2 == 0xC7) {
+                xmr_read(&x, &m);
+                if (m.reg == 1 && m.is_mem) {
+                    xmr_str(&x, &m, false, true, "qword ptr ", a, sizeof a);
+                    xout(o, &x, "cmpxchg8b %s", a);
+                } else {
+                    return false;
+                }
+            } else if (op2 == 0x6E || op2 == 0x7E) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, false, false, "dword ptr ", a, sizeof a);
+                if (op2 == 0x6E) xout(o, &x, "movd mm%u, %s", (unsigned)m.reg, a);
+                else             xout(o, &x, "movd %s, mm%u", a, (unsigned)m.reg);
+            } else if (op2 == 0x6F || op2 == 0x7F) {
+                xmr_read(&x, &m);
+                if (m.is_mem) snprintf(a, sizeof a, "qword ptr %s%s", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "mm%u", (unsigned)m.rm);
+                if (op2 == 0x6F) xout(o, &x, "movq mm%u, %s", (unsigned)m.reg, a);
+                else             xout(o, &x, "movq %s, mm%u", a, (unsigned)m.reg);
+            } else if (op2 == 0x71 || op2 == 0x72 || op2 == 0x73) {
+                xmr_read(&x, &m);
+                unsigned imm = xr8(&x);
+                const char *mn = NULL;
+                if (op2 == 0x71) mn = (m.reg == 2) ? "psrlw" : (m.reg == 4 ? "psraw" : (m.reg == 6 ? "psllw" : NULL));
+                if (op2 == 0x72) mn = (m.reg == 2) ? "psrld" : (m.reg == 4 ? "psrad" : (m.reg == 6 ? "pslld" : NULL));
+                if (op2 == 0x73) mn = (m.reg == 2) ? "psrlq" : (m.reg == 6 ? "psllq" : NULL);
+                if (!mn || m.is_mem) return false;
+                xout(o, &x, "%s mm%u, %02Xh", mn, (unsigned)m.rm, imm);
             } else if (op2 >= 0x80 && op2 <= 0x8F) {
                 int32_t r = x.is32 ? (int32_t)xr32(&x) : (int32_t)(int16_t)xr16(&x);
                 if (x.is32) xout(o, &x, "%s %08Xh", xjcc[op2 & 15u], (unsigned)xrel(&x, r));
@@ -810,6 +852,18 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                 xmr_read(&x, &m);
                 xmr_str(&x, &m, false, false, xtag(&x, false), b, sizeof b);
                 xout(o, &x, "imul %s, %s", xrn(&x, m.reg), b);
+            } else if (op2 == 0xB0 || op2 == 0xB1) {
+                bool is_byte = (op2 == 0xB0);
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, is_byte, false, xtag(&x, is_byte), a, sizeof a);
+                xout(o, &x, "cmpxchg %s, %s", a, xreg_c(&x, m.reg, is_byte));
+            } else if (op2 == 0xC0 || op2 == 0xC1) {
+                bool is_byte = (op2 == 0xC0);
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, is_byte, false, xtag(&x, is_byte), a, sizeof a);
+                xout(o, &x, "xadd %s, %s", a, xreg_c(&x, m.reg, is_byte));
+            } else if (op2 >= 0xC8 && op2 <= 0xCF) {
+                xout(o, &x, "bswap %s", xr32n[op2 & 7u]);
             } else if (op2 == 0xB6 || op2 == 0xB7 || op2 == 0xBE || op2 == 0xBF) {
                 bool is_byte = (op2 == 0xB6 || op2 == 0xBE);
                 bool is_sx = (op2 == 0xBE || op2 == 0xBF);
@@ -821,7 +875,38 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                 }
                 xout(o, &x, "%s %s, %s", is_sx ? "movsx" : "movzx", xrn(&x, m.reg), b);
             } else {
-                return false;
+                // Pentium MMX 2-operand SIMD instructions
+                const char *mm = NULL;
+                switch (op2) {
+                case 0x60: mm = "punpcklbw"; break; case 0x61: mm = "punpcklwd"; break;
+                case 0x62: mm = "punpckldq"; break; case 0x63: mm = "packsswb"; break;
+                case 0x64: mm = "pcmpgtb"; break;   case 0x65: mm = "pcmpgtw"; break;
+                case 0x66: mm = "pcmpgtd"; break;   case 0x67: mm = "packuswb"; break;
+                case 0x68: mm = "punpckhbw"; break; case 0x69: mm = "punpckhwd"; break;
+                case 0x6A: mm = "punpckhdq"; break; case 0x6B: mm = "packssdw"; break;
+                case 0x74: mm = "pcmpeqb"; break;   case 0x75: mm = "pcmpeqw"; break;
+                case 0x76: mm = "pcmpeqd"; break;   case 0xD1: mm = "psrlw"; break;
+                case 0xD2: mm = "psrld"; break;     case 0xD3: mm = "psrlq"; break;
+                case 0xD5: mm = "pmullw"; break;    case 0xD8: mm = "psubusb"; break;
+                case 0xD9: mm = "psubusw"; break;   case 0xDB: mm = "pand"; break;
+                case 0xDC: mm = "paddusb"; break;   case 0xDD: mm = "paddusw"; break;
+                case 0xDF: mm = "pandn"; break;     case 0xE1: mm = "psraw"; break;
+                case 0xE2: mm = "psrad"; break;     case 0xE5: mm = "pmulhw"; break;
+                case 0xE8: mm = "psubsb"; break;    case 0xE9: mm = "psubsw"; break;
+                case 0xEB: mm = "por"; break;       case 0xEC: mm = "paddsb"; break;
+                case 0xED: mm = "paddsw"; break;    case 0xEF: mm = "pxor"; break;
+                case 0xF1: mm = "psllw"; break;     case 0xF2: mm = "pslld"; break;
+                case 0xF3: mm = "psllq"; break;     case 0xF5: mm = "pmaddwd"; break;
+                case 0xF8: mm = "psubb"; break;     case 0xF9: mm = "psubw"; break;
+                case 0xFA: mm = "psubd"; break;     case 0xFC: mm = "paddb"; break;
+                case 0xFD: mm = "paddw"; break;     case 0xFE: mm = "paddd"; break;
+                default: break;
+                }
+                if (!mm) return false;
+                xmr_read(&x, &m);
+                if (m.is_mem) snprintf(b, sizeof b, "qword ptr %s%s", x.seg, m.mem);
+                else          snprintf(b, sizeof b, "mm%u", (unsigned)m.rm);
+                xout(o, &x, "%s mm%u, %s", mm, (unsigned)m.reg, b);
             }
             break;
         }

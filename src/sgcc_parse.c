@@ -3824,6 +3824,9 @@ static int lc_index(const char *name, size_t len) {
 static const char *lc_file_src(const char *tn) {
     const bool num = ((strncmp(tn, "x86", 3) == 0) ||
                       (strncmp(tn, "i386", 4) == 0) ||
+                      (strncmp(tn, "i486", 4) == 0) ||
+                      (strncmp(tn, "i586", 4) == 0) ||
+                      (strncmp(tn, "pentium", 7) == 0) ||
                       (strcmp(tn, "s370") == 0) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
@@ -3834,7 +3837,7 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     const char *const tn = u->target->name;
     const bool is68 = (strncmp(tn, "68000", 5) == 0);
     const bool isx86 = (strncmp(tn, "x86", 3) == 0);
-    const bool isi386 = (strncmp(tn, "i386", 4) == 0);
+    const bool isi386 = sgcc_target_is_i386(u->target);
     if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 && !isi386 &&
         (strcmp(tn, "s370") != 0) && !is68)
         return;

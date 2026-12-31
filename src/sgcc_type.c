@@ -326,6 +326,20 @@ void sgcc_add_type(sgcc_unit_t *u, sgcc_node_t *node) {
             node->ty = node->lhs->ty->base->ret_ty;
         else if (node->lhs && node->lhs->ty && node->lhs->ty->kind == TY_FUNC)
             node->ty = node->lhs->ty->ret_ty;
+        else if (node->func_name &&
+                 (strcmp(node->func_name, "__builtin_bswap32") == 0 ||
+                  strcmp(node->func_name, "__builtin_bswap16") == 0))
+            node->ty = sgcc_ty_int(u, true);
+        else if (node->func_name &&
+                 (strcmp(node->func_name, "__builtin_ia32_rdtsc") == 0 ||
+                  strcmp(node->func_name, "__rdtsc") == 0))
+            node->ty = sgcc_ty_llong(u, true);
+        else if (node->func_name &&
+                 strcmp(node->func_name, "__sync_val_compare_and_swap") == 0 &&
+                 node->args && node->args->ty &&
+                 node->args->ty->kind == TY_PTR && node->args->ty->base &&
+                 node->args->ty->base->kind == TY_LLONG)
+            node->ty = node->args->ty->base;
         else
             node->ty = sgcc_ty_int(u, false);
         return;

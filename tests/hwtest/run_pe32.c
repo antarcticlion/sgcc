@@ -555,7 +555,7 @@ static int run_dos32_le(const uint8_t *file, size_t flen, uint32_t lfanew) {
     uint32_t fpt_off = rd32(lh + 0x68);
     uint32_t frt_off = rd32(lh + 0x6C);
     uint32_t dp_off  = rd32(lh + 0x80);
-    if (cpu_t != 2 || pg_sz != 4096u || obj_cnt < 1 || obj_cnt > 16) {
+    if ((cpu_t < 2 || cpu_t > 4) || pg_sz != 4096u || obj_cnt < 1 || obj_cnt > 16) {
         fprintf(stderr, "le: unsupported header (cpu=%u pg=%u objs=%u)\n", cpu_t, pg_sz, obj_cnt);
         return 1;
     }

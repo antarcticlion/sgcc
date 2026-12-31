@@ -4853,6 +4853,150 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#endif\n"
             "#endif\n";
     }
+    if (strcmp(name, "cpuid.h") == 0) {
+        return
+            "#ifndef _SGCC_CPUID_H\n"
+            "#define _SGCC_CPUID_H\n"
+            "void __sgcc_cpuid(unsigned int leaf, unsigned int *regs4);\n"
+            "static int __get_cpuid(unsigned int leaf, unsigned int *eax, unsigned int *ebx,\n"
+            "                       unsigned int *ecx, unsigned int *edx) {\n"
+            "    unsigned int r[4];\n"
+            "    __sgcc_cpuid(leaf, r);\n"
+            "    if (eax) *eax = r[0];\n"
+            "    if (ebx) *ebx = r[1];\n"
+            "    if (ecx) *ecx = r[2];\n"
+            "    if (edx) *edx = r[3];\n"
+            "    return 1;\n"
+            "}\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "mmintrin.h") == 0) {
+        return
+            "#ifndef _SGCC_MMINTRIN_H\n"
+            "#define _SGCC_MMINTRIN_H\n"
+            "#ifndef __MMX__\n"
+            "#error \"<mmintrin.h> requires Pentium MMX (--target=pentium-mmx or --cpu=pentium-mmx)\"\n"
+            "#endif\n"
+            "typedef long long __m64;\n"
+            "void __builtin_ia32_emms(void);\n"
+            "__m64 __builtin_ia32_movd_to_mm(int v);\n"
+            "int   __builtin_ia32_movd_from_mm(__m64 m);\n"
+            "__m64 __builtin_ia32_paddb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddsb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddsw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddusb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddusw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubsb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubsw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubusb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubusw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmullw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmulhw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmaddwd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pand(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pandn(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_por(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pxor(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pcmpeqb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pcmpeqw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pcmpeqd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pcmpgtb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pcmpgtw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pcmpgtd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_packsswb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_packssdw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_packuswb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_punpckhbw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_punpckhwd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_punpckhdq(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_punpcklbw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_punpcklwd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_punpckldq(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psllw(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_pslld(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_psllq(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_psrlw(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_psrld(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_psrlq(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_psraw(__m64 a, int count);\n"
+            "__m64 __builtin_ia32_psrad(__m64 a, int count);\n"
+            "#define _mm_empty()           __builtin_ia32_emms()\n"
+            "#define _m_empty()            __builtin_ia32_emms()\n"
+            "#define _mm_cvtsi32_si64(i)   __builtin_ia32_movd_to_mm(i)\n"
+            "#define _mm_cvtsi64_si32(m)   __builtin_ia32_movd_from_mm(m)\n"
+            "#define _m_from_int(i)        __builtin_ia32_movd_to_mm(i)\n"
+            "#define _m_to_int(m)          __builtin_ia32_movd_from_mm(m)\n"
+            "#define _mm_setzero_si64()    ((__m64)0LL)\n"
+            "#define _mm_add_pi8(a,b)      __builtin_ia32_paddb((a),(b))\n"
+            "#define _mm_add_pi16(a,b)     __builtin_ia32_paddw((a),(b))\n"
+            "#define _mm_add_pi32(a,b)     __builtin_ia32_paddd((a),(b))\n"
+            "#define _mm_adds_pi8(a,b)     __builtin_ia32_paddsb((a),(b))\n"
+            "#define _mm_adds_pi16(a,b)    __builtin_ia32_paddsw((a),(b))\n"
+            "#define _mm_adds_pu8(a,b)     __builtin_ia32_paddusb((a),(b))\n"
+            "#define _mm_adds_pu16(a,b)    __builtin_ia32_paddusw((a),(b))\n"
+            "#define _mm_sub_pi8(a,b)      __builtin_ia32_psubb((a),(b))\n"
+            "#define _mm_sub_pi16(a,b)     __builtin_ia32_psubw((a),(b))\n"
+            "#define _mm_sub_pi32(a,b)     __builtin_ia32_psubd((a),(b))\n"
+            "#define _mm_subs_pi8(a,b)     __builtin_ia32_psubsb((a),(b))\n"
+            "#define _mm_subs_pi16(a,b)    __builtin_ia32_psubsw((a),(b))\n"
+            "#define _mm_subs_pu8(a,b)     __builtin_ia32_psubusb((a),(b))\n"
+            "#define _mm_subs_pu16(a,b)    __builtin_ia32_psubusw((a),(b))\n"
+            "#define _mm_mullo_pi16(a,b)   __builtin_ia32_pmullw((a),(b))\n"
+            "#define _mm_mulhi_pi16(a,b)   __builtin_ia32_pmulhw((a),(b))\n"
+            "#define _mm_madd_pi16(a,b)    __builtin_ia32_pmaddwd((a),(b))\n"
+            "#define _mm_and_si64(a,b)     __builtin_ia32_pand((a),(b))\n"
+            "#define _mm_andnot_si64(a,b)  __builtin_ia32_pandn((a),(b))\n"
+            "#define _mm_or_si64(a,b)      __builtin_ia32_por((a),(b))\n"
+            "#define _mm_xor_si64(a,b)     __builtin_ia32_pxor((a),(b))\n"
+            "#define _mm_cmpeq_pi8(a,b)    __builtin_ia32_pcmpeqb((a),(b))\n"
+            "#define _mm_cmpeq_pi16(a,b)   __builtin_ia32_pcmpeqw((a),(b))\n"
+            "#define _mm_cmpeq_pi32(a,b)   __builtin_ia32_pcmpeqd((a),(b))\n"
+            "#define _mm_cmpgt_pi8(a,b)    __builtin_ia32_pcmpgtb((a),(b))\n"
+            "#define _mm_cmpgt_pi16(a,b)   __builtin_ia32_pcmpgtw((a),(b))\n"
+            "#define _mm_cmpgt_pi32(a,b)   __builtin_ia32_pcmpgtd((a),(b))\n"
+            "#define _mm_packs_pi16(a,b)   __builtin_ia32_packsswb((a),(b))\n"
+            "#define _mm_packs_pi32(a,b)   __builtin_ia32_packssdw((a),(b))\n"
+            "#define _mm_packs_pu16(a,b)   __builtin_ia32_packuswb((a),(b))\n"
+            "#define _mm_unpackhi_pi8(a,b) __builtin_ia32_punpckhbw((a),(b))\n"
+            "#define _mm_unpackhi_pi16(a,b) __builtin_ia32_punpckhwd((a),(b))\n"
+            "#define _mm_unpackhi_pi32(a,b) __builtin_ia32_punpckhdq((a),(b))\n"
+            "#define _mm_unpacklo_pi8(a,b) __builtin_ia32_punpcklbw((a),(b))\n"
+            "#define _mm_unpacklo_pi16(a,b) __builtin_ia32_punpcklwd((a),(b))\n"
+            "#define _mm_unpacklo_pi32(a,b) __builtin_ia32_punpckldq((a),(b))\n"
+            "#define _mm_slli_pi16(a,c)    __builtin_ia32_psllw((a),(c))\n"
+            "#define _mm_slli_pi32(a,c)    __builtin_ia32_pslld((a),(c))\n"
+            "#define _mm_slli_si64(a,c)    __builtin_ia32_psllq((a),(c))\n"
+            "#define _mm_srli_pi16(a,c)    __builtin_ia32_psrlw((a),(c))\n"
+            "#define _mm_srli_pi32(a,c)    __builtin_ia32_psrld((a),(c))\n"
+            "#define _mm_srli_si64(a,c)    __builtin_ia32_psrlq((a),(c))\n"
+            "#define _mm_srai_pi16(a,c)    __builtin_ia32_psraw((a),(c))\n"
+            "#define _mm_srai_pi32(a,c)    __builtin_ia32_psrad((a),(c))\n"
+            "static __m64 _mm_set_pi32(int i1, int i0) {\n"
+            "    unsigned int v[2]; v[0] = (unsigned int)i0; v[1] = (unsigned int)i1;\n"
+            "    return *(const __m64 *)v;\n"
+            "}\n"
+            "static __m64 _mm_set_pi16(short w3, short w2, short w1, short w0) {\n"
+            "    unsigned short v[4];\n"
+            "    v[0] = (unsigned short)w0; v[1] = (unsigned short)w1;\n"
+            "    v[2] = (unsigned short)w2; v[3] = (unsigned short)w3;\n"
+            "    return *(const __m64 *)v;\n"
+            "}\n"
+            "static __m64 _mm_set_pi8(char b7, char b6, char b5, char b4, char b3, char b2, char b1, char b0) {\n"
+            "    unsigned char v[8];\n"
+            "    v[0]=(unsigned char)b0; v[1]=(unsigned char)b1; v[2]=(unsigned char)b2; v[3]=(unsigned char)b3;\n"
+            "    v[4]=(unsigned char)b4; v[5]=(unsigned char)b5; v[6]=(unsigned char)b6; v[7]=(unsigned char)b7;\n"
+            "    return *(const __m64 *)v;\n"
+            "}\n"
+            "static __m64 _mm_set1_pi32(int v)   { return _mm_set_pi32(v, v); }\n"
+            "static __m64 _mm_set1_pi16(short v) { return _mm_set_pi16(v, v, v, v); }\n"
+            "static __m64 _mm_set1_pi8(char v)   { return _mm_set_pi8(v, v, v, v, v, v, v, v); }\n"
+            "#endif\n";
+    }
     if (strcmp(name, "iso646.h") == 0) {
         return
             "#ifndef _SGCC_ISO646_H\n"
@@ -6873,16 +7017,66 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
             pp_define_obj(ctx, "__SGCC_FPU_8087__", 18, "1", 1);
         }
     }
-    if (tgt && (strncmp(tgt->name, "i386", 4) == 0)) {
-        pp_define_obj(ctx, "__SGCC_CPU_386__", 16, "1", 1);
-        const char *fpu = (opts && opts->fpu_name) ? opts->fpu_name : "387";
-        if (strcmp(fpu, "none") == 0 || strcmp(fpu, "off") == 0 ||
-            strcmp(fpu, "no") == 0 || strcmp(fpu, "0") == 0) {
-            pp_define_obj(ctx, "__SGCC_FPU__", 13, "0", 1);
-            pp_define_obj(ctx, "__SGCC_FPU_NONE__", 18, "1", 1);
+    if (tgt && (strncmp(tgt->name, "i386", 4) == 0 || strncmp(tgt->name, "i486", 4) == 0 ||
+                strncmp(tgt->name, "i586", 4) == 0 || strncmp(tgt->name, "pentium", 7) == 0)) {
+        const char *cpu = (opts && opts->cpu_name) ? opts->cpu_name : "";
+        bool is486sx = (strcmp(cpu, "486sx") == 0 || strcmp(cpu, "i486sx") == 0 ||
+                        strcmp(cpu, "80486sx") == 0);
+        int level = 3;
+        bool has_mmx = false;
+        if (strncmp(tgt->name, "pentium-mmx", 11) == 0) { level = 5; has_mmx = true; }
+        else if (strncmp(tgt->name, "i586", 4) == 0)    { level = 5; }
+        else if (strncmp(tgt->name, "i486", 4) == 0)    { level = 4; }
+        if (*cpu) {
+            if (strcmp(cpu, "386") == 0 || strcmp(cpu, "i386") == 0 || strcmp(cpu, "80386") == 0) {
+                level = 3; has_mmx = false;
+            } else if (strcmp(cpu, "486") == 0 || strcmp(cpu, "i486") == 0 || strcmp(cpu, "80486") == 0 ||
+                       strcmp(cpu, "486dx") == 0 || strcmp(cpu, "i486dx") == 0 || strcmp(cpu, "80486dx") == 0 ||
+                       is486sx || strcmp(cpu, "486dx2") == 0 || strcmp(cpu, "486dx4") == 0) {
+                level = 4; has_mmx = false;
+            } else if (strcmp(cpu, "586") == 0 || strcmp(cpu, "i586") == 0 ||
+                       strcmp(cpu, "pentium") == 0 || strcmp(cpu, "p5") == 0) {
+                level = 5; has_mmx = false;
+            } else if (strcmp(cpu, "pentium-mmx") == 0 || strcmp(cpu, "i586-mmx") == 0 ||
+                       strcmp(cpu, "586-mmx") == 0 || strcmp(cpu, "p55c") == 0 ||
+                       strcmp(cpu, "mmx") == 0 || strcmp(cpu, "pentiummmx") == 0) {
+                level = 5; has_mmx = true;
+            }
+        }
+        bool has_fpu = !is486sx;
+        if (opts && opts->fpu_name && *opts->fpu_name) {
+            const char *f = opts->fpu_name;
+            has_fpu = !(strcmp(f, "none") == 0 || strcmp(f, "off") == 0 ||
+                        strcmp(f, "no") == 0 || strcmp(f, "0") == 0 || strcmp(f, "soft") == 0);
+        }
+        if (level >= 5) {
+            pp_define_obj(ctx, "__SGCC_CPU_586__", 16, "1", 1);
+            pp_define_obj(ctx, "__i586__", 8, "1", 1);
+            pp_define_obj(ctx, "__i586", 6, "1", 1);
+            pp_define_obj(ctx, "i586", 4, "1", 1);
+            pp_define_obj(ctx, "__pentium__", 11, "1", 1);
+            pp_define_obj(ctx, "__pentium", 9, "1", 1);
+            if (has_mmx) {
+                pp_define_obj(ctx, "__SGCC_MMX__", 12, "1", 1);
+                pp_define_obj(ctx, "__MMX__", 7, "1", 1);
+                pp_define_obj(ctx, "__pentium_mmx__", 15, "1", 1);
+            }
+        } else if (level == 4) {
+            pp_define_obj(ctx, "__SGCC_CPU_486__", 16, "1", 1);
+            pp_define_obj(ctx, "__i486__", 8, "1", 1);
+            pp_define_obj(ctx, "__i486", 6, "1", 1);
+            pp_define_obj(ctx, "i486", 4, "1", 1);
         } else {
-            pp_define_obj(ctx, "__SGCC_FPU__", 13, "1", 1);
-            pp_define_obj(ctx, "__SGCC_FPU_387__", 17, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_386__", 16, "1", 1);
+        }
+        if (has_fpu) {
+            pp_define_obj(ctx, "__SGCC_FPU__", 12, "1", 1);
+            if (level >= 5) pp_define_obj(ctx, "__SGCC_FPU_586__", 16, "1", 1);
+            if (level >= 4) pp_define_obj(ctx, "__SGCC_FPU_486__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_FPU_387__", 16, "1", 1);
+        } else {
+            pp_define_obj(ctx, "__SGCC_FPU__", 12, "0", 1);
+            pp_define_obj(ctx, "__SGCC_FPU_NONE__", 17, "1", 1);
         }
     }
     if (opts) {

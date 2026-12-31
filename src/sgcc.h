@@ -100,6 +100,15 @@ extern const sgcc_target_t g_sgcc_target_x86_ne;
 extern const sgcc_target_t g_sgcc_target_i386;
 extern const sgcc_target_t g_sgcc_target_i386_pe;
 extern const sgcc_target_t g_sgcc_target_i386_dos32;
+extern const sgcc_target_t g_sgcc_target_i486;
+extern const sgcc_target_t g_sgcc_target_i486_pe;
+extern const sgcc_target_t g_sgcc_target_i486_dos32;
+extern const sgcc_target_t g_sgcc_target_i586;
+extern const sgcc_target_t g_sgcc_target_i586_pe;
+extern const sgcc_target_t g_sgcc_target_i586_dos32;
+extern const sgcc_target_t g_sgcc_target_pentium_mmx;
+extern const sgcc_target_t g_sgcc_target_pentium_mmx_pe;
+extern const sgcc_target_t g_sgcc_target_pentium_mmx_dos32;
 extern const sgcc_target_t g_sgcc_target_6502;
 extern const sgcc_target_t g_sgcc_target_z80;
 extern const sgcc_target_t g_sgcc_target_68000;
@@ -119,6 +128,9 @@ bool sgcc_x86_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts);
 bool sgcc_target_is_i386(const sgcc_target_t *t);
 bool sgcc_target_is_i386_pe(const sgcc_target_t *t);
 bool sgcc_target_is_i386_dos32(const sgcc_target_t *t);
+bool sgcc_i386_is_486(const sgcc_target_t *t, const sgcc_opts_t *opts);
+int  sgcc_i386_cpu_level(const sgcc_target_t *t, const sgcc_opts_t *opts);
+bool sgcc_i386_has_mmx(const sgcc_target_t *t, const sgcc_opts_t *opts);
 bool sgcc_i386_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts);
 const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt,
                                             const sgcc_opts_t *opts,

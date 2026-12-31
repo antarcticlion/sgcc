@@ -43,7 +43,7 @@ sgcc hello.c -o A:/hello.sgx
 | `--target=<name>` / `-target <name>` | ターゲットを指定（既定 `m33-sgx`） |
 | `-O0` / `-O1` / `-Os` | 最適化の段（既定 `-Os` = 大きさを小さく。`-O0` は愚直、`-O1` は軽微な最適化） |
 | `--cpu=<name>` / `--cpu <name>` | ターゲットの CPU を指定（下の表） |
-| `--fpu=<name>` / `--fpu <name>` | FPU 指定（x86: `none` 既定・`8087`・`287`、`on`/`yes`/`1`/`87` は CPU に合わせる。i386: `387` 既定・`none`） |
+| `--fpu=<name>` / `--fpu <name>` | FPU 指定（x86: `none` 既定・`8087`・`287`、`on`/`yes`/`1`/`87` は CPU に合わせる。i386〜pentium-mmx: `387`/`486`/`586` 既定［486SX は `none` 既定］・`487`・`none`） |
 | `-T <script>` / `-T<script>` | GNU ld 風のリンカースクリプト（フラット形式専用。オブジェクトリンクでも使用可） |
 | `--linker-script=<file>` / `--linker-script <file>` | 同上 |
 | `-c` | 1 つのソースから ELF32 オブジェクト（`.o`）を出力（全ターゲット。`-o` 省略時は入力名 `.o`） |
@@ -68,6 +68,9 @@ sgcc hello.c -o A:/hello.sgx
 | `i386` | `386`、`80386`、`x86-32`、`ia32`、`i386-elf`、`i386-linux` | 32 ビット Linux 静的 ELF32 / `--fmt=flat` / ELF32 `.o` | `.out` | `386`（80387 既定有効） |
 | `i386-pe` | `pe`、`pe32`、`win32`、`i386-win32` | 32 ビット Windows PE32 `.EXE` / `.DLL` | `.exe` | `386`（80387 既定有効） |
 | `i386-dos32` | `dos32`、`dos4gw`、`dos32a`、`i386-le`、`le` | DOS/4GW・DOS/32A Linear Executable（`LE` `.EXE`） | `.exe` | `386`（80387 既定有効） |
+| `i486` / `i486-pe` / `i486-dos32` | `486`、`80486`、`486dx`、`486-pe`、`486-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`BSWAP`・`XADD`・`CMPXCHG`・16B 整列） | `.out` / `.exe` | `486`（既定、486 FPU 有効）、`486dx`、`486sx` |
+| `i586` / `i586-pe` / `i586-dos32` | `586`、`pentium`、`p5`、`pentium-pe`、`pentium-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`RDTSC`・`CPUID`・`CMPXCHG8B`・LE `cpu=4`） | `.out` / `.exe` | `586` / `pentium`（既定、Pentium FPU 有効） |
+| `pentium-mmx` / `pentium-mmx-pe` / `pentium-mmx-dos32` | `i586-mmx`、`mmx`、`p55c`、`mmx-pe`、`mmx-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`<mmintrin.h>` MMX SIMD 57 命令・`EMMS`） | `.out` / `.exe` | `pentium-mmx`（FPU＋MMX 有効） |
 | `6502` | `cpm65`、`cpm65-6502`、`6502-cpm65` | CP/M-65 再配置可能 `.COM` | `.com` | `6502`（既定）、`65c02` |
 | `z80` | `cpm80`、`cpm-z80`、`cpm80-z80` | CP/M-80 `.COM` | `.com` | `z80`（既定） |
 | `68000` | `m68k`、`mc68000`、`68k`、`m68000` | 固定ベクタ表付きフラット画像 | `.bin` | `68000` |

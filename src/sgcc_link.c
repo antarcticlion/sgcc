@@ -6145,7 +6145,9 @@ static bool el_link_i386(elink_ctx_t *L, const char *out_path) {
 static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
     if (strcmp(L->target_name, "x86") == 0) return el_link_x86(L, out_path);
-    if (strcmp(L->target_name, "i386") == 0) return el_link_i386(L, out_path);
+    if (strcmp(L->target_name, "i386") == 0 || strcmp(L->target_name, "i486") == 0 ||
+        strcmp(L->target_name, "i586") == 0 || strcmp(L->target_name, "pentium-mmx") == 0)
+        return el_link_i386(L, out_path);
     if (strcmp(L->target_name, "m33-sgx") == 0) return el_link_m33(L, out_path);
     if (strncmp(L->target_name, "68000", 5) == 0)
         return el_link_68000(L, out_path);
@@ -6184,8 +6186,9 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
     sgcc_elf_obj_t **all_objs = NULL;
     sgcc_elf_obj_t *const *use_objs = objs;
     int use_nobjs = nobjs;
-    if (tgt->name && strcmp(tgt->name, "i386") == 0 && g_i386_rt_hook &&
-        !sgcc_elf_defines(objs, nobjs, "_start")) {
+    if (tgt->name && (strcmp(tgt->name, "i386") == 0 || strcmp(tgt->name, "i486") == 0 ||
+                      strcmp(tgt->name, "i586") == 0 || strcmp(tgt->name, "pentium-mmx") == 0) &&
+        g_i386_rt_hook && !sgcc_elf_defines(objs, nobjs, "_start")) {
         char **und = NULL;
         int nund = 0;
         if (!sgcc_elf_collect_undefined(objs, nobjs, &und, &nund)) {
@@ -6611,8 +6614,10 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                 uint32_t obj_off = se_rd32(lh + 0x40);
                 uint32_t obj_cnt = se_rd32(lh + 0x44);
                 uint32_t dp_off  = se_rd32(lh + 0x80);
-                fprintf(out, "; sgcc i386 DOS32 LE .EXE disassembly: %s\n", path);
-                fprintf(out, ";   CPU=%u  Pages=%u (page=%uB)  EIP=%u:%08X  ESP=%u:%08X  Objects=%u  DataPages=0x%X\n",
+                fprintf(out, "; sgcc %s DOS32 LE .EXE disassembly: %s\n",
+                        cpu_t == 4 ? "i586" : (cpu_t == 3 ? "i486" : "i386"), path);
+                fprintf(out, ";   CPU=%s(%u)  Pages=%u (page=%uB)  EIP=%u:%08X  ESP=%u:%08X  Objects=%u  DataPages=0x%X\n",
+                        cpu_t == 4 ? "Pentium" : (cpu_t == 3 ? "80486" : (cpu_t == 2 ? "80386" : "?")),
                         (unsigned)cpu_t, (unsigned)npages, (unsigned)pg_sz,
                         (unsigned)eip_obj, (unsigned)eip_off,
                         (unsigned)esp_obj, (unsigned)esp_off,
