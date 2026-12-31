@@ -43,7 +43,7 @@ sgcc hello.c -o A:/hello.sgx
 | `--target=<name>` / `-target <name>` | ターゲットを指定（既定 `m33-sgx`） |
 | `-O0` / `-O1` / `-Os` | 最適化の段（既定 `-Os` = 大きさを小さく。`-O0` は愚直、`-O1` は軽微な最適化） |
 | `--cpu=<name>` / `--cpu <name>` | ターゲットの CPU を指定（下の表） |
-| `--fpu=<name>` / `--fpu <name>` | FPU 指定（x86: `none` 既定・`8087`・`287`、`on`/`yes`/`1`/`87` は CPU に合わせる。i386〜pentium-mmx: `387`/`486`/`586` 既定［486SX は `none` 既定］・`487`・`none`） |
+| `--fpu=<name>` / `--fpu <name>` | FPU 指定（x86: `none` 既定・`8087`・`287`、`on`/`yes`/`1`/`87` は CPU に合わせる。i386〜pentium3: `387`/`486`/`586`/`686` 既定［486SX は `none` 既定］・`487`・`none`） |
 | `-T <script>` / `-T<script>` | GNU ld 風のリンカースクリプト（フラット形式専用。オブジェクトリンクでも使用可） |
 | `--linker-script=<file>` / `--linker-script <file>` | 同上 |
 | `-c` | 1 つのソースから ELF32 オブジェクト（`.o`）を出力（全ターゲット。`-o` 省略時は入力名 `.o`） |
@@ -64,13 +64,26 @@ sgcc hello.c -o A:/hello.sgx
 | ターゲット | 別名 | 出力形式 | 既定拡張子 | `--cpu` |
 |---|---|---|---|---|
 | `m33-sgx` | `arm` | SGX 実行ファイル（`.sgx`、再配置表付き） | `.sgx` | （なし） |
-| `x86` | （なし） | 16 ビット MS-DOS `.COM` | `.com` | `8086`（既定）、`186`、`286` |
+| `x86` | （なし） | 16 ビット MS-DOS `.COM` | `.com` | `8086`（既定）、`186`、`286`、NEC の `v20`/`v30`、`v25`/`v35`、`v33`/`v53`（`<necv.h>`、2.4 節） |
 | `i386` | `386`、`80386`、`x86-32`、`ia32`、`i386-elf`、`i386-linux` | 32 ビット Linux 静的 ELF32 / `--fmt=flat` / ELF32 `.o` | `.out` | `386`（80387 既定有効） |
 | `i386-pe` | `pe`、`pe32`、`win32`、`i386-win32` | 32 ビット Windows PE32 `.EXE` / `.DLL` | `.exe` | `386`（80387 既定有効） |
 | `i386-dos32` | `dos32`、`dos4gw`、`dos32a`、`i386-le`、`le` | DOS/4GW・DOS/32A Linear Executable（`LE` `.EXE`） | `.exe` | `386`（80387 既定有効） |
 | `i486` / `i486-pe` / `i486-dos32` | `486`、`80486`、`486dx`、`486-pe`、`486-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`BSWAP`・`XADD`・`CMPXCHG`・16B 整列） | `.out` / `.exe` | `486`（既定、486 FPU 有効）、`486dx`、`486sx` |
 | `i586` / `i586-pe` / `i586-dos32` | `586`、`pentium`、`p5`、`pentium-pe`、`pentium-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`RDTSC`・`CPUID`・`CMPXCHG8B`・LE `cpu=4`） | `.out` / `.exe` | `586` / `pentium`（既定、Pentium FPU 有効） |
 | `pentium-mmx` / `pentium-mmx-pe` / `pentium-mmx-dos32` | `i586-mmx`、`mmx`、`p55c`、`mmx-pe`、`mmx-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`<mmintrin.h>` MMX SIMD 57 命令・`EMMS`） | `.out` / `.exe` | `pentium-mmx`（FPU＋MMX 有効） |
+| `i686` / `i686-pe` / `i686-dos32` | `686`、`pentiumpro`、`pentium-pro`、`ppro`、`p6`、`686-pe`、`686-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`CMOVcc`・`FUCOMIP`・`RDPMC`・LE `cpu=5`） | `.out` / `.exe` | `686` / `pentiumpro`（P6 FPU 有効、MMX なし） |
+| `pentium2` / `pentium2-pe` / `pentium2-dos32` | `pentium-ii`、`p2`、`pii`、`pentium2-pe`、`pentium2-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（P6 `CMOVcc`/`FUCOMIP`＋`<mmintrin.h>` MMX） | `.out` / `.exe` | `pentium2`（P6 FPU＋MMX 有効） |
+| `pentium3` / `pentium3-pe` / `pentium3-dos32` | `pentium-iii`、`p3`、`piii`、`sse`、`pentium3-pe`、`pentium3-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（`<xmmintrin.h>` SSE1 128-bit float SIMD＋SSE-MMX・`SFENCE`・`PREFETCH`） | `.out` / `.exe` | `pentium3`（P6 FPU＋MMX＋SSE 有効） |
+| `k6-2` / `k6-2-pe` / `k6-2-dos32` | `k62`、`amd-k6-2`、`3dnow`、`k62-pe`、`k62-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（P5＋MMX＋`<mm3dnow.h>` 3DNow! 21 命令・`FEMMS`・`PREFETCH`/`PREFETCHW`・`SYSCALL`/`SYSRET`） | `.out` / `.exe` | `k6-2`（P5 準拠・CMOV なし） |
+| `k6-2+` / `k6-2+-pe` / `k6-2+-dos32` | `k62+`、`k6-2plus`、`3dnow+`、`k62+-pe`、`k62+-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（3DNow!＋3DNow!+ 拡張 5 命令 `PF2IW`/`PI2FW`/`PFNACC`/`PFPNACC`/`PSWAPD`） | `.out` / `.exe` | `k6-2+`（3DNow!+ 有効） |
+| `k6-3` / `k6-3-pe` / `k6-3-dos32` | `k63`、`k6-iii`、`amd-k6-3`、`k63-pe`、`k63-dos32` | Linux ELF32 / Win32 PE32 / DOS32 LE（K6-III 3DNow!、`--cpu=k6-3+` で K6-III+ 3DNow!+ 有効） | `.out` / `.exe` | `k6-3` / `k6-3+` |
+| `ct386` / `-pe` / `-dos32` | `super386`、`ct-386`、`ct38600`、`ct38605` | Linux ELF32 / Win32 PE32 / DOS32 LE（`<ct386.h>`） | `.out` / `.exe` | `ct386`（386 相当＋FPU） |
+| `ibm386slc` / `-pe` / `-dos32` | `386slc` | 同上（`<ibmslc.h>` `RDMSR`/`WRMSR`） | `.out` / `.exe` | `ibm386slc`（386 相当＋FPU） |
+| `ibm486slc2` / `-pe` / `-dos32` | `486slc2`、`486slc`、`bluelightning` | 同上（＋`INVD`/`WBINVD`） | `.out` / `.exe` | `ibm486slc2`（486 相当＋FPU）、`bluelightning` |
+| `cyrix-mii` / `-pe` / `-dos32` | `6x86mx`、`mii`、`m2` | 同上（`<cyrixmmx.h>` EMMI 12 命令） | `.out` / `.exe` | `cyrix-mii`（P6＋MMX） |
+| `via-c3` / `-pe` / `-dos32` | `nehemiah`、`c3` | 同上（`<viapadlock.h>` 乱数・AES） | `.out` / `.exe` | `via-c3`（P6＋MMX＋SSE） |
+| `via-c7`、`via-nano` / `-pe` / `-dos32` | `c7`、`esther`、`nano`、`isaiah` | 同上（＋AES-CTR・SHA-1/256・`MONTMUL`） | `.out` / `.exe` | `via-c7`、`via-nano`（P6＋MMX＋SSE） |
+| `kaixian` / `-pe` / `-dos32` | `zhaoxin`、`kx5000`、`kx6000`、`kx7000` | 同上（`<zhaoxingmi.h>` SM2/SM3/SM4 など） | `.out` / `.exe` | `kaixian`（P6＋MMX＋SSE、32 ビット） |
 | `6502` | `cpm65`、`cpm65-6502`、`6502-cpm65` | CP/M-65 再配置可能 `.COM` | `.com` | `6502`（既定）、`65c02` |
 | `z80` | `cpm80`、`cpm-z80`、`cpm80-z80` | CP/M-80 `.COM` | `.com` | `z80`（既定） |
 | `68000` | `m68k`、`mc68000`、`68k`、`m68000` | 固定ベクタ表付きフラット画像 | `.bin` | `68000` |
@@ -81,6 +94,36 @@ sgcc hello.c -o A:/hello.sgx
 `--fpu` は `x86` だけで有効です。`--cpu` の未知の値や未対応 CPU（`65816`、`z180`、`68010` など）はコンパイルエラーになります。
 
 ---
+
+### 2.4 互換 CPU の独自命令
+
+ヘッダは対応する CPU を選んだときだけ使えます。ほかの CPU で読み込むとエラーになります。
+
+| ヘッダ | 関数 | 注意 |
+|---|---|---|
+| `<necv.h>` | `__nec_test1/set1/clr1/not1`、`rol4/ror4`、`add4s/sub4s/cmp4s`、`ins/ext` ほか | `brkem`（8080 モード）は V20/V30、`brkxa/retxa` は V33/V53、`stop/fint/retrbi/movspa` は V25/V35 だけ |
+| `<ct386.h>` | `__ct_scall(番号)`、`__ct_sret/sresume/svector` | `SCALL` 以外は SuperState V モードの中だけで有効。`lcfg`、`scfg`、`rgpr` などはインライン asm で命令符号だけを出す（オペランドの規約は公開資料で確かめられていない） |
+| `<ibmslc.h>` | `__ibm_rdmsr/wrmsr`、`__ibm_invd/wbinvd` | 特権命令。`invd/wbinvd` は 486SLC2 以降 |
+| `<cyrixmmx.h>` | `_mm_ave_pu8`、`_mm_addsiw`、`_mm_machriw` ほか 12、`__cyrix_smint/rdshr/wrshr` | EMMI は CCR7 の設定で有効になる。`<xmmintrin.h>` とは同時に使えない（命令符号が重なる） |
+| `<viapadlock.h>` | `__via_xstore`、`__via_xcrypt_ecb/cbc/cfb/ofb/ctr`、`__via_xsha1/xsha256`、`__via_montmul`、`__via_altinst` | 制御語・IV・鍵・ハッシュの状態は 16 バイト境界に置く。`ctr` 以降の 4 つは C7 以降、`altinst` は C3 だけ |
+| `<zhaoxingmi.h>` | `__zx_sm3`、`__zx_sm4`、`__zx_sm2`、`__zx_xsha384/xsha512`、`__zx_montmul2`、`__zx_xmodexp` | `<viapadlock.h>` も含む。`sm2` は KX-6000G 以降で、レジスタを構造体で渡す |
+
+ハッシュの状態は `VIA_PHE_STATE_BYTES`（128）バイト以上を取り、先に初期値を入れます。
+
+```c
+#include <viapadlock.h>
+static unsigned char raw[VIA_PHE_STATE_BYTES + 15];
+
+void sha256(unsigned char out[32], const void *msg, unsigned int len) {
+    unsigned int *st = (unsigned int *)(((unsigned int)raw + 15u) & ~15u);
+    VIA_SHA256_INIT(st);
+    __via_xsha256(st, msg, len);
+    for (int i = 0; i < 32; i++) out[i] = (unsigned char)(st[i / 4] >> (24 - 8 * (i % 4)));
+}
+```
+
+実行ファイル（ELF・PE32・LE）には CPU の種別が残りません。Super386 と Cyrix の独自命令は通常の MMX・SSE と命令符号が
+重なるので、逆アセンブルするときは `sgcc --disasm --target=ct386 app.exe` のように CPU を指定します。`.o` は指定不要です。
 
 ## 3. データモデル
 

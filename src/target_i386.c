@@ -27,15 +27,71 @@ bool sgcc_target_is_i386(const sgcc_target_t *t) {
            t == &g_sgcc_target_i586_dos32 ||
            t == &g_sgcc_target_pentium_mmx ||
            t == &g_sgcc_target_pentium_mmx_pe ||
-           t == &g_sgcc_target_pentium_mmx_dos32;
+           t == &g_sgcc_target_pentium_mmx_dos32 ||
+           t == &g_sgcc_target_i686 ||
+           t == &g_sgcc_target_i686_pe ||
+           t == &g_sgcc_target_i686_dos32 ||
+           t == &g_sgcc_target_pentium2 ||
+           t == &g_sgcc_target_pentium2_pe ||
+           t == &g_sgcc_target_pentium2_dos32 ||
+           t == &g_sgcc_target_pentium3 ||
+           t == &g_sgcc_target_pentium3_pe ||
+           t == &g_sgcc_target_pentium3_dos32 ||
+           t == &g_sgcc_target_k6_2 ||
+           t == &g_sgcc_target_k6_2_pe ||
+           t == &g_sgcc_target_k6_2_dos32 ||
+           t == &g_sgcc_target_k6_2plus ||
+           t == &g_sgcc_target_k6_2plus_pe ||
+           t == &g_sgcc_target_k6_2plus_dos32 ||
+           t == &g_sgcc_target_k6_3 ||
+           t == &g_sgcc_target_k6_3_pe ||
+           t == &g_sgcc_target_k6_3_dos32 ||
+           t == &g_sgcc_target_ct386 ||
+           t == &g_sgcc_target_ct386_pe ||
+           t == &g_sgcc_target_ct386_dos32 ||
+           t == &g_sgcc_target_ibm386slc ||
+           t == &g_sgcc_target_ibm386slc_pe ||
+           t == &g_sgcc_target_ibm386slc_dos32 ||
+           t == &g_sgcc_target_ibm486slc2 ||
+           t == &g_sgcc_target_ibm486slc2_pe ||
+           t == &g_sgcc_target_ibm486slc2_dos32 ||
+           t == &g_sgcc_target_cyrix_mii ||
+           t == &g_sgcc_target_cyrix_mii_pe ||
+           t == &g_sgcc_target_cyrix_mii_dos32 ||
+           t == &g_sgcc_target_via_c3 ||
+           t == &g_sgcc_target_via_c3_pe ||
+           t == &g_sgcc_target_via_c3_dos32 ||
+           t == &g_sgcc_target_via_c7 ||
+           t == &g_sgcc_target_via_c7_pe ||
+           t == &g_sgcc_target_via_c7_dos32 ||
+           t == &g_sgcc_target_via_nano ||
+           t == &g_sgcc_target_via_nano_pe ||
+           t == &g_sgcc_target_via_nano_dos32 ||
+           t == &g_sgcc_target_kaixian ||
+           t == &g_sgcc_target_kaixian_pe ||
+           t == &g_sgcc_target_kaixian_dos32;
 }
 bool sgcc_target_is_i386_pe(const sgcc_target_t *t) {
     return t == &g_sgcc_target_i386_pe || t == &g_sgcc_target_i486_pe ||
-           t == &g_sgcc_target_i586_pe || t == &g_sgcc_target_pentium_mmx_pe;
+           t == &g_sgcc_target_i586_pe || t == &g_sgcc_target_pentium_mmx_pe ||
+           t == &g_sgcc_target_i686_pe || t == &g_sgcc_target_pentium2_pe ||
+           t == &g_sgcc_target_pentium3_pe || t == &g_sgcc_target_k6_2_pe ||
+           t == &g_sgcc_target_k6_2plus_pe || t == &g_sgcc_target_k6_3_pe ||
+           t == &g_sgcc_target_ct386_pe || t == &g_sgcc_target_ibm386slc_pe ||
+           t == &g_sgcc_target_ibm486slc2_pe || t == &g_sgcc_target_cyrix_mii_pe ||
+           t == &g_sgcc_target_via_c3_pe || t == &g_sgcc_target_via_c7_pe ||
+           t == &g_sgcc_target_via_nano_pe || t == &g_sgcc_target_kaixian_pe;
 }
 bool sgcc_target_is_i386_dos32(const sgcc_target_t *t) {
     return t == &g_sgcc_target_i386_dos32 || t == &g_sgcc_target_i486_dos32 ||
-           t == &g_sgcc_target_i586_dos32 || t == &g_sgcc_target_pentium_mmx_dos32;
+           t == &g_sgcc_target_i586_dos32 || t == &g_sgcc_target_pentium_mmx_dos32 ||
+           t == &g_sgcc_target_i686_dos32 || t == &g_sgcc_target_pentium2_dos32 ||
+           t == &g_sgcc_target_pentium3_dos32 || t == &g_sgcc_target_k6_2_dos32 ||
+           t == &g_sgcc_target_k6_2plus_dos32 || t == &g_sgcc_target_k6_3_dos32 ||
+           t == &g_sgcc_target_ct386_dos32 || t == &g_sgcc_target_ibm386slc_dos32 ||
+           t == &g_sgcc_target_ibm486slc2_dos32 || t == &g_sgcc_target_cyrix_mii_dos32 ||
+           t == &g_sgcc_target_via_c3_dos32 || t == &g_sgcc_target_via_c7_dos32 ||
+           t == &g_sgcc_target_via_nano_dos32 || t == &g_sgcc_target_kaixian_dos32;
 }
 static bool i386_cpu_is_486sx(const sgcc_opts_t *opts) {
     if (!opts || !opts->cpu_name) return false;
@@ -46,25 +102,66 @@ int sgcc_i386_cpu_level(const sgcc_target_t *t, const sgcc_opts_t *opts) {
     if (!sgcc_target_is_i386(t)) return 0;
     if (opts && opts->cpu_name && *opts->cpu_name) {
         const char *c = opts->cpu_name;
-        if (strcmp(c, "386") == 0 || strcmp(c, "i386") == 0 || strcmp(c, "80386") == 0)
+        if (strcmp(c, "386") == 0 || strcmp(c, "i386") == 0 || strcmp(c, "80386") == 0 ||
+            strcmp(c, "ct386") == 0 || strcmp(c, "super386") == 0 ||
+            strcmp(c, "38600dx") == 0 || strcmp(c, "38605dx") == 0 ||
+            strcmp(c, "ibm386slc") == 0 || strcmp(c, "386slc") == 0)
             return 3;
         if (strcmp(c, "486") == 0 || strcmp(c, "i486") == 0 || strcmp(c, "80486") == 0 ||
             strcmp(c, "486dx") == 0 || strcmp(c, "i486dx") == 0 || strcmp(c, "80486dx") == 0 ||
             strcmp(c, "486sx") == 0 || strcmp(c, "i486sx") == 0 || strcmp(c, "80486sx") == 0 ||
-            strcmp(c, "486dx2") == 0 || strcmp(c, "486dx4") == 0)
+            strcmp(c, "486dx2") == 0 || strcmp(c, "486dx4") == 0 ||
+            strcmp(c, "ibm486slc2") == 0 || strcmp(c, "486slc2") == 0 || strcmp(c, "486slc") == 0 ||
+            strcmp(c, "bluelightning") == 0 || strcmp(c, "blue-lightning") == 0 ||
+            strcmp(c, "486bl") == 0 || strcmp(c, "ibm-bl") == 0)
             return 4;
         if (strcmp(c, "586") == 0 || strcmp(c, "i586") == 0 ||
             strcmp(c, "pentium") == 0 || strcmp(c, "p5") == 0 ||
             strcmp(c, "pentium-mmx") == 0 || strcmp(c, "i586-mmx") == 0 ||
             strcmp(c, "586-mmx") == 0 || strcmp(c, "p55c") == 0 ||
-            strcmp(c, "mmx") == 0 || strcmp(c, "pentiummmx") == 0)
+            strcmp(c, "mmx") == 0 || strcmp(c, "pentiummmx") == 0 ||
+            strcmp(c, "k6-2") == 0 || strcmp(c, "k62") == 0 || strcmp(c, "3dnow") == 0 ||
+            strcmp(c, "k6-2+") == 0 || strcmp(c, "k62+") == 0 ||
+            strcmp(c, "k6-2plus") == 0 || strcmp(c, "k62plus") == 0 || strcmp(c, "3dnow+") == 0 ||
+            strcmp(c, "k6-3") == 0 || strcmp(c, "k63") == 0 || strcmp(c, "k6-iii") == 0 ||
+            strcmp(c, "k6-3+") == 0 || strcmp(c, "k63+") == 0 ||
+            strcmp(c, "k6-3plus") == 0 || strcmp(c, "k6-iii+") == 0)
             return 5;
+        if (strcmp(c, "686") == 0 || strcmp(c, "i686") == 0 ||
+            strcmp(c, "pentiumpro") == 0 || strcmp(c, "pentium-pro") == 0 ||
+            strcmp(c, "ppro") == 0 || strcmp(c, "p6") == 0 ||
+            strcmp(c, "pentium2") == 0 || strcmp(c, "pentium-ii") == 0 ||
+            strcmp(c, "pentiumii") == 0 || strcmp(c, "p2") == 0 || strcmp(c, "pii") == 0 ||
+            strcmp(c, "pentium3") == 0 || strcmp(c, "pentium-iii") == 0 ||
+            strcmp(c, "pentiumiii") == 0 || strcmp(c, "p3") == 0 ||
+            strcmp(c, "piii") == 0 || strcmp(c, "sse") == 0 ||
+            strcmp(c, "cyrix-mii") == 0 || strcmp(c, "6x86mx") == 0 ||
+            strcmp(c, "mii") == 0 || strcmp(c, "emmi") == 0 ||
+            strcmp(c, "via-c3") == 0 || strcmp(c, "nehemiah") == 0 || strcmp(c, "c3") == 0 ||
+            strcmp(c, "via-c7") == 0 || strcmp(c, "c7") == 0 || strcmp(c, "esther") == 0 ||
+            strcmp(c, "via-nano") == 0 || strcmp(c, "nano") == 0 || strcmp(c, "isaiah") == 0 ||
+            strcmp(c, "kaixian") == 0 || strcmp(c, "zhaoxin") == 0 ||
+            strcmp(c, "kx5000") == 0 || strcmp(c, "kx6000") == 0 || strcmp(c, "kx7000") == 0)
+            return 6;
     }
+    if (t == &g_sgcc_target_i686 || t == &g_sgcc_target_i686_pe || t == &g_sgcc_target_i686_dos32 ||
+        t == &g_sgcc_target_pentium2 || t == &g_sgcc_target_pentium2_pe || t == &g_sgcc_target_pentium2_dos32 ||
+        t == &g_sgcc_target_pentium3 || t == &g_sgcc_target_pentium3_pe || t == &g_sgcc_target_pentium3_dos32 ||
+        t == &g_sgcc_target_cyrix_mii || t == &g_sgcc_target_cyrix_mii_pe || t == &g_sgcc_target_cyrix_mii_dos32 ||
+        t == &g_sgcc_target_via_c3 || t == &g_sgcc_target_via_c3_pe || t == &g_sgcc_target_via_c3_dos32 ||
+        t == &g_sgcc_target_via_c7 || t == &g_sgcc_target_via_c7_pe || t == &g_sgcc_target_via_c7_dos32 ||
+        t == &g_sgcc_target_via_nano || t == &g_sgcc_target_via_nano_pe || t == &g_sgcc_target_via_nano_dos32 ||
+        t == &g_sgcc_target_kaixian || t == &g_sgcc_target_kaixian_pe || t == &g_sgcc_target_kaixian_dos32)
+        return 6;
     if (t == &g_sgcc_target_i586 || t == &g_sgcc_target_i586_pe || t == &g_sgcc_target_i586_dos32 ||
         t == &g_sgcc_target_pentium_mmx || t == &g_sgcc_target_pentium_mmx_pe ||
-        t == &g_sgcc_target_pentium_mmx_dos32)
+        t == &g_sgcc_target_pentium_mmx_dos32 ||
+        t == &g_sgcc_target_k6_2 || t == &g_sgcc_target_k6_2_pe || t == &g_sgcc_target_k6_2_dos32 ||
+        t == &g_sgcc_target_k6_2plus || t == &g_sgcc_target_k6_2plus_pe || t == &g_sgcc_target_k6_2plus_dos32 ||
+        t == &g_sgcc_target_k6_3 || t == &g_sgcc_target_k6_3_pe || t == &g_sgcc_target_k6_3_dos32)
         return 5;
-    if (t == &g_sgcc_target_i486 || t == &g_sgcc_target_i486_pe || t == &g_sgcc_target_i486_dos32)
+    if (t == &g_sgcc_target_i486 || t == &g_sgcc_target_i486_pe || t == &g_sgcc_target_i486_dos32 ||
+        t == &g_sgcc_target_ibm486slc2 || t == &g_sgcc_target_ibm486slc2_pe || t == &g_sgcc_target_ibm486slc2_dos32)
         return 4;
     return 3;
 }
@@ -77,18 +174,212 @@ bool sgcc_i386_has_mmx(const sgcc_target_t *t, const sgcc_opts_t *opts) {
         const char *c = opts->cpu_name;
         if (strcmp(c, "pentium-mmx") == 0 || strcmp(c, "i586-mmx") == 0 ||
             strcmp(c, "586-mmx") == 0 || strcmp(c, "p55c") == 0 ||
-            strcmp(c, "mmx") == 0 || strcmp(c, "pentiummmx") == 0)
+            strcmp(c, "mmx") == 0 || strcmp(c, "pentiummmx") == 0 ||
+            strcmp(c, "pentium2") == 0 || strcmp(c, "pentium-ii") == 0 ||
+            strcmp(c, "pentiumii") == 0 || strcmp(c, "p2") == 0 || strcmp(c, "pii") == 0 ||
+            strcmp(c, "pentium3") == 0 || strcmp(c, "pentium-iii") == 0 ||
+            strcmp(c, "pentiumiii") == 0 || strcmp(c, "p3") == 0 ||
+            strcmp(c, "piii") == 0 || strcmp(c, "sse") == 0 ||
+            strcmp(c, "k6-2") == 0 || strcmp(c, "k62") == 0 || strcmp(c, "3dnow") == 0 ||
+            strcmp(c, "k6-2+") == 0 || strcmp(c, "k62+") == 0 ||
+            strcmp(c, "k6-2plus") == 0 || strcmp(c, "k62plus") == 0 || strcmp(c, "3dnow+") == 0 ||
+            strcmp(c, "k6-3") == 0 || strcmp(c, "k63") == 0 || strcmp(c, "k6-iii") == 0 ||
+            strcmp(c, "k6-3+") == 0 || strcmp(c, "k63+") == 0 ||
+            strcmp(c, "k6-3plus") == 0 || strcmp(c, "k6-iii+") == 0 ||
+            strcmp(c, "cyrix-mii") == 0 || strcmp(c, "6x86mx") == 0 ||
+            strcmp(c, "mii") == 0 || strcmp(c, "emmi") == 0 ||
+            strcmp(c, "via-c3") == 0 || strcmp(c, "nehemiah") == 0 || strcmp(c, "c3") == 0 ||
+            strcmp(c, "via-c7") == 0 || strcmp(c, "c7") == 0 || strcmp(c, "esther") == 0 ||
+            strcmp(c, "via-nano") == 0 || strcmp(c, "nano") == 0 || strcmp(c, "isaiah") == 0 ||
+            strcmp(c, "kaixian") == 0 || strcmp(c, "zhaoxin") == 0 ||
+            strcmp(c, "kx5000") == 0 || strcmp(c, "kx6000") == 0 || strcmp(c, "kx7000") == 0)
             return true;
         if (strcmp(c, "386") == 0 || strcmp(c, "i386") == 0 || strcmp(c, "80386") == 0 ||
+            strcmp(c, "ct386") == 0 || strcmp(c, "super386") == 0 ||
+            strcmp(c, "ibm386slc") == 0 || strcmp(c, "386slc") == 0 ||
+            strcmp(c, "ibm486slc2") == 0 || strcmp(c, "486slc2") == 0 ||
+            strcmp(c, "bluelightning") == 0 || strcmp(c, "486bl") == 0 ||
             strcmp(c, "486") == 0 || strcmp(c, "i486") == 0 || strcmp(c, "80486") == 0 ||
             strcmp(c, "486dx") == 0 || strcmp(c, "486sx") == 0 ||
             strcmp(c, "586") == 0 || strcmp(c, "i586") == 0 ||
-            strcmp(c, "pentium") == 0 || strcmp(c, "p5") == 0)
+            strcmp(c, "pentium") == 0 || strcmp(c, "p5") == 0 ||
+            strcmp(c, "686") == 0 || strcmp(c, "i686") == 0 ||
+            strcmp(c, "pentiumpro") == 0 || strcmp(c, "pentium-pro") == 0 ||
+            strcmp(c, "ppro") == 0 || strcmp(c, "p6") == 0)
             return false;
     }
-    return t == &g_sgcc_target_pentium_mmx ||
-           t == &g_sgcc_target_pentium_mmx_pe ||
-           t == &g_sgcc_target_pentium_mmx_dos32;
+    return t == &g_sgcc_target_pentium_mmx || t == &g_sgcc_target_pentium_mmx_pe ||
+           t == &g_sgcc_target_pentium_mmx_dos32 ||
+           t == &g_sgcc_target_pentium2 || t == &g_sgcc_target_pentium2_pe ||
+           t == &g_sgcc_target_pentium2_dos32 ||
+           t == &g_sgcc_target_pentium3 || t == &g_sgcc_target_pentium3_pe ||
+           t == &g_sgcc_target_pentium3_dos32 ||
+           t == &g_sgcc_target_k6_2 || t == &g_sgcc_target_k6_2_pe ||
+           t == &g_sgcc_target_k6_2_dos32 ||
+           t == &g_sgcc_target_k6_2plus || t == &g_sgcc_target_k6_2plus_pe ||
+           t == &g_sgcc_target_k6_2plus_dos32 ||
+           t == &g_sgcc_target_k6_3 || t == &g_sgcc_target_k6_3_pe ||
+           t == &g_sgcc_target_k6_3_dos32 ||
+           t == &g_sgcc_target_cyrix_mii || t == &g_sgcc_target_cyrix_mii_pe ||
+           t == &g_sgcc_target_cyrix_mii_dos32 ||
+           t == &g_sgcc_target_via_c3 || t == &g_sgcc_target_via_c3_pe ||
+           t == &g_sgcc_target_via_c3_dos32 ||
+           t == &g_sgcc_target_via_c7 || t == &g_sgcc_target_via_c7_pe ||
+           t == &g_sgcc_target_via_c7_dos32 ||
+           t == &g_sgcc_target_via_nano || t == &g_sgcc_target_via_nano_pe ||
+           t == &g_sgcc_target_via_nano_dos32 ||
+           t == &g_sgcc_target_kaixian || t == &g_sgcc_target_kaixian_pe ||
+           t == &g_sgcc_target_kaixian_dos32;
+}
+bool sgcc_i386_has_sse(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        if (strcmp(c, "pentium3") == 0 || strcmp(c, "pentium-iii") == 0 ||
+            strcmp(c, "pentiumiii") == 0 || strcmp(c, "p3") == 0 ||
+            strcmp(c, "piii") == 0 || strcmp(c, "sse") == 0 ||
+            strcmp(c, "via-c3") == 0 || strcmp(c, "nehemiah") == 0 || strcmp(c, "c3") == 0 ||
+            strcmp(c, "via-c7") == 0 || strcmp(c, "c7") == 0 || strcmp(c, "esther") == 0 ||
+            strcmp(c, "via-nano") == 0 || strcmp(c, "nano") == 0 || strcmp(c, "isaiah") == 0 ||
+            strcmp(c, "kaixian") == 0 || strcmp(c, "zhaoxin") == 0 ||
+            strcmp(c, "kx5000") == 0 || strcmp(c, "kx6000") == 0 || strcmp(c, "kx7000") == 0)
+            return true;
+        return false;
+    }
+    return t == &g_sgcc_target_pentium3 || t == &g_sgcc_target_pentium3_pe || t == &g_sgcc_target_pentium3_dos32 ||
+           t == &g_sgcc_target_via_c3 || t == &g_sgcc_target_via_c3_pe || t == &g_sgcc_target_via_c3_dos32 ||
+           t == &g_sgcc_target_via_c7 || t == &g_sgcc_target_via_c7_pe || t == &g_sgcc_target_via_c7_dos32 ||
+           t == &g_sgcc_target_via_nano || t == &g_sgcc_target_via_nano_pe || t == &g_sgcc_target_via_nano_dos32 ||
+           t == &g_sgcc_target_kaixian || t == &g_sgcc_target_kaixian_pe || t == &g_sgcc_target_kaixian_dos32;
+}
+bool sgcc_i386_has_3dnow(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        if (strcmp(c, "k6-2") == 0 || strcmp(c, "k62") == 0 || strcmp(c, "3dnow") == 0 ||
+            strcmp(c, "k6-2+") == 0 || strcmp(c, "k62+") == 0 ||
+            strcmp(c, "k6-2plus") == 0 || strcmp(c, "k62plus") == 0 || strcmp(c, "3dnow+") == 0 ||
+            strcmp(c, "k6-3") == 0 || strcmp(c, "k63") == 0 || strcmp(c, "k6-iii") == 0 ||
+            strcmp(c, "k6-3+") == 0 || strcmp(c, "k63+") == 0 ||
+            strcmp(c, "k6-3plus") == 0 || strcmp(c, "k6-iii+") == 0)
+            return true;
+        return false;
+    }
+    return t == &g_sgcc_target_k6_2 || t == &g_sgcc_target_k6_2_pe || t == &g_sgcc_target_k6_2_dos32 ||
+           t == &g_sgcc_target_k6_2plus || t == &g_sgcc_target_k6_2plus_pe || t == &g_sgcc_target_k6_2plus_dos32 ||
+           t == &g_sgcc_target_k6_3 || t == &g_sgcc_target_k6_3_pe || t == &g_sgcc_target_k6_3_dos32;
+}
+bool sgcc_i386_has_3dnow_ext(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        if (strcmp(c, "k6-2+") == 0 || strcmp(c, "k62+") == 0 ||
+            strcmp(c, "k6-2plus") == 0 || strcmp(c, "k62plus") == 0 || strcmp(c, "3dnow+") == 0 ||
+            strcmp(c, "k6-3+") == 0 || strcmp(c, "k63+") == 0 ||
+            strcmp(c, "k6-3plus") == 0 || strcmp(c, "k6-iii+") == 0)
+            return true;
+        return false;
+    }
+    return t == &g_sgcc_target_k6_2plus ||
+           t == &g_sgcc_target_k6_2plus_pe ||
+           t == &g_sgcc_target_k6_2plus_dos32;
+}
+static int i386_k6_sub(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        if (strcmp(c, "k6-3+") == 0 || strcmp(c, "k63+") == 0 ||
+            strcmp(c, "k6-3plus") == 0 || strcmp(c, "k6-iii+") == 0) return 5;
+        if (strcmp(c, "k6-3") == 0 || strcmp(c, "k63") == 0 || strcmp(c, "k6-iii") == 0) return 4;
+        if (strcmp(c, "k6-2+") == 0 || strcmp(c, "k62+") == 0 ||
+            strcmp(c, "k6-2plus") == 0 || strcmp(c, "k62plus") == 0 || strcmp(c, "3dnow+") == 0) return 3;
+        if (strcmp(c, "k6-2") == 0 || strcmp(c, "k62") == 0 || strcmp(c, "3dnow") == 0) return 2;
+        return 0;
+    }
+    if (t == &g_sgcc_target_k6_3 || t == &g_sgcc_target_k6_3_pe || t == &g_sgcc_target_k6_3_dos32) return 4;
+    if (t == &g_sgcc_target_k6_2plus || t == &g_sgcc_target_k6_2plus_pe || t == &g_sgcc_target_k6_2plus_dos32) return 3;
+    if (t == &g_sgcc_target_k6_2 || t == &g_sgcc_target_k6_2_pe || t == &g_sgcc_target_k6_2_dos32) return 2;
+    return 0;
+}
+bool sgcc_i386_has_ct386(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        return strcmp(c, "ct386") == 0 || strcmp(c, "super386") == 0 ||
+               strcmp(c, "38600dx") == 0 || strcmp(c, "38605dx") == 0;
+    }
+    return t == &g_sgcc_target_ct386 || t == &g_sgcc_target_ct386_pe || t == &g_sgcc_target_ct386_dos32;
+}
+bool sgcc_i386_has_ibm_msr(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        return strcmp(c, "ibm386slc") == 0 || strcmp(c, "386slc") == 0 ||
+               strcmp(c, "ibm486slc2") == 0 || strcmp(c, "486slc2") == 0 ||
+               strcmp(c, "486slc") == 0 || strcmp(c, "bluelightning") == 0 ||
+               strcmp(c, "blue-lightning") == 0 || strcmp(c, "486bl") == 0 || strcmp(c, "ibm-bl") == 0;
+    }
+    return t == &g_sgcc_target_ibm386slc || t == &g_sgcc_target_ibm386slc_pe || t == &g_sgcc_target_ibm386slc_dos32 ||
+           t == &g_sgcc_target_ibm486slc2 || t == &g_sgcc_target_ibm486slc2_pe || t == &g_sgcc_target_ibm486slc2_dos32;
+}
+bool sgcc_i386_has_cyrix_emmi(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        return strcmp(c, "cyrix-mii") == 0 || strcmp(c, "6x86mx") == 0 ||
+               strcmp(c, "mii") == 0 || strcmp(c, "emmi") == 0;
+    }
+    return t == &g_sgcc_target_cyrix_mii || t == &g_sgcc_target_cyrix_mii_pe || t == &g_sgcc_target_cyrix_mii_dos32;
+}
+int sgcc_i386_padlock_level(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return 0;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        if (strcmp(c, "via-c3") == 0 || strcmp(c, "nehemiah") == 0 || strcmp(c, "c3") == 0) return 1;
+        if (strcmp(c, "via-c7") == 0 || strcmp(c, "c7") == 0 || strcmp(c, "esther") == 0 ||
+            strcmp(c, "via-nano") == 0 || strcmp(c, "nano") == 0 || strcmp(c, "isaiah") == 0 ||
+            strcmp(c, "kaixian") == 0 || strcmp(c, "zhaoxin") == 0 ||
+            strcmp(c, "kx5000") == 0 || strcmp(c, "kx6000") == 0 || strcmp(c, "kx7000") == 0) return 2;
+        return 0;
+    }
+    if (t == &g_sgcc_target_via_c3 || t == &g_sgcc_target_via_c3_pe || t == &g_sgcc_target_via_c3_dos32) return 1;
+    if (t == &g_sgcc_target_via_c7 || t == &g_sgcc_target_via_c7_pe || t == &g_sgcc_target_via_c7_dos32 ||
+        t == &g_sgcc_target_via_nano || t == &g_sgcc_target_via_nano_pe || t == &g_sgcc_target_via_nano_dos32 ||
+        t == &g_sgcc_target_kaixian || t == &g_sgcc_target_kaixian_pe || t == &g_sgcc_target_kaixian_dos32) return 2;
+    return 0;
+}
+bool sgcc_i386_has_zhaoxin_gmi(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_i386(t)) return false;
+    if (opts && opts->cpu_name && *opts->cpu_name) {
+        const char *c = opts->cpu_name;
+        return strcmp(c, "kaixian") == 0 || strcmp(c, "zhaoxin") == 0 ||
+               strcmp(c, "kx5000") == 0 || strcmp(c, "kx6000") == 0 || strcmp(c, "kx7000") == 0;
+    }
+    return t == &g_sgcc_target_kaixian || t == &g_sgcc_target_kaixian_pe || t == &g_sgcc_target_kaixian_dos32;
+}
+static uint32_t i386_elf_cpu_code(const sgcc_target_t *t, const sgcc_opts_t *opts,
+                                  int cpu_level, int k6_sub, bool has_mmx, bool has_sse) {
+    if (sgcc_i386_has_zhaoxin_gmi(t, opts)) return 22u;
+    if (sgcc_i386_padlock_level(t, opts) > 0) {
+        const char *cn = (opts && opts->cpu_name) ? opts->cpu_name : "";
+        if (t == &g_sgcc_target_via_nano || strcmp(cn, "via-nano") == 0 || strcmp(cn, "nano") == 0) return 21u;
+        if (sgcc_i386_padlock_level(t, opts) >= 2) return 20u;
+        return 19u;
+    }
+    if (sgcc_i386_has_cyrix_emmi(t, opts)) return 18u;
+    if (sgcc_i386_has_ibm_msr(t, opts)) {
+        const char *cn = (opts && opts->cpu_name) ? opts->cpu_name : "";
+        if (strcmp(cn, "bluelightning") == 0 || strcmp(cn, "blue-lightning") == 0 || strcmp(cn, "486bl") == 0) return 17u;
+        return (cpu_level >= 4) ? 16u : 15u;
+    }
+    if (sgcc_i386_has_ct386(t, opts)) return 14u;
+    if (k6_sub == 5) return 13u;
+    if (k6_sub == 4) return 12u;
+    if (k6_sub == 3) return 11u;
+    if (k6_sub == 2) return 10u;
+    if (cpu_level >= 6) return has_sse ? 9u : (has_mmx ? 8u : 7u);
+    if (cpu_level == 5) return has_mmx ? 6u : 5u;
+    if (cpu_level == 4) return 4u;
+    return 0u;
 }
 bool sgcc_i386_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts) {
     if (!sgcc_target_is_i386(t)) return false;
@@ -227,9 +518,19 @@ typedef struct {
     const sgcc_unit_t *unit;
     sgcc_diag_t *diag;
     i386_fmt_t fmt;
-    int cpu_level; // 3=386, 4=486, 5=Pentium
+    int cpu_level; // 3=386, 4=486, 5=Pentium/K6, 6=P6 (Pentium Pro/II/III/Cyrix/VIA/KaiXian)
+    int k6_sub;    // 0=none, 2=k6-2, 3=k6-2+, 4=k6-3, 5=k6-3+
+    uint32_t elf_cpu_code;
     bool is_486;
     bool has_mmx;
+    bool has_sse;
+    bool has_3dnow;
+    bool has_3dnow_ext;
+    bool has_ct386;
+    bool has_ibm_msr;
+    bool has_cyrix_emmi;
+    int  padlock_level; // 0=none, 1=C3 Nehemiah, 2=C7/Nano/KaiXian
+    bool has_zhaoxin_gmi;
     bool has_fpu;
     bool obj_mode;
 
@@ -720,9 +1021,14 @@ static void gen_cond_eax(i386_ctx_t *c, const sgcc_node_t *e) {
     if (i386_is_hw_fp(c, e->ty)) {
         // Compare ST(0) != 0.0 (NaN is truthy!)
         b_u8(&c->code, 0xD9); b_u8(&c->code, 0xEE); // FLDZ
-        b_u8(&c->code, 0xDA); b_u8(&c->code, 0xE9); // FUCOMPP
-        b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE0); // FNSTSW AX
-        b_u8(&c->code, 0x9E);                       // SAHF
+        if (c->cpu_level >= 6) {
+            b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE9); // FUCOMIP ST(0), ST(1) (P6 direct EFLAGS)
+            b_u8(&c->code, 0xDD); b_u8(&c->code, 0xD8); // FSTP ST(0)
+        } else {
+            b_u8(&c->code, 0xDA); b_u8(&c->code, 0xE9); // FUCOMPP
+            b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE0); // FNSTSW AX
+            b_u8(&c->code, 0x9E);                       // SAHF
+        }
         if (c->fp_depth > 0) c->fp_depth--;
         // Truthy iff ZF=0 || PF=1
         b_u8(&c->code, 0x0F); b_u8(&c->code, 0x95); b_u8(&c->code, 0xC0); // SETNE AL
@@ -732,6 +1038,28 @@ static void gen_cond_eax(i386_ctx_t *c, const sgcc_node_t *e) {
     } else {
         b_u8(&c->code, 0x85); b_u8(&c->code, 0xC0); // TEST EAX, EAX
         i386_setcc_eax(&c->code, CC_NE);
+    }
+}
+
+// True iff expression is pure & non-trapping (safe to evaluate eagerly for P6 CMOVcc)
+static bool i386_is_cmov_safe(const i386_ctx_t *c, const sgcc_node_t *e) {
+    if (!e) return false;
+    if (i386_is_hw_fp(c, e->ty) || i386_is_mem_ty(c, e->ty)) return false;
+    switch (e->kind) {
+    case ND_NUM:
+    case ND_VAR:
+    case ND_ADDR:
+        return true;
+    case ND_CAST:
+    case ND_NEG:
+    case ND_BITNOT:
+        return i386_is_cmov_safe(c, e->lhs);
+    case ND_ADD: case ND_SUB: case ND_MUL:
+    case ND_BITAND: case ND_BITOR: case ND_BITXOR:
+    case ND_SHL: case ND_SHR:
+        return i386_is_cmov_safe(c, e->lhs) && i386_is_cmov_safe(c, e->rhs);
+    default:
+        return false;
     }
 }
 
@@ -794,6 +1122,45 @@ static int i386_parse_reg32(const char *s, size_t len) {
     return -1;
 }
 
+// Vendor mnemonics with a fixed encoding (operands are implicit registers)
+static bool i386_emit_vendor_mnemonic(i386_buf_t *b, const char *mn) {
+    static const struct { const char *name; uint8_t len; uint8_t op[4]; } k_v[] = {
+        // Chips & Technologies Super386. All but SCALL are SuperState V mode only; their operands are
+        // defined in the separate SuperState V manual, so only the documented 2-byte opcode is emitted.
+        {"scall",   3, {0x0F, 0x18, 0xC0}}, {"sret",    2, {0x0F, 0x19}},
+        {"sresume", 2, {0x0F, 0x1A}},       {"svector", 2, {0x0F, 0x1B}},
+        {"epic",    2, {0x0F, 0x1E}},       {"rarf1",   2, {0x0F, 0x3C}},
+        {"rarf2",   2, {0x0F, 0x3D}},       {"rarf3",   2, {0x0F, 0x3E}},
+        {"ltlb",    2, {0x0F, 0xF0}},       {"rct",     2, {0x0F, 0xF1}},
+        {"wct",     2, {0x0F, 0xF2}},       {"rcd",     2, {0x0F, 0xF3}},
+        {"wcd",     2, {0x0F, 0xF4}},       {"rtlbpa",  2, {0x0F, 0xF5}},
+        {"rtlbla",  2, {0x0F, 0xF6}},       {"lcfg",    2, {0x0F, 0xF7}},
+        {"scfg",    2, {0x0F, 0xF8}},       {"rgpr",    2, {0x0F, 0xF9}},
+        {"rarf0",   2, {0x0F, 0xFA}},       {"rarfe",   2, {0x0F, 0xFB}},
+        {"wgpr",    2, {0x0F, 0xFD}},       {"warfe",   2, {0x0F, 0xFE}},
+        // Cyrix SMM, VIA C3 Alternate Instruction Set
+        {"smint",   2, {0x0F, 0x38}},
+        {"altinst", 2, {0x0F, 0x3F}},       {"jmpai",   2, {0x0F, 0x3F}},
+        // VIA PadLock
+        {"xstore",    3, {0x0F, 0xA7, 0xC0}},
+        {"xcryptecb", 4, {0xF3, 0x0F, 0xA7, 0xC8}}, {"xcryptcbc", 4, {0xF3, 0x0F, 0xA7, 0xD0}},
+        {"xcryptctr", 4, {0xF3, 0x0F, 0xA7, 0xD8}}, {"xcryptcfb", 4, {0xF3, 0x0F, 0xA7, 0xE0}},
+        {"xcryptofb", 4, {0xF3, 0x0F, 0xA7, 0xE8}}, {"montmul",   4, {0xF3, 0x0F, 0xA6, 0xC0}},
+        {"xsha1",     4, {0xF3, 0x0F, 0xA6, 0xC8}}, {"xsha256",   4, {0xF3, 0x0F, 0xA6, 0xD0}},
+        // Zhaoxin PadLock extensions & GMI
+        {"xsha384",   4, {0xF3, 0x0F, 0xA6, 0xD8}}, {"xsha512",   4, {0xF3, 0x0F, 0xA6, 0xE0}},
+        {"montmul2",  4, {0xF3, 0x0F, 0xA6, 0xF0}}, {"xmodexp",   4, {0xF3, 0x0F, 0xA6, 0xF8}},
+        {"xrng2",     4, {0xF3, 0x0F, 0xA7, 0xF8}}, {"sm2",       4, {0xF2, 0x0F, 0xA6, 0xC0}},
+        {"ccs_hash",  4, {0xF3, 0x0F, 0xA6, 0xE8}}, {"ccs_sm3",   4, {0xF3, 0x0F, 0xA6, 0xE8}},
+        {"sm3",       4, {0xF3, 0x0F, 0xA6, 0xE8}}, {"ccs_encrypt", 4, {0xF3, 0x0F, 0xA7, 0xF0}},
+        {"ccs_sm4",   4, {0xF3, 0x0F, 0xA7, 0xF0}}, {"sm4",       4, {0xF3, 0x0F, 0xA7, 0xF0}},
+    };
+    for (size_t i = 0; i < sizeof k_v / sizeof k_v[0]; i++) {
+        if (strcmp(mn, k_v[i].name) == 0) { b_bytes(b, k_v[i].op, k_v[i].len); return true; }
+    }
+    return false;
+}
+
 static void gen_inline_asm(i386_ctx_t *c, const char *text) {
     if (!text) return;
     const char *p = text;
@@ -830,7 +1197,18 @@ static void gen_inline_asm(i386_ctx_t *c, const char *text) {
         else if (strcmp(mn, "wbinvd") == 0) { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x09); }
         else if (strcmp(mn, "cpuid") == 0)  { b_u8(&c->code, 0x0F); b_u8(&c->code, 0xA2); }
         else if (strcmp(mn, "rdtsc") == 0)  { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x31); }
-        else if (strcmp(mn, "emms") == 0)   { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x77); }
+        else if (strcmp(mn, "rdpmc") == 0)  { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x33); }
+        else if (strcmp(mn, "sysenter") == 0){ b_u8(&c->code, 0x0F); b_u8(&c->code, 0x34); }
+        else if (strcmp(mn, "sysexit") == 0) { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x35); }
+        else if (strcmp(mn, "ud2") == 0)    { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x0B); }
+        else if (strcmp(mn, "emms") == 0)    { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x77); }
+        else if (strcmp(mn, "femms") == 0)   { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x0E); }
+        else if (strcmp(mn, "syscall") == 0) { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x05); }
+        else if (strcmp(mn, "sysret") == 0)  { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x07); }
+        else if (strcmp(mn, "rdmsr") == 0)   { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x32); }
+        else if (strcmp(mn, "wrmsr") == 0)   { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x30); }
+        else if (i386_emit_vendor_mnemonic(&c->code, mn)) { }
+        else if (strcmp(mn, "sfence") == 0)  { b_u8(&c->code, 0x0F); b_u8(&c->code, 0xAE); b_u8(&c->code, 0xF8); }
         else if (strcmp(mn, "bswap") == 0) {
             int r = i386_parse_reg32(op, (size_t)(le - op));
             if (r >= 0) { b_u8(&c->code, 0x0F); b_u8(&c->code, (uint8_t)(0xC8 + r)); }
@@ -878,6 +1256,125 @@ static const sgcc_obj_t *i386_find_global_obj(const i386_ctx_t *c, const char *n
         if (g->name && strcmp(g->name, name) == 0) return g;
     }
     return NULL;
+}
+
+// ---- VIA PadLock (<viapadlock.h>) & Zhaoxin PadLock/GMI (<zhaoxingmi.h>) ----
+// Every instruction takes its operands in fixed registers, so each intrinsic is one table row:
+// argument i is loaded into regs[i], then `prep` runs, then `op` is emitted.
+enum {
+    PL_EAX0    = 1,  // EAX = 0: start a new hash / Montgomery multiplication (non-zero = resume)
+    PL_RELOAD  = 2,  // PUSHFD; POPFD clears EFLAGS bit 30 so that key & control word are reloaded
+    PL_SM3     = 4,  // EBX = 20h selects SM3
+    PL_SCRATCH = 8,  // MONTMUL2/XMODEXP scratchpad header: 64-bit 0, then 64-bit operand size in bits
+    PL_C3_ONLY = 16  // Alternate Instruction Set: absent from VIA C7 and later
+};
+typedef struct {
+    const char *name;
+    uint8_t level;   // required padlock_level (1=C3 Nehemiah, 2=C7/Nano/KaiXian, 3=Zhaoxin only)
+    uint8_t nargs;
+    int8_t regs[6];
+    uint8_t op[4];
+    uint8_t oplen;
+    uint8_t prep;
+} padlock_insn_t;
+#define PL_XCRYPT_ECB {R32_EDI, R32_ESI, R32_EBX, R32_EDX, R32_ECX}          // dst, src, key, cw, blocks
+#define PL_XCRYPT_IV  {R32_EDI, R32_ESI, R32_EBX, R32_EAX, R32_EDX, R32_ECX} // dst, src, key, iv, cw, blocks
+#define PL_HASH       {R32_EDI, R32_ESI, R32_ECX}                            // digest, src, length
+#define PL_BIGNUM     {R32_EDI, R32_EAX, R32_EBX, R32_EDX, R32_ESI, R32_ECX} // r, a, b, m, scratch, bits
+static const padlock_insn_t k_padlock[] = {
+    {"__via_altinst",    1, 1, {R32_EAX},          {0x0F, 0x3F},             2, PL_C3_ONLY}, // JMPAI EAX
+    {"__via_xstore",     1, 2, {R32_EDI, R32_EDX}, {0x0F, 0xA7, 0xC0},       3, 0},
+    {"__via_xcrypt_ecb", 1, 5, PL_XCRYPT_ECB,      {0xF3, 0x0F, 0xA7, 0xC8}, 4, PL_RELOAD},
+    {"__via_xcrypt_cbc", 1, 6, PL_XCRYPT_IV,       {0xF3, 0x0F, 0xA7, 0xD0}, 4, PL_RELOAD},
+    {"__via_xcrypt_ctr", 2, 6, PL_XCRYPT_IV,       {0xF3, 0x0F, 0xA7, 0xD8}, 4, PL_RELOAD},
+    {"__via_xcrypt_cfb", 1, 6, PL_XCRYPT_IV,       {0xF3, 0x0F, 0xA7, 0xE0}, 4, PL_RELOAD},
+    {"__via_xcrypt_ofb", 1, 6, PL_XCRYPT_IV,       {0xF3, 0x0F, 0xA7, 0xE8}, 4, PL_RELOAD},
+    {"__via_xsha1",      2, 3, PL_HASH,            {0xF3, 0x0F, 0xA6, 0xC8}, 4, PL_EAX0},
+    {"__via_xsha256",    2, 3, PL_HASH,            {0xF3, 0x0F, 0xA6, 0xD0}, 4, PL_EAX0},
+    {"__via_montmul",    2, 2, {R32_ESI, R32_ECX}, {0xF3, 0x0F, 0xA6, 0xC0}, 4, PL_EAX0},
+    {"__zx_xsha384",     3, 3, PL_HASH,            {0xF3, 0x0F, 0xA6, 0xD8}, 4, 0},
+    {"__zx_xsha512",     3, 3, PL_HASH,            {0xF3, 0x0F, 0xA6, 0xE0}, 4, 0},
+    {"__zx_montmul2",    3, 6, PL_BIGNUM,          {0xF3, 0x0F, 0xA6, 0xF0}, 4, PL_SCRATCH},
+    {"__zx_xmodexp",     3, 6, PL_BIGNUM,          {0xF3, 0x0F, 0xA6, 0xF8}, 4, PL_SCRATCH},
+    {"__zx_sm3",         3, 3, PL_HASH,            {0xF3, 0x0F, 0xA6, 0xE8}, 4, PL_EAX0 | PL_SM3},
+    // dst, src, key, iv, ctrl, blocks
+    {"__zx_sm4",         3, 6, {R32_EDI, R32_ESI, R32_EBX, R32_EDX, R32_EAX, R32_ECX},
+                                                   {0xF3, 0x0F, 0xA7, 0xF0}, 4, 0},
+};
+#undef PL_XCRYPT_ECB
+#undef PL_XCRYPT_IV
+#undef PL_HASH
+#undef PL_BIGNUM
+
+static bool gen_padlock_call(i386_ctx_t *c, const sgcc_node_t *n) {
+    i386_buf_t *b = &c->code;
+    int nargs = 0;
+    for (const sgcc_node_t *a = n->args; a; a = a->next) nargs++;
+
+    // SM2 (func, regs): the registers used depend on the function, so they are passed in a struct
+    // {eax, ebx, ecx, esi, edi}; EAX/ECX/EDI are written back and EDX (bit 6 = failure) is returned.
+    if (strcmp(n->func_name, "__zx_sm2") == 0 && nargs == 2) {
+        if (!c->has_zhaoxin_gmi) {
+            sgcc_error(c->diag, NULL, n->line, "'%s' requires --target=kaixian", n->func_name);
+            return true;
+        }
+        gen_expr(c, n->args);       i386_push_r(b, R32_EAX); // func
+        gen_expr(c, n->args->next);                          // regs -> EAX
+        i386_pop_r(b, R32_EDX);
+        i386_push_r(b, R32_EBX); i386_push_r(b, R32_ESI); i386_push_r(b, R32_EDI);
+        i386_push_r(b, R32_EAX);
+        i386_mov_r_rm(b, R32_EBX, R32_EAX, 4);
+        i386_mov_r_rm(b, R32_ECX, R32_EAX, 8);
+        i386_mov_r_rm(b, R32_ESI, R32_EAX, 12);
+        i386_mov_r_rm(b, R32_EDI, R32_EAX, 16);
+        i386_mov_r_rm(b, R32_EAX, R32_EAX, 0);
+        b_u8(b, 0xF2); b_u8(b, 0x0F); b_u8(b, 0xA6); b_u8(b, 0xC0); // SM2
+        i386_pop_r(b, R32_EBX); // regs
+        i386_mov_rm_r(b, R32_EBX, 0, R32_EAX);
+        i386_mov_rm_r(b, R32_EBX, 8, R32_ECX);
+        i386_mov_rm_r(b, R32_EBX, 16, R32_EDI);
+        i386_mov_rr(b, R32_EAX, R32_EDX);
+        i386_pop_r(b, R32_EDI); i386_pop_r(b, R32_ESI); i386_pop_r(b, R32_EBX);
+        return true;
+    }
+
+    for (size_t i = 0; i < sizeof k_padlock / sizeof k_padlock[0]; i++) {
+        const padlock_insn_t *pi = &k_padlock[i];
+        if (strcmp(n->func_name, pi->name) != 0 || nargs != pi->nargs) continue;
+        if (pi->level == 3 ? !c->has_zhaoxin_gmi : c->padlock_level < pi->level) {
+            sgcc_error(c->diag, NULL, n->line, "'%s' requires --target=%s", n->func_name,
+                       pi->level == 3 ? "kaixian" :
+                       pi->level == 2 ? "via-c7|via-nano|kaixian" : "via-c3|via-c7|via-nano|kaixian");
+            return true;
+        }
+        if ((pi->prep & PL_C3_ONLY) && c->padlock_level != 1) {
+            sgcc_error(c->diag, NULL, n->line, "'%s' requires --target=via-c3 (removed in VIA C7 and later)",
+                       n->func_name);
+            return true;
+        }
+        i386_push_r(b, R32_EBX); i386_push_r(b, R32_ESI); i386_push_r(b, R32_EDI);
+        for (const sgcc_node_t *a = n->args; a; a = a->next) {
+            gen_expr(c, a);
+            i386_push_r(b, R32_EAX);
+        }
+        for (int k = nargs - 1; k >= 0; k--) i386_pop_r(b, pi->regs[k]);
+        if (pi->prep & PL_SCRATCH) {
+            i386_push_r(b, R32_EAX);
+            i386_xor_rr(b, R32_EAX, R32_EAX);
+            i386_mov_rm_r(b, R32_ESI, 0, R32_EAX);
+            i386_mov_rm_r(b, R32_ESI, 4, R32_EAX);
+            i386_mov_rm_r(b, R32_ESI, 8, R32_ECX);
+            i386_mov_rm_r(b, R32_ESI, 12, R32_EAX);
+            i386_pop_r(b, R32_EAX);
+        }
+        if (pi->prep & PL_SM3) i386_mov_r_imm(b, R32_EBX, 0x20);
+        if (pi->prep & PL_EAX0) i386_xor_rr(b, R32_EAX, R32_EAX);
+        if (pi->prep & PL_RELOAD) { b_u8(b, 0x9C); b_u8(b, 0x9D); } // PUSHFD; POPFD
+        b_bytes(b, pi->op, pi->oplen);
+        i386_pop_r(b, R32_EDI); i386_pop_r(b, R32_ESI); i386_pop_r(b, R32_EBX);
+        return true;
+    }
+    return false;
 }
 
 static void gen_call(i386_ctx_t *c, const sgcc_node_t *n) {
@@ -1146,6 +1643,351 @@ static void gen_call(i386_ctx_t *c, const sgcc_node_t *n) {
                 return;
             }
         }
+        // 2f. Pentium III SSE1 SIMD & SSE-MMX integer extension intrinsics (<xmmintrin.h>)
+        if (strcmp(mfn, "sfence") == 0) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SFENCE requires Pentium III SSE"); return; }
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0xAE); b_u8(&c->code, 0xF8);
+            return;
+        }
+        if (strcmp(mfn, "prefetch") == 0 && n->args && n->args->next) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "PREFETCH requires Pentium III SSE"); return; }
+            uint8_t hint = (uint8_t)(n->args->next->ival & 3);
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x18); b_u8(&c->code, (uint8_t)(hint << 3)); // PREFETCHh [EAX]
+            return;
+        }
+        if (strcmp(mfn, "pmovmskb") == 0 && n->args) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "PMOVMSKB requires Pentium III SSE"); return; }
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x6F); b_u8(&c->code, 0x00); // MOVQ MM0, [EAX]
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0xD7); b_u8(&c->code, 0xC0); // PMOVMSKB EAX, MM0
+            return;
+        }
+        if (strcmp(mfn, "pshufw") == 0 && n->args && n->args->next) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "PSHUFW requires Pentium III SSE"); return; }
+            uint8_t imm = (uint8_t)(n->args->next->ival & 0xFF);
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x70); b_u8(&c->code, 0x00); b_u8(&c->code, imm); // PSHUFW MM0, [EAX], imm8
+            if (n->ret_var) {
+                i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x7F); b_u8(&c->code, 0x00);
+            }
+            return;
+        }
+        static const struct { const char *name; uint8_t opc; } k_sse_mmx[] = {
+            {"pavgb", 0xE0}, {"pavgw", 0xE3}, {"pmaxub", 0xDE}, {"pminub", 0xDA},
+            {"pmaxsw", 0xEE}, {"pminsw", 0xEA}, {"pmulhuw", 0xE4}, {"psadbw", 0xF6},
+        };
+        for (size_t i = 0; i < sizeof(k_sse_mmx) / sizeof(k_sse_mmx[0]); i++) {
+            if (strcmp(mfn, k_sse_mmx[i].name) == 0 && n->args && n->args->next) {
+                if (!c->has_sse) {
+                    sgcc_error(c->diag, NULL, n->line, "SSE intrinsic '%s' requires --target=pentium3", n->func_name);
+                    return;
+                }
+                gen_expr(c, n->args->next);
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args);
+                i386_pop_r(&c->code, R32_ECX);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x6F); b_u8(&c->code, 0x00);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, k_sse_mmx[i].opc); b_u8(&c->code, 0x01);
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x7F); b_u8(&c->code, 0x00);
+                }
+                return;
+            }
+        }
+        // Unary SSE1 packed/scalar float ops: sqrtps, rsqrtps, rcpps, sqrtss
+        static const struct { const char *name; uint8_t opc; bool scalar; } k_sse_un[] = {
+            {"sqrtps", 0x51, false}, {"rsqrtps", 0x52, false}, {"rcpps", 0x53, false},
+            {"sqrtss", 0x51, true},
+        };
+        for (size_t i = 0; i < sizeof(k_sse_un) / sizeof(k_sse_un[0]); i++) {
+            if (strcmp(mfn, k_sse_un[i].name) == 0 && n->args) {
+                if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SSE requires --target=pentium3"); return; }
+                gen_expr(c, n->args);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x00); // MOVUPS XMM0, [EAX]
+                if (k_sse_un[i].scalar) b_u8(&c->code, 0xF3);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, k_sse_un[i].opc); b_u8(&c->code, 0xC0); // OP XMM0, XMM0
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x11); b_u8(&c->code, 0x00); // MOVUPS [EAX], XMM0
+                }
+                return;
+            }
+        }
+        // Binary SSE1 packed/scalar float ops
+        static const struct { const char *name; uint8_t opc; bool scalar; } k_sse_bin[] = {
+            {"addps", 0x58, false}, {"subps", 0x5C, false}, {"mulps", 0x59, false},
+            {"divps", 0x5E, false}, {"minps", 0x5D, false}, {"maxps", 0x5F, false},
+            {"andps", 0x54, false}, {"andnps", 0x55, false}, {"orps", 0x56, false},
+            {"xorps", 0x57, false}, {"unpcklps", 0x14, false}, {"unpckhps", 0x15, false},
+            {"addss", 0x58, true},  {"subss", 0x5C, true},  {"mulss", 0x59, true},
+            {"divss", 0x5E, true},  {"minss", 0x5D, true},  {"maxss", 0x5F, true},
+        };
+        for (size_t i = 0; i < sizeof(k_sse_bin) / sizeof(k_sse_bin[0]); i++) {
+            if (strcmp(mfn, k_sse_bin[i].name) == 0 && n->args && n->args->next) {
+                if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SSE requires --target=pentium3"); return; }
+                gen_expr(c, n->args->next);
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args);
+                i386_pop_r(&c->code, R32_ECX);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x00); // MOVUPS XMM0, [EAX]
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x09); // MOVUPS XMM1, [ECX]
+                if (k_sse_bin[i].scalar) b_u8(&c->code, 0xF3);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, k_sse_bin[i].opc); b_u8(&c->code, 0xC1); // OP XMM0, XMM1
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x11); b_u8(&c->code, 0x00); // MOVUPS [EAX], XMM0
+                }
+                return;
+            }
+        }
+        // Binary SSE1 + imm8 ops: shufps (0xC6) & cmpps (0xC2)
+        if ((strcmp(mfn, "shufps") == 0 || strcmp(mfn, "cmpps") == 0) &&
+            n->args && n->args->next && n->args->next->next) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SSE requires --target=pentium3"); return; }
+            uint8_t imm = (uint8_t)(n->args->next->next->ival & 0xFF);
+            uint8_t opc = (strcmp(mfn, "shufps") == 0) ? 0xC6 : 0xC2;
+            gen_expr(c, n->args->next);
+            i386_push_r(&c->code, R32_EAX);
+            gen_expr(c, n->args);
+            i386_pop_r(&c->code, R32_ECX);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x00);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x09);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, opc);  b_u8(&c->code, 0xC1); b_u8(&c->code, imm);
+            if (n->ret_var) {
+                i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x11); b_u8(&c->code, 0x00);
+            }
+            return;
+        }
+        if (strcmp(mfn, "movmskps") == 0 && n->args) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SSE requires --target=pentium3"); return; }
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x00);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x50); b_u8(&c->code, 0xC0); // MOVMSKPS EAX, XMM0
+            return;
+        }
+        if (strcmp(mfn, "cvttss2si") == 0 && n->args) {
+            if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SSE requires --target=pentium3"); return; }
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x00);
+            b_u8(&c->code, 0xF3); b_u8(&c->code, 0x0F); b_u8(&c->code, 0x2C); b_u8(&c->code, 0xC0); // CVTTSS2SI EAX, XMM0
+            return;
+        }
+        if (strncmp(mfn, "comi", 4) == 0 && n->args && n->args->next) {
+            int cc = -1;
+            if (strcmp(mfn, "comieq_ss") == 0) cc = CC_E;
+            else if (strcmp(mfn, "comilt_ss") == 0) cc = CC_B;
+            else if (strcmp(mfn, "comile_ss") == 0) cc = CC_BE;
+            else if (strcmp(mfn, "comigt_ss") == 0) cc = CC_A;
+            else if (strcmp(mfn, "comige_ss") == 0) cc = CC_AE;
+            if (cc >= 0) {
+                if (!c->has_sse) { sgcc_error(c->diag, NULL, n->line, "SSE requires --target=pentium3"); return; }
+                gen_expr(c, n->args->next);
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args);
+                i386_pop_r(&c->code, R32_ECX);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x00);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x10); b_u8(&c->code, 0x09);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x2F); b_u8(&c->code, 0xC1); // COMISS XMM0, XMM1
+                b_u8(&c->code, 0x0F); b_u8(&c->code, (uint8_t)(0x90 + cc)); b_u8(&c->code, 0xC0);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x9B); b_u8(&c->code, 0xC1); // SETNP CL
+                b_u8(&c->code, 0x20); b_u8(&c->code, 0xC8);                       // AND AL, CL
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0xB6); b_u8(&c->code, 0xC0); // MOVZX EAX, AL
+                return;
+            }
+        }
+        // 2g. AMD K6-2 / K6-2+ / K6-III 3DNow! & 3DNow!+ intrinsics (<mm3dnow.h>)
+        if (strcmp(mfn, "femms") == 0) {
+            if (!c->has_3dnow) { sgcc_error(c->diag, NULL, n->line, "FEMMS requires AMD 3DNow! (--target=k6-2/k6-2+/k6-3)"); return; }
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x0E);
+            return;
+        }
+        if ((strcmp(mfn, "prefetch3d") == 0 || strcmp(mfn, "prefetchw3d") == 0) && n->args) {
+            if (!c->has_3dnow) { sgcc_error(c->diag, NULL, n->line, "3DNow! PREFETCH requires --target=k6-2/k6-2+/k6-3"); return; }
+            bool is_w = (strcmp(mfn, "prefetchw3d") == 0);
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x0D); b_u8(&c->code, is_w ? 0x08 : 0x00); // PREFETCH[W] [EAX]
+            return;
+        }
+        // Unary 3DNow! / 3DNow!+ (0F 0F 00 <suf>: OP MM0, [EAX])
+        static const struct { const char *name; uint8_t suf; bool ext; } k_3dn_un[] = {
+            {"pf2id",   0x1D, false}, {"pi2fd",  0x0D, false},
+            {"pfrcp",   0x96, false}, {"pfrsqrt",0x97, false},
+            {"pf2iw",   0x1C, true},  {"pi2fw",  0x0C, true},
+            {"pswapd",  0xBB, true},
+        };
+        for (size_t i = 0; i < sizeof(k_3dn_un) / sizeof(k_3dn_un[0]); i++) {
+            if (strcmp(mfn, k_3dn_un[i].name) == 0 && n->args) {
+                if (k_3dn_un[i].ext ? !c->has_3dnow_ext : !c->has_3dnow) {
+                    sgcc_error(c->diag, NULL, n->line, "3DNow!%s intrinsic '%s' requires --target=%s",
+                               k_3dn_un[i].ext ? "+" : "", n->func_name,
+                               k_3dn_un[i].ext ? "k6-2+ (or --cpu=k6-3+)" : "k6-2/k6-2+/k6-3");
+                    return;
+                }
+                gen_expr(c, n->args); // &a in EAX
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x0F); b_u8(&c->code, 0x00); b_u8(&c->code, k_3dn_un[i].suf);
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x7F); b_u8(&c->code, 0x00); // MOVQ [EAX], MM0
+                }
+                return;
+            }
+        }
+        // Binary 3DNow! / 3DNow!+ (MOVQ MM0, [EAX]; 0F 0F 01 <suf>: OP MM0, [ECX])
+        static const struct { const char *name; uint8_t suf; bool ext; } k_3dn_bin[] = {
+            {"pavgusb", 0xBF, false}, {"pfacc",    0xAE, false}, {"pfadd",   0x9E, false},
+            {"pfcmpeq", 0xB0, false}, {"pfcmpge",  0x90, false}, {"pfcmpgt", 0xA0, false},
+            {"pfmax",   0xA4, false}, {"pfmin",    0x94, false}, {"pfmul",   0xB4, false},
+            {"pfrcpit1",0xA6, false}, {"pfrcpit2", 0xB6, false}, {"pfrsqit1",0xA7, false},
+            {"pfsub",   0x9A, false}, {"pfsubr",   0xAA, false}, {"pmulhrw", 0xB7, false},
+            {"pfnacc",  0x8A, true},  {"pfpnacc",  0x8E, true},
+        };
+        for (size_t i = 0; i < sizeof(k_3dn_bin) / sizeof(k_3dn_bin[0]); i++) {
+            if (strcmp(mfn, k_3dn_bin[i].name) == 0 && n->args && n->args->next) {
+                if (k_3dn_bin[i].ext ? !c->has_3dnow_ext : !c->has_3dnow) {
+                    sgcc_error(c->diag, NULL, n->line, "3DNow!%s intrinsic '%s' requires --target=%s",
+                               k_3dn_bin[i].ext ? "+" : "", n->func_name,
+                               k_3dn_bin[i].ext ? "k6-2+ (or --cpu=k6-3+)" : "k6-2/k6-2+/k6-3");
+                    return;
+                }
+                gen_expr(c, n->args->next); // &b
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args);       // &a
+                i386_pop_r(&c->code, R32_ECX);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x6F); b_u8(&c->code, 0x00); // MOVQ MM0, [EAX]
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x0F); b_u8(&c->code, 0x01); b_u8(&c->code, k_3dn_bin[i].suf);
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x7F); b_u8(&c->code, 0x00); // MOVQ [EAX], MM0
+                }
+                return;
+            }
+        }
+        // 2h. Cyrix 6x86MX / MII EMMI intrinsics (<cyrixmmx.h>)
+        static const struct { const char *name; uint8_t opc; bool implied_dst; } k_emmi_bin[] = {
+            {"paveb",    0x50, false}, {"paddsiw",  0x51, true},
+            {"pmagw",    0x52, false}, {"psubsiw",  0x55, true},
+            {"pmulhrwc", 0x59, false}, {"pmulhriw", 0x5D, true},
+        };
+        for (size_t i = 0; i < sizeof(k_emmi_bin) / sizeof(k_emmi_bin[0]); i++) {
+            if (strcmp(mfn, k_emmi_bin[i].name) == 0 && n->args && n->args->next) {
+                if (!c->has_cyrix_emmi) {
+                    sgcc_error(c->diag, NULL, n->line, "Cyrix EMMI '%s' requires --target=cyrix-mii", n->func_name);
+                    return;
+                }
+                gen_expr(c, n->args->next);
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args);
+                i386_pop_r(&c->code, R32_ECX);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x6F); b_u8(&c->code, 0x00); // MOVQ MM0, [EAX]
+                b_u8(&c->code, 0x0F); b_u8(&c->code, k_emmi_bin[i].opc); b_u8(&c->code, 0x01); // OP MM0, [ECX]
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x7F);
+                    b_u8(&c->code, k_emmi_bin[i].implied_dst ? 0x08 : 0x00); // MOVQ [EAX], MM1 / MM0
+                }
+                return;
+            }
+        }
+        static const struct { const char *name; uint8_t opc; bool res_mm1; } k_emmi_ter[] = {
+            {"pdistib",  0x54, true},  {"pmachriw", 0x5E, true},
+            {"pmvzb",    0x58, false}, {"pmvnzb",   0x5A, false},
+            {"pmvlzb",   0x5B, false}, {"pmvgezb",  0x5C, false},
+        };
+        for (size_t i = 0; i < sizeof(k_emmi_ter) / sizeof(k_emmi_ter[0]); i++) {
+            if (strcmp(mfn, k_emmi_ter[i].name) == 0 && n->args && n->args->next && n->args->next->next) {
+                if (!c->has_cyrix_emmi) {
+                    sgcc_error(c->diag, NULL, n->line, "Cyrix EMMI '%s' requires --target=cyrix-mii", n->func_name);
+                    return;
+                }
+                gen_expr(c, n->args->next->next); // &arg2 (src / b)
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args->next);       // &arg1 (dst / a)
+                i386_push_r(&c->code, R32_EAX);
+                gen_expr(c, n->args);             // &arg0 (acc / cond -> MM1)
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x6F); b_u8(&c->code, 0x08); // MOVQ MM1, [EAX]
+                i386_pop_r(&c->code, R32_EAX);
+                i386_pop_r(&c->code, R32_ECX);
+                b_u8(&c->code, 0x0F); b_u8(&c->code, 0x6F); b_u8(&c->code, 0x00); // MOVQ MM0, [EAX]
+                b_u8(&c->code, 0x0F); b_u8(&c->code, k_emmi_ter[i].opc); b_u8(&c->code, 0x01); // OP MM0, [ECX]
+                if (n->ret_var) {
+                    i386_lea_r_disp(&c->code, R32_EAX, R32_EBP, n->ret_var->offset);
+                    b_u8(&c->code, 0x0F); b_u8(&c->code, 0x7F);
+                    b_u8(&c->code, k_emmi_ter[i].res_mm1 ? 0x08 : 0x00);
+                }
+                return;
+            }
+        }
+    }
+    // 2i. Chips & Technologies Super386 (<ct386.h>), IBM SLC (<ibmslc.h>), Cyrix SMM, VIA PadLock, Zhaoxin GMI
+    if (n->func_name && strncmp(n->func_name, "__ct_", 5) == 0) {
+        const char *cf = n->func_name + 5;
+        if (!c->has_ct386) { sgcc_error(c->diag, NULL, n->line, "C&T Super386 '%s' requires --target=ct386", n->func_name); return; }
+        if (strcmp(cf, "scall") == 0 && n->args) {
+            // SCALL r/m32: the operand holds the vector on entry and the result (-1 on failure) on exit
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x18); b_u8(&c->code, 0xC0); // SCALL EAX
+            return;
+        }
+        // SuperState V mode only (#UD in normal mode)
+        uint8_t op2 = (strcmp(cf, "sret") == 0)    ? 0x19 :
+                      (strcmp(cf, "sresume") == 0) ? 0x1A :
+                      (strcmp(cf, "svector") == 0) ? 0x1B : 0;
+        if (op2) { b_u8(&c->code, 0x0F); b_u8(&c->code, op2); return; }
+    }
+    if (n->func_name && strncmp(n->func_name, "__ibm_", 6) == 0) {
+        const char *imf = n->func_name + 6;
+        if (!c->has_ibm_msr) { sgcc_error(c->diag, NULL, n->line, "IBM SLC '%s' requires --target=ibm386slc|ibm486slc2", n->func_name); return; }
+        if (strcmp(imf, "rdmsr") == 0 && n->args) {
+            gen_expr(c, n->args);
+            i386_mov_rr(&c->code, R32_ECX, R32_EAX);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x32); // RDMSR -> EDX:EAX
+            if (n->ret_var) {
+                i386_lea_r_disp(&c->code, R32_ECX, R32_EBP, n->ret_var->offset);
+                b_u8(&c->code, 0x89); b_u8(&c->code, 0x01);             // MOV [ECX], EAX
+                b_u8(&c->code, 0x89); b_u8(&c->code, 0x51); b_u8(&c->code, 0x04); // MOV [ECX+4], EDX
+                i386_mov_rr(&c->code, R32_EAX, R32_ECX);
+            }
+            return;
+        }
+        if (strcmp(imf, "wrmsr") == 0 && n->args && n->args->next) {
+            gen_expr(c, n->args->next); // &val (64-bit)
+            i386_push_r(&c->code, R32_EAX);
+            gen_expr(c, n->args);       // msr
+            i386_mov_rr(&c->code, R32_ECX, R32_EAX);
+            i386_push_r(&c->code, R32_ESI);
+            // stack: [ESP]=saved ESI, [ESP+4]=&val
+            b_u8(&c->code, 0x8B); b_u8(&c->code, 0x74); b_u8(&c->code, 0x24); b_u8(&c->code, 0x04); // MOV ESI, [ESP+4]
+            b_u8(&c->code, 0x8B); b_u8(&c->code, 0x06);             // MOV EAX, [ESI]
+            b_u8(&c->code, 0x8B); b_u8(&c->code, 0x56); b_u8(&c->code, 0x04); // MOV EDX, [ESI+4]
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x30);             // WRMSR
+            i386_pop_r(&c->code, R32_ESI);
+            i386_pop_r(&c->code, R32_ECX);
+            return;
+        }
+        if (strcmp(imf, "invd") == 0 || strcmp(imf, "wbinvd") == 0) {
+            if (c->cpu_level < 4) { sgcc_error(c->diag, NULL, n->line, "%s requires IBM 486SLC2 / Blue Lightning", n->func_name); return; }
+            b_u8(&c->code, 0x0F); b_u8(&c->code, strcmp(imf, "invd") == 0 ? 0x08 : 0x09);
+            return;
+        }
+    }
+    if (n->func_name && strncmp(n->func_name, "__cyrix_", 8) == 0) {
+        const char *cf = n->func_name + 8;
+        if (!c->has_cyrix_emmi) { sgcc_error(c->diag, NULL, n->line, "Cyrix '%s' requires --target=cyrix-mii", n->func_name); return; }
+        if (strcmp(cf, "smint") == 0) { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x38); return; }
+        if (strcmp(cf, "rdshr") == 0) { b_u8(&c->code, 0x0F); b_u8(&c->code, 0x36); b_u8(&c->code, 0xC0); return; }
+        if (strcmp(cf, "wrshr") == 0 && n->args) {
+            gen_expr(c, n->args);
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x37); b_u8(&c->code, 0xC0);
+            return;
+        }
+    }
+    if (n->func_name && (strncmp(n->func_name, "__via_", 6) == 0 ||
+                         strncmp(n->func_name, "__zx_", 5) == 0)) {
+        if (gen_padlock_call(c, n)) return;
     }
     // 3. Hardware 80387 math intrinsics (sqrt/fabs/sin/cos and float variants) when not user-defined
     if (c->has_fpu && n->func_name && n->args && !n->args->next) {
@@ -1450,9 +2292,14 @@ static void gen_expr(i386_ctx_t *c, const sgcc_node_t *n) {
         if (f_fp && !t_fp) {
             if (to->kind == TY_BOOL) {
                 b_u8(&c->code, 0xD9); b_u8(&c->code, 0xEE); // FLDZ
-                b_u8(&c->code, 0xDA); b_u8(&c->code, 0xE9); // FUCOMPP
-                b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE0); // FNSTSW AX
-                b_u8(&c->code, 0x9E);
+                if (c->cpu_level >= 6) {
+                    b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE9); // FUCOMIP ST(0), ST(1)
+                    b_u8(&c->code, 0xDD); b_u8(&c->code, 0xD8); // FSTP ST(0)
+                } else {
+                    b_u8(&c->code, 0xDA); b_u8(&c->code, 0xE9); // FUCOMPP
+                    b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE0); // FNSTSW AX
+                    b_u8(&c->code, 0x9E);
+                }
                 if (c->fp_depth > 0) c->fp_depth--;
                 b_u8(&c->code, 0x0F); b_u8(&c->code, 0x95); b_u8(&c->code, 0xC0);
                 b_u8(&c->code, 0x0F); b_u8(&c->code, 0x9A); b_u8(&c->code, 0xC1);
@@ -1497,6 +2344,20 @@ static void gen_expr(i386_ctx_t *c, const sgcc_node_t *n) {
         return;
     }
     case ND_COND: {
+        // Pentium Pro (P6+): branchless CMOVNE for pure non-trapping integer ternary
+        if (c->cpu_level >= 6 &&
+            i386_is_cmov_safe(c, n->then_br) && i386_is_cmov_safe(c, n->else_br)) {
+            gen_expr(c, n->else_br);
+            i386_push_r(&c->code, R32_EAX); // false val
+            gen_expr(c, n->then_br);
+            i386_push_r(&c->code, R32_EAX); // true val
+            gen_cond_eax(c, n->cond);
+            b_u8(&c->code, 0x85); b_u8(&c->code, 0xC0); // TEST EAX, EAX
+            i386_pop_r(&c->code, R32_ECX);  // true val
+            i386_pop_r(&c->code, R32_EAX);  // false val
+            b_u8(&c->code, 0x0F); b_u8(&c->code, 0x45); b_u8(&c->code, 0xC1); // CMOVNE EAX, ECX
+            return;
+        }
         gen_cond_eax(c, n->cond);
         b_u8(&c->code, 0x85); b_u8(&c->code, 0xC0);
         uint32_t j_else = i386_jcc_rel32(&c->code, CC_E);
@@ -1562,11 +2423,17 @@ static void gen_expr(i386_ctx_t *c, const sgcc_node_t *n) {
             } else if (n->kind == ND_DIV) {
                 b_u8(&c->code, 0xDE); b_u8(&c->code, 0xF9); c->fp_depth--; // FDIVP ST(1), ST(0)
             } else {
-                // Comparisons: FXCH ST(1) so ST(0)=lhs, ST(1)=rhs; FUCOMPP; FNSTSW AX; SAHF
+                // Comparisons: FXCH ST(1) so ST(0)=lhs, ST(1)=rhs
                 b_u8(&c->code, 0xD9); b_u8(&c->code, 0xC9);
-                b_u8(&c->code, 0xDA); b_u8(&c->code, 0xE9);
-                b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE0);
-                b_u8(&c->code, 0x9E);
+                if (c->cpu_level >= 6) {
+                    // P6 (Pentium Pro/II/III): direct-EFLAGS FUCOMIP ST(0), ST(1) + FSTP ST(0)
+                    b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE9);
+                    b_u8(&c->code, 0xDD); b_u8(&c->code, 0xD8);
+                } else {
+                    b_u8(&c->code, 0xDA); b_u8(&c->code, 0xE9);
+                    b_u8(&c->code, 0xDF); b_u8(&c->code, 0xE0);
+                    b_u8(&c->code, 0x9E);
+                }
                 c->fp_depth -= 2;
                 if (n->kind == ND_EQ) {
                     b_u8(&c->code, 0x0F); b_u8(&c->code, 0x94); b_u8(&c->code, 0xC0); // SETE AL
@@ -1966,8 +2833,18 @@ static bool i386_compile_unit(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     c->diag = diag;
     c->fmt = fmt;
     c->cpu_level = sgcc_i386_cpu_level(unit->target, opts);
+    c->k6_sub = i386_k6_sub(unit->target, opts);
     c->is_486 = (c->cpu_level >= 4);
     c->has_mmx = sgcc_i386_has_mmx(unit->target, opts);
+    c->has_sse = sgcc_i386_has_sse(unit->target, opts);
+    c->has_3dnow = sgcc_i386_has_3dnow(unit->target, opts);
+    c->has_3dnow_ext = sgcc_i386_has_3dnow_ext(unit->target, opts);
+    c->has_ct386 = sgcc_i386_has_ct386(unit->target, opts);
+    c->has_ibm_msr = sgcc_i386_has_ibm_msr(unit->target, opts);
+    c->has_cyrix_emmi = sgcc_i386_has_cyrix_emmi(unit->target, opts);
+    c->padlock_level = sgcc_i386_padlock_level(unit->target, opts);
+    c->has_zhaoxin_gmi = sgcc_i386_has_zhaoxin_gmi(unit->target, opts);
+    c->elf_cpu_code = i386_elf_cpu_code(unit->target, opts, c->cpu_level, c->k6_sub, c->has_mmx, c->has_sse);
     c->has_fpu = sgcc_i386_has_fpu(unit->target, opts);
     c->obj_mode = obj_mode;
 
@@ -2409,6 +3286,450 @@ const sgcc_target_t g_sgcc_target_pentium_mmx_dos32 = {
     .emit_asm = NULL,
     .build_object = NULL
 };
+
+const sgcc_target_t g_sgcc_target_i686 = {
+    .name = "i686",
+    .desc = "Intel Pentium Pro (P6) + FPU + CMOV/FUCOMIP (Linux ELF32 / flat binary)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".out",
+    .predef_macros = k_i386_macros,
+    .emit_file = i386_emit_file_elf,
+    .emit_asm = NULL,
+    .build_object = i386_build_object_elf
+};
+
+const sgcc_target_t g_sgcc_target_i686_pe = {
+    .name = "i686-pe",
+    .desc = "Intel Pentium Pro (P6) + FPU Windows PE32 (.EXE / .DLL)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_pe_macros,
+    .emit_file = i386_emit_file_pe,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_i686_dos32 = {
+    .name = "i686-dos32",
+    .desc = "Intel Pentium Pro (P6) + FPU DOS/4GW LE (.EXE)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_dos32_macros,
+    .emit_file = i386_emit_file_dos32,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_pentium2 = {
+    .name = "pentium2",
+    .desc = "Intel Pentium II (P6) + FPU + MMX SIMD (Linux ELF32 / flat binary)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".out",
+    .predef_macros = k_i386_macros,
+    .emit_file = i386_emit_file_elf,
+    .emit_asm = NULL,
+    .build_object = i386_build_object_elf
+};
+
+const sgcc_target_t g_sgcc_target_pentium2_pe = {
+    .name = "pentium2-pe",
+    .desc = "Intel Pentium II (P6) + FPU + MMX Windows PE32 (.EXE / .DLL)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_pe_macros,
+    .emit_file = i386_emit_file_pe,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_pentium2_dos32 = {
+    .name = "pentium2-dos32",
+    .desc = "Intel Pentium II (P6) + FPU + MMX DOS/4GW LE (.EXE)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_dos32_macros,
+    .emit_file = i386_emit_file_dos32,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_pentium3 = {
+    .name = "pentium3",
+    .desc = "Intel Pentium III (P6) + FPU + MMX + SSE SIMD (Linux ELF32 / flat binary)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".out",
+    .predef_macros = k_i386_macros,
+    .emit_file = i386_emit_file_elf,
+    .emit_asm = NULL,
+    .build_object = i386_build_object_elf
+};
+
+const sgcc_target_t g_sgcc_target_pentium3_pe = {
+    .name = "pentium3-pe",
+    .desc = "Intel Pentium III (P6) + FPU + MMX + SSE Windows PE32 (.EXE / .DLL)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_pe_macros,
+    .emit_file = i386_emit_file_pe,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_pentium3_dos32 = {
+    .name = "pentium3-dos32",
+    .desc = "Intel Pentium III (P6) + FPU + MMX + SSE DOS/4GW LE (.EXE)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_dos32_macros,
+    .emit_file = i386_emit_file_dos32,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_k6_2 = {
+    .name = "k6-2",
+    .desc = "AMD K6-2 (P5 + FPU + MMX + 3DNow!) (Linux ELF32 / flat binary)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".out",
+    .predef_macros = k_i386_macros,
+    .emit_file = i386_emit_file_elf,
+    .emit_asm = NULL,
+    .build_object = i386_build_object_elf
+};
+
+const sgcc_target_t g_sgcc_target_k6_2_pe = {
+    .name = "k6-2-pe",
+    .desc = "AMD K6-2 (P5 + FPU + MMX + 3DNow!) Windows PE32 (.EXE / .DLL)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_pe_macros,
+    .emit_file = i386_emit_file_pe,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_k6_2_dos32 = {
+    .name = "k6-2-dos32",
+    .desc = "AMD K6-2 (P5 + FPU + MMX + 3DNow!) DOS/4GW LE (.EXE)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_dos32_macros,
+    .emit_file = i386_emit_file_dos32,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_k6_2plus = {
+    .name = "k6-2+",
+    .desc = "AMD K6-2+ (P5 + FPU + MMX + 3DNow!+) (Linux ELF32 / flat binary)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".out",
+    .predef_macros = k_i386_macros,
+    .emit_file = i386_emit_file_elf,
+    .emit_asm = NULL,
+    .build_object = i386_build_object_elf
+};
+
+const sgcc_target_t g_sgcc_target_k6_2plus_pe = {
+    .name = "k6-2+-pe",
+    .desc = "AMD K6-2+ (P5 + FPU + MMX + 3DNow!+) Windows PE32 (.EXE / .DLL)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_pe_macros,
+    .emit_file = i386_emit_file_pe,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_k6_2plus_dos32 = {
+    .name = "k6-2+-dos32",
+    .desc = "AMD K6-2+ (P5 + FPU + MMX + 3DNow!+) DOS/4GW LE (.EXE)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_dos32_macros,
+    .emit_file = i386_emit_file_dos32,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_k6_3 = {
+    .name = "k6-3",
+    .desc = "AMD K6-III (P5 + FPU + MMX + 3DNow!; --cpu=k6-3+ for 3DNow!+) (Linux ELF32 / flat)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".out",
+    .predef_macros = k_i386_macros,
+    .emit_file = i386_emit_file_elf,
+    .emit_asm = NULL,
+    .build_object = i386_build_object_elf
+};
+
+const sgcc_target_t g_sgcc_target_k6_3_pe = {
+    .name = "k6-3-pe",
+    .desc = "AMD K6-III (P5 + FPU + MMX + 3DNow!) Windows PE32 (.EXE / .DLL)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .float_size = 4,
+    .float_align = 4,
+    .double_align = 4,
+    .is_little_endian = true,
+    .char_is_unsigned = false,
+    .encode_fp64 = NULL,
+    .out_ext = ".exe",
+    .predef_macros = k_i386_pe_macros,
+    .emit_file = i386_emit_file_pe,
+    .emit_asm = NULL,
+    .build_object = NULL
+};
+
+const sgcc_target_t g_sgcc_target_k6_3_dos32 = {
+    .name = "k6-3-dos32",
+    .desc = "AMD K6-III (P5 + FPU + MMX + 3DNow!) DOS/4GW LE (.EXE)",
+    .ptr_size = 4, .ptr_align = 4, .long_size = 4, .long_align = 4,
+    .int_size = 4, .int_align = 4, .float_size = 4, .float_align = 4,
+    .double_align = 4, .is_little_endian = true, .char_is_unsigned = false,
+    .encode_fp64 = NULL, .out_ext = ".exe", .predef_macros = k_i386_dos32_macros,
+    .emit_file = i386_emit_file_dos32, .emit_asm = NULL, .build_object = NULL
+};
+
+#define DEFINE_IA32_TRIPLE(sym, nm, desc_elf, desc_pe, desc_dos) \
+const sgcc_target_t g_sgcc_target_##sym = { \
+    .name = nm, .desc = desc_elf, \
+    .ptr_size = 4, .ptr_align = 4, .long_size = 4, .long_align = 4, \
+    .int_size = 4, .int_align = 4, .float_size = 4, .float_align = 4, \
+    .double_align = 4, .is_little_endian = true, .char_is_unsigned = false, \
+    .encode_fp64 = NULL, .out_ext = ".out", .predef_macros = k_i386_macros, \
+    .emit_file = i386_emit_file_elf, .emit_asm = NULL, .build_object = i386_build_object_elf \
+}; \
+const sgcc_target_t g_sgcc_target_##sym##_pe = { \
+    .name = nm "-pe", .desc = desc_pe, \
+    .ptr_size = 4, .ptr_align = 4, .long_size = 4, .long_align = 4, \
+    .int_size = 4, .int_align = 4, .float_size = 4, .float_align = 4, \
+    .double_align = 4, .is_little_endian = true, .char_is_unsigned = false, \
+    .encode_fp64 = NULL, .out_ext = ".exe", .predef_macros = k_i386_pe_macros, \
+    .emit_file = i386_emit_file_pe, .emit_asm = NULL, .build_object = NULL \
+}; \
+const sgcc_target_t g_sgcc_target_##sym##_dos32 = { \
+    .name = nm "-dos32", .desc = desc_dos, \
+    .ptr_size = 4, .ptr_align = 4, .long_size = 4, .long_align = 4, \
+    .int_size = 4, .int_align = 4, .float_size = 4, .float_align = 4, \
+    .double_align = 4, .is_little_endian = true, .char_is_unsigned = false, \
+    .encode_fp64 = NULL, .out_ext = ".exe", .predef_macros = k_i386_dos32_macros, \
+    .emit_file = i386_emit_file_dos32, .emit_asm = NULL, .build_object = NULL \
+};
+
+DEFINE_IA32_TRIPLE(ct386, "ct386",
+    "Chips & Technologies Super386 (386 + SuperState V SCALL/SRET/SRESUME/SVECTOR) (ELF32 / flat)",
+    "Chips & Technologies Super386 Windows PE32 (.EXE / .DLL)",
+    "Chips & Technologies Super386 DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(ibm386slc, "ibm386slc",
+    "IBM 386SLC (386 + 387 + IBM RDMSR/WRMSR L1 cache control) (ELF32 / flat)",
+    "IBM 386SLC Windows PE32 (.EXE / .DLL)",
+    "IBM 386SLC DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(ibm486slc2, "ibm486slc2",
+    "IBM 486SLC2 / Blue Lightning (486 ISA + IBM RDMSR/WRMSR + INVD/WBINVD) (ELF32 / flat)",
+    "IBM 486SLC2 / Blue Lightning Windows PE32 (.EXE / .DLL)",
+    "IBM 486SLC2 / Blue Lightning DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(cyrix_mii, "cyrix-mii",
+    "Cyrix 6x86MX / MII (P6 + MMX + Cyrix EMMI + SMM) (ELF32 / flat)",
+    "Cyrix 6x86MX / MII Windows PE32 (.EXE / .DLL)",
+    "Cyrix 6x86MX / MII DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(via_c3, "via-c3",
+    "VIA C3 Nehemiah (P6 + MMX + SSE + PadLock RNG/ACE + Alternate Instruction Set) (ELF32 / flat)",
+    "VIA C3 Nehemiah Windows PE32 (.EXE / .DLL)",
+    "VIA C3 Nehemiah DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(via_c7, "via-c7",
+    "VIA C7 Esther (P6 + MMX + SSE + PadLock RNG/ACE2/PHE/PMM) (ELF32 / flat)",
+    "VIA C7 Esther Windows PE32 (.EXE / .DLL)",
+    "VIA C7 Esther DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(via_nano, "via-nano",
+    "VIA Nano Isaiah (P6 + MMX + SSE + PadLock RNG/ACE2/PHE/PMM) (ELF32 / flat)",
+    "VIA Nano Isaiah Windows PE32 (.EXE / .DLL)",
+    "VIA Nano Isaiah DOS/4GW LE (.EXE)")
+DEFINE_IA32_TRIPLE(kaixian, "kaixian",
+    "Zhaoxin KaiXian KX-5000/6000/7000 (PadLock + GMI SM2/SM3/SM4 + PHE2/RNG2/XMODX) (ELF32 / flat)",
+    "Zhaoxin KaiXian Windows PE32 (.EXE / .DLL)",
+    "Zhaoxin KaiXian DOS/4GW LE (.EXE)")
+#undef DEFINE_IA32_TRIPLE
 
 sgcc_i386_rt_hook_fn sgcc_i386_get_rt_hook(void) {
     return i386_link_rt_hook;

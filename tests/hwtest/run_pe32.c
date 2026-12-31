@@ -1,9 +1,10 @@
 // run_pe32.c — Native 32-bit IA-32 loader & test runner for Win32 PE32 (.EXE/.DLL) and DOS32 LE (.EXE)
-// Build with: gcc -m32 -O1 -Wall -Wextra tests/hwtest/run_pe32.c -o run_pe32
+// Build with: gcc -m32 -O1 -Wall -Wextra tests/hwtest/run_pe32.c -lm -o run_pe32
 // MIT License
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -33,6 +34,288 @@ static void wr32(uint8_t *p, uint32_t v) {
 static sigjmp_buf g_exit_jmp;
 static int g_exit_code = 0;
 static bool g_trace_api = false;
+
+// =========================================================================
+// AMD 3DNow! / 3DNow!+ SIGILL Emulator (allows full execution testing on
+// modern x86_64 hosts without native 3DNow! silicon)
+// =========================================================================
+struct k_fpreg32 { uint16_t sig[4]; uint16_t exp; };
+struct k_fpxreg32 { uint16_t sig[4]; uint16_t exp; uint16_t pad[3]; };
+struct k_fpstate32 {
+    uint32_t cw, sw, tag, ipoff, cssel, dataoff, datasel;
+    struct k_fpreg32 st[8];
+    uint16_t status, magic;
+    uint32_t fxsr_env[6];
+    uint32_t mxcsr, reserved;
+    struct k_fpxreg32 fxsr_st[8];
+};
+
+static uint64_t fpregs_get_mm(const struct k_fpstate32 *fp, int reg) {
+    uint64_t v = 0;
+    if (fp->magic == 0x0000u) memcpy(&v, fp->fxsr_st[reg & 7].sig, 8);
+    else                      memcpy(&v, fp->st[reg & 7].sig, 8);
+    return v;
+}
+
+static void fpregs_set_mm(struct k_fpstate32 *fp, int reg, uint64_t v) {
+    int r = reg & 7;
+    memcpy(fp->st[r].sig, &v, 8);
+    fp->st[r].exp = 0xFFFFu;
+    fp->tag = 0x0000u;
+    fp->sw &= ~0x3800u;
+    if (fp->magic == 0x0000u) {
+        memcpy(fp->fxsr_st[r].sig, &v, 8);
+        fp->fxsr_st[r].exp = 0xFFFFu;
+        fp->fxsr_env[0] &= ~0x38000000u;
+        fp->fxsr_env[1] = (fp->fxsr_env[1] & 0xFFFF0000u) | 0x00FFu;
+        uint8_t *raw = (uint8_t *)fp;
+        uint32_t magic1 = 0;
+        memcpy(&magic1, raw + 576, 4);
+        if (magic1 == 0x46505853u) { // FP_XSTATE_MAGIC1 -> ensure XFEATURE_FP bit set
+            uint64_t xbv = 0;
+            memcpy(&xbv, raw + 624, 8);
+            xbv |= 1ULL;
+            memcpy(raw + 624, &xbv, 8);
+        }
+    }
+}
+
+static void fpregs_femms(struct k_fpstate32 *fp) {
+    fp->tag = 0xFFFFu;
+    fp->sw &= ~0x3800u;
+    if (fp->magic == 0x0000u) {
+        fp->fxsr_env[0] &= ~0x38000000u;
+        fp->fxsr_env[1] &= 0xFFFF0000u; // FTW abridged = 0 -> all 8 FPU regs empty
+    }
+}
+
+static uint32_t uc_get_gpr32(const ucontext_t *uc, int r) {
+    static const int k_map[8] = {
+        REG_EAX, REG_ECX, REG_EDX, REG_EBX, REG_ESP, REG_EBP, REG_ESI, REG_EDI
+    };
+    return (uint32_t)uc->uc_mcontext.gregs[k_map[r & 7]];
+}
+
+// Decode ModR/M (+ optional SIB + disp) starting at code[pos], advancing *pos.
+// Returns true if memory operand (addr in *out_addr), false if register operand (*out_rm).
+static bool decode_modrm32(const ucontext_t *uc, const uint8_t *code, uint32_t *pos,
+                           int *out_reg, int *out_rm, uint32_t *out_addr) {
+    uint8_t modrm = code[(*pos)++];
+    int mod = (modrm >> 6) & 3;
+    int reg = (modrm >> 3) & 7;
+    int rm  = modrm & 7;
+    *out_reg = reg;
+    *out_rm = rm;
+    if (mod == 3) return false;
+    uint32_t ea = 0;
+    if (rm == 4) {
+        uint8_t sib = code[(*pos)++];
+        int scale = (sib >> 6) & 3;
+        int idx   = (sib >> 3) & 7;
+        int base  = sib & 7;
+        if (base == 5 && mod == 0) {
+            ea = rd32(code + *pos);
+            *pos += 4;
+        } else {
+            ea = uc_get_gpr32(uc, base);
+        }
+        if (idx != 4) ea += uc_get_gpr32(uc, idx) << scale;
+    } else if (rm == 5 && mod == 0) {
+        ea = rd32(code + *pos);
+        *pos += 4;
+    } else {
+        ea = uc_get_gpr32(uc, rm);
+    }
+    if (mod == 1) {
+        ea += (uint32_t)(int32_t)(int8_t)code[(*pos)++];
+    } else if (mod == 2) {
+        ea += rd32(code + *pos);
+        *pos += 4;
+    }
+    *out_addr = ea;
+    return true;
+}
+
+#include "ia32_vendor_emu.h"
+
+static void amd3dnow_sigill(int sig, siginfo_t *si, void *uctx) {
+    (void)sig; (void)si;
+    ucontext_t *uc = (ucontext_t *)uctx;
+    uint32_t eip = (uint32_t)uc->uc_mcontext.gregs[REG_EIP];
+    const uint8_t *code = (const uint8_t *)(uintptr_t)eip;
+    struct k_fpstate32 *fp = (struct k_fpstate32 *)uc->uc_mcontext.fpregs;
+
+    if (ve_padlock(uc, code)) return;
+    if (code[0] == 0x0F && code[1] == 0x0E) {
+        // FEMMS
+        if (fp) fpregs_femms(fp);
+        uc->uc_mcontext.gregs[REG_EIP] = (greg_t)(eip + 2u);
+        return;
+    }
+    if (code[0] == 0x0F && code[1] == 0x0D) {
+        // PREFETCH / PREFETCHW (NOP on host)
+        uint32_t pos = 2;
+        int reg = 0, rm = 0;
+        uint32_t addr = 0;
+        (void)decode_modrm32(uc, code, &pos, &reg, &rm, &addr);
+        uc->uc_mcontext.gregs[REG_EIP] = (greg_t)(eip + pos);
+        return;
+    }
+    if (code[0] == 0x0F && code[1] == 0x0F && fp) {
+        uint32_t pos = 2;
+        int reg = 0, rm = 0;
+        uint32_t addr = 0;
+        bool is_mem = decode_modrm32(uc, code, &pos, &reg, &rm, &addr);
+        uint8_t suf = code[pos++];
+
+        uint64_t dst64 = fpregs_get_mm(fp, reg);
+        uint64_t src64 = 0;
+        if (is_mem) memcpy(&src64, (const void *)(uintptr_t)addr, 8);
+        else        src64 = fpregs_get_mm(fp, rm);
+
+        float df[2], sf[2], rf[2];
+        int32_t di[2], si32[2], ri[2];
+        uint32_t ru[2];
+        memcpy(df, &dst64, 8); memcpy(sf, &src64, 8);
+        memcpy(di, &dst64, 8); memcpy(si32, &src64, 8);
+        uint64_t res64 = dst64;
+        bool handled = true;
+
+        switch (suf) {
+        case 0x0C: // PI2FW
+            rf[0] = (float)(int16_t)(si32[0] & 0xFFFF);
+            rf[1] = (float)(int16_t)(si32[1] & 0xFFFF);
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x0D: // PI2FD
+            rf[0] = (float)si32[0];
+            rf[1] = (float)si32[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x1C: // PF2IW
+            for (int i = 0; i < 2; i++) {
+                float v = sf[i];
+                if (v >= 32767.0f) ri[i] = 32767;
+                else if (v <= -32768.0f) ri[i] = -32768;
+                else ri[i] = (int32_t)(int16_t)v;
+            }
+            memcpy(&res64, ri, 8);
+            break;
+        case 0x1D: // PF2ID
+            for (int i = 0; i < 2; i++) {
+                float v = sf[i];
+                if (v >= 2147483648.0f) ri[i] = 0x7FFFFFFF;
+                else if (v <= -2147483648.0f) ri[i] = (int32_t)0x80000000u;
+                else ri[i] = (int32_t)v;
+            }
+            memcpy(&res64, ri, 8);
+            break;
+        case 0x8A: // PFNACC
+            rf[0] = df[0] - df[1]; rf[1] = sf[0] - sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x8E: // PFPNACC
+            rf[0] = df[0] - df[1]; rf[1] = sf[0] + sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x90: // PFCMPGE
+            ru[0] = (df[0] >= sf[0]) ? 0xFFFFFFFFu : 0u;
+            ru[1] = (df[1] >= sf[1]) ? 0xFFFFFFFFu : 0u;
+            memcpy(&res64, ru, 8);
+            break;
+        case 0x94: // PFMIN
+            rf[0] = (df[0] < sf[0]) ? df[0] : sf[0];
+            rf[1] = (df[1] < sf[1]) ? df[1] : sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x96: // PFRCP
+            rf[0] = rf[1] = 1.0f / sf[0];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x97: // PFRSQRT
+            rf[0] = rf[1] = 1.0f / sqrtf(sf[0] < 0.0f ? -sf[0] : sf[0]);
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x9A: // PFSUB
+            rf[0] = df[0] - sf[0]; rf[1] = df[1] - sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0x9E: // PFADD
+            rf[0] = df[0] + sf[0]; rf[1] = df[1] + sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xA0: // PFCMPGT
+            ru[0] = (df[0] > sf[0]) ? 0xFFFFFFFFu : 0u;
+            ru[1] = (df[1] > sf[1]) ? 0xFFFFFFFFu : 0u;
+            memcpy(&res64, ru, 8);
+            break;
+        case 0xA4: // PFMAX
+            rf[0] = (df[0] > sf[0]) ? df[0] : sf[0];
+            rf[1] = (df[1] > sf[1]) ? df[1] : sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xA6: // PFRCPIT1
+            rf[0] = 2.0f - df[0] * sf[0]; rf[1] = 2.0f - df[1] * sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xA7: // PFRSQIT1
+            rf[0] = 0.5f * (3.0f - df[0] * sf[0]); rf[1] = 0.5f * (3.0f - df[1] * sf[1]);
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xAA: // PFSUBR
+            rf[0] = sf[0] - df[0]; rf[1] = sf[1] - df[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xAE: // PFACC
+            rf[0] = df[0] + df[1]; rf[1] = sf[0] + sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xB0: // PFCMPEQ
+            ru[0] = (df[0] == sf[0]) ? 0xFFFFFFFFu : 0u;
+            ru[1] = (df[1] == sf[1]) ? 0xFFFFFFFFu : 0u;
+            memcpy(&res64, ru, 8);
+            break;
+        case 0xB4: // PFMUL
+            rf[0] = df[0] * sf[0]; rf[1] = df[1] * sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xB6: // PFRCPIT2
+            rf[0] = df[0] * sf[0]; rf[1] = df[1] * sf[1];
+            memcpy(&res64, rf, 8);
+            break;
+        case 0xB7: { // PMULHRW
+            int16_t a[4], b[4], r[4];
+            memcpy(a, &dst64, 8); memcpy(b, &src64, 8);
+            for (int i = 0; i < 4; i++)
+                r[i] = (int16_t)(((int32_t)a[i] * (int32_t)b[i] + 0x8000) >> 16);
+            memcpy(&res64, r, 8);
+            break;
+        }
+        case 0xBB: // PSWAPD
+            ru[0] = (uint32_t)si32[1]; ru[1] = (uint32_t)si32[0];
+            memcpy(&res64, ru, 8);
+            break;
+        case 0xBF: { // PAVGUSB
+            uint8_t a[8], b[8], r[8];
+            memcpy(a, &dst64, 8); memcpy(b, &src64, 8);
+            for (int i = 0; i < 8; i++) r[i] = (uint8_t)(((unsigned)a[i] + (unsigned)b[i] + 1u) >> 1);
+            memcpy(&res64, r, 8);
+            break;
+        }
+        default:
+            handled = false;
+            break;
+        }
+        if (handled) {
+            fpregs_set_mm(fp, reg, res64);
+            uc->uc_mcontext.gregs[REG_EIP] = (greg_t)(eip + pos);
+            return;
+        }
+    }
+    fprintf(stderr, "run_pe32: unhandled SIGILL at EIP=0x%08X (bytes %02X %02X %02X %02X)\n",
+            eip, code[0], code[1], code[2], code[3]);
+    _exit(132);
+}
 
 // =========================================================================
 // Win32 stdcall stubs (KERNEL32 / USER32 / GDI32)
@@ -484,6 +767,7 @@ static void dos32_sigsegv(int sig, siginfo_t *si, void *uctx) {
     ucontext_t *uc = (ucontext_t *)uctx;
     uint32_t eip = (uint32_t)uc->uc_mcontext.gregs[REG_EIP];
     const uint8_t *code = (const uint8_t *)(uintptr_t)eip;
+    if (ve_privileged(uc, code)) return;
     if (code[0] == 0xCD && code[1] == 0x21) {
         uint32_t eax = (uint32_t)uc->uc_mcontext.gregs[REG_EAX];
         uint32_t ebx = (uint32_t)uc->uc_mcontext.gregs[REG_EBX];
@@ -538,6 +822,16 @@ static void dos32_sigsegv(int sig, siginfo_t *si, void *uctx) {
     _exit(139);
 }
 
+// PE32 側: 特権命令だけを受ける（それ以外の SIGSEGV は番地を出して終わる）
+static void pe32_sigsegv(int sig, siginfo_t *si, void *uctx) {
+    (void)sig;
+    ucontext_t *uc = (ucontext_t *)uctx;
+    uint32_t eip = (uint32_t)uc->uc_mcontext.gregs[REG_EIP];
+    if (si->si_addr != (void *)(uintptr_t)eip && ve_privileged(uc, (const uint8_t *)(uintptr_t)eip)) return;
+    fprintf(stderr, "run_pe32: SIGSEGV at EIP=0x%08X (address %p)\n", eip, si->si_addr);
+    _exit(139);
+}
+
 static int run_dos32_le(const uint8_t *file, size_t flen, uint32_t lfanew) {
     if (lfanew + 0xC4u > flen) { fprintf(stderr, "le: truncated header\n"); return 1; }
     const uint8_t *lh = file + lfanew;
@@ -555,7 +849,7 @@ static int run_dos32_le(const uint8_t *file, size_t flen, uint32_t lfanew) {
     uint32_t fpt_off = rd32(lh + 0x68);
     uint32_t frt_off = rd32(lh + 0x6C);
     uint32_t dp_off  = rd32(lh + 0x80);
-    if ((cpu_t < 2 || cpu_t > 4) || pg_sz != 4096u || obj_cnt < 1 || obj_cnt > 16) {
+    if ((cpu_t < 2 || cpu_t > 5) || pg_sz != 4096u || obj_cnt < 1 || obj_cnt > 16) {
         fprintf(stderr, "le: unsupported header (cpu=%u pg=%u objs=%u)\n", cpu_t, pg_sz, obj_cnt);
         return 1;
     }
@@ -679,6 +973,16 @@ int main(int argc, char **argv) {
         free(buf);
         return 2;
     }
+    // Install SIGILL handler for AMD 3DNow! / 3DNow!+, VIA PadLock and Zhaoxin GMI emulation
+    struct sigaction sa_ill;
+    memset(&sa_ill, 0, sizeof sa_ill);
+    sa_ill.sa_sigaction = amd3dnow_sigill;
+    sa_ill.sa_flags = SA_SIGINFO;
+    sigaction(SIGILL, &sa_ill, NULL);
+    struct sigaction sa_segv = sa_ill; // DOS32 LE は INT 21h も受けるので、run_dos32_le で差し替える
+    sa_segv.sa_sigaction = pe32_sigsegv;
+    sigaction(SIGSEGV, &sa_segv, NULL);
+
     uint32_t lfanew = rd32(buf + 60);
     int rc = 2;
     if (lfanew + 4 <= (uint32_t)sz && memcmp(buf + lfanew, "PE\0\0", 4) == 0) {

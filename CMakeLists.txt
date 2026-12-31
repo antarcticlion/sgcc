@@ -119,9 +119,19 @@ else()
                         --sgcc $<TARGET_FILE:sgcc>
             )
             add_test(
+                NAME test_sgcc_necv
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_necv.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
                 NAME test_sgcc_i386
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_i386.py
-                        --sgcc $<TARGET_FILE:sgcc>
+                        --sgcc $<TARGET_FILE:sgcc> --part base
+            )
+            add_test(
+                NAME test_sgcc_i386_vendor
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_i386.py
+                        --sgcc $<TARGET_FILE:sgcc> --part vendor
             )
             if(NOT WIN32)
                 add_test(

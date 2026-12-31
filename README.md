@@ -12,6 +12,7 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 
 - `m33-sgx` (default): ARM Cortex-M33 (ARMv8-M Mainline Thumb-2 + FPv5-SP) -> sgnano `.sgx` / ELF `.o`
 - `x86`: Intel 8086 / 186 / 286 (optional 8087/287 FPU) -> DOS `.com` (tiny model) / ELF `.o`
+  - `--cpu=v20|v30|v25|v35|v33|v53` on every `x86*` target: NEC V series (186 + bit, nibble and packed-BCD, bit-field instructions; built-in `<necv.h>`). `BRKEM` is V20/V30 only, `BRKXA`/`RETXA` V33/V53 only, `STOP`/`FINT`/`RETRBI`/`MOVSPA` V25/V35 only
 - `x86-exe`: Intel 8086 / 186 / 286 -> DOS MZ `.exe` (all 16-bit memory models: `--model=small|compact|medium|large|huge` / `-ms|-mc|-mm|-ml|-mh`; `--model=tiny` / `-mt` selects `.com`)
 - `x86-ne`: Intel 8086 / 186 / 286 -> 16-bit Windows 3.x NE `.exe` / `.dll` (aliases: `ne`, `win16`, `win31`; `--model=large|compact|medium|small`, built-in `<windows.h>`, `WINAPI`/`FAR PASCAL`, `CALLBACK` DGROUP prologue, ordinal imports, `GlobalAlloc`/`LocalAlloc` heap)
 - `i386`: Intel 80386 + 80387 FPU (32-bit ILP32, `--fpu=387` default or `--fpu=none`) -> Linux static ELF32 executable / ELF32 `.o` (`-c`) / flat binary (`--fmt=flat` / `-T`) (aliases: `386`, `80386`, `x86-32`, `ia32`, `i386-elf`, `i386-linux`)
@@ -20,6 +21,17 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 - `i486` / `i486-pe` / `i486-dos32`: Intel 80486 + integrated 486 FPU (or `--cpu=486|486dx|486sx` on `i386*`, `--fpu=486|487|none`; `BSWAP`, `LOCK XADD`, `LOCK CMPXCHG`, 16-byte cache-line alignment, LE `cpu_type=3`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
 - `i586` / `i586-pe` / `i586-dos32`: Intel Pentium (P5) + FPU (aliases: `586`, `pentium`, `p5`; `RDTSC`, `CPUID` / `<cpuid.h>`, `LOCK CMPXCHG8B`, LE `cpu_type=4`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
 - `pentium-mmx` / `pentium-mmx-pe` / `pentium-mmx-dos32`: Intel Pentium MMX (P55C) + FPU + MMX SIMD (aliases: `i586-mmx`, `mmx`, `p55c`; built-in `<mmintrin.h>`, `MOVQ`/`MOVD`/`EMMS`, packed saturating arithmetic/multiply-add/pack/unpack/shift/compare) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `i686` / `i686-pe` / `i686-dos32`: Intel Pentium Pro (P6) + P6 FPU (aliases: `686`, `pentiumpro`, `pentium-pro`, `ppro`, `p6`; branchless `CMOVcc`, direct-EFLAGS `FUCOMIP`, `RDPMC`/`SYSENTER`/`SYSEXIT`/`UD2`, LE `cpu_type=5`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `pentium2` / `pentium2-pe` / `pentium2-dos32`: Intel Pentium II (P6 + MMX) (aliases: `pentium-ii`, `p2`, `pii`; P6 `CMOVcc`/`FUCOMIP` + `<mmintrin.h>` MMX SIMD) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `pentium3` / `pentium3-pe` / `pentium3-dos32`: Intel Pentium III (P6 + MMX + SSE) (aliases: `pentium-iii`, `p3`, `piii`, `sse`; built-in `<xmmintrin.h>`, 128-bit 4×float SSE1 packed/scalar SIMD + SSE-MMX integer extensions, `SFENCE`, `PREFETCHT0..NTA`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `k6-2` / `k6-2-pe` / `k6-2-dos32`: AMD K6-2 (P5 + FPU + MMX + 3DNow!) (aliases: `k62`, `amd-k6-2`, `3dnow`; built-in `<mm3dnow.h>`, 21 3DNow! SIMD instructions, `FEMMS`, `PREFETCH`/`PREFETCHW`, `SYSCALL`/`SYSRET`; strictly P5-safe without P6 `CMOV`/`FUCOMIP`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `k6-2+` / `k6-2+-pe` / `k6-2+-dos32`: AMD K6-2+ (P5 + FPU + MMX + 3DNow!+) (aliases: `k62+`, `k6-2plus`, `3dnow+`; adds Enhanced 3DNow!+ `PF2IW`, `PI2FW`, `PFNACC`, `PFPNACC`, `PSWAPD`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `k6-3` / `k6-3-pe` / `k6-3-dos32`: AMD K6-III (P5 + FPU + MMX + 3DNow!; `--cpu=k6-3+` enables K6-III+ 3DNow!+) (aliases: `k63`, `k6-iii`, `amd-k6-3`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `ct386` / `ct386-pe` / `ct386-dos32`: Chips and Technologies Super386 38600/38605 (386 + FPU) (aliases: `super386`, `ct-386`; built-in `<ct386.h>`, `SCALL` with its vector numbers, SuperState V `SRET`/`SRESUME`/`SVECTOR`; the other SuperState V opcodes as inline-asm mnemonics) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `ibm386slc` / `ibm486slc2` (+ `-pe` / `-dos32`): IBM 386SLC, 486SLC2 and Blue Lightning (`--cpu=bluelightning`) (aliases: `386slc`, `486slc2`, `bluelightning`; built-in `<ibmslc.h>`, `RDMSR`/`WRMSR` for MSR 1000h-1002h/1004h, `INVD`/`WBINVD`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `cyrix-mii` / `cyrix-mii-pe` / `cyrix-mii-dos32`: Cyrix 6x86MX / MII (P6 `CMOVcc` + MMX) (aliases: `6x86mx`, `mii`, `m2`; built-in `<cyrixmmx.h>`, 12 EMMI instructions, `SMINT`/`RDSHR`/`WRSHR`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `via-c3` / `via-c7` / `via-nano` (+ `-pe` / `-dos32`): VIA C3 (Nehemiah and later) / C7 / Nano (P6 + MMX + SSE) (aliases: `nehemiah`, `esther`, `isaiah`; built-in `<viapadlock.h>`, PadLock `XSTORE` and AES `XCRYPT*`; C7/Nano add AES-CTR, `XSHA1`/`XSHA256`, `MONTMUL`; C3 only: `ALTINST` jump) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `kaixian` / `kaixian-pe` / `kaixian-dos32`: Zhaoxin KaiXian (P6 + MMX + SSE, 32-bit code) (aliases: `zhaoxin`, `kx5000`, `kx6000`, `kx7000`; built-in `<zhaoxingmi.h>`, all of `<viapadlock.h>` plus SM2/SM3/SM4 GMI, `XSHA384`/`XSHA512`, `MONTMUL2`, `XMODEXP`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
 - `6502`: MOS 6502 / WDC 65C02 -> flat binary / CP/M-65 `.com` / ELF `.o`
 - `z80`: Zilog Z80 -> CP/M-80 `.com` / ELF `.o`
 - `68000`: Motorola 68000 -> flat / Human68k / CP/M-68K / OS-9 / ELF `.o`
@@ -99,6 +111,14 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 ./build/sgcc --target=i386-dos32 dosapp.c -o dosapp.exe
 ./build/sgcc --target=i486 hello.c -o hello486
 ./build/sgcc --target=pentium-mmx simd.c -o simd_mmx
+./build/sgcc --target=i686 hello.c -o hello686
+./build/sgcc --target=pentium3 sse.c -o sse_p3
+./build/sgcc --target=k6-2 simd3d.c -o simd_k62
+./build/sgcc --target=k6-2+ simd3dplus.c -o simd_k62p
+./build/sgcc --target=x86-exe --cpu=v30 necapp.c -o necapp.exe
+./build/sgcc --target=via-c7 aes.c -o aes_c7
+./build/sgcc --target=kaixian-pe sm4.c -o sm4.exe
+./build/sgcc --disasm --target=ct386 ssv.exe    # executables carry no CPU tag: name it to decode vendor opcodes
 ./build/sgcc --target=z80 hello.c -o hello.com
 ./build/sgcc --target=6502 -c module.c -o module.o
 ./build/sgcc --target=cray1 hello.c -o hello.cry

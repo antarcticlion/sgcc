@@ -6,7 +6,7 @@
 #include "sgcc_link.h"
 #include <string.h>
 
-#define SGCC_MAX_TARGETS 32
+#define SGCC_MAX_TARGETS 128
 
 static const sgcc_target_t *g_targets[SGCC_MAX_TARGETS];
 static int g_n_targets = 0;
@@ -39,6 +39,48 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_pentium_mmx);
     sgcc_target_register(&g_sgcc_target_pentium_mmx_pe);
     sgcc_target_register(&g_sgcc_target_pentium_mmx_dos32);
+    sgcc_target_register(&g_sgcc_target_i686);
+    sgcc_target_register(&g_sgcc_target_i686_pe);
+    sgcc_target_register(&g_sgcc_target_i686_dos32);
+    sgcc_target_register(&g_sgcc_target_pentium2);
+    sgcc_target_register(&g_sgcc_target_pentium2_pe);
+    sgcc_target_register(&g_sgcc_target_pentium2_dos32);
+    sgcc_target_register(&g_sgcc_target_pentium3);
+    sgcc_target_register(&g_sgcc_target_pentium3_pe);
+    sgcc_target_register(&g_sgcc_target_pentium3_dos32);
+    sgcc_target_register(&g_sgcc_target_k6_2);
+    sgcc_target_register(&g_sgcc_target_k6_2_pe);
+    sgcc_target_register(&g_sgcc_target_k6_2_dos32);
+    sgcc_target_register(&g_sgcc_target_k6_2plus);
+    sgcc_target_register(&g_sgcc_target_k6_2plus_pe);
+    sgcc_target_register(&g_sgcc_target_k6_2plus_dos32);
+    sgcc_target_register(&g_sgcc_target_k6_3);
+    sgcc_target_register(&g_sgcc_target_k6_3_pe);
+    sgcc_target_register(&g_sgcc_target_k6_3_dos32);
+    sgcc_target_register(&g_sgcc_target_ct386);
+    sgcc_target_register(&g_sgcc_target_ct386_pe);
+    sgcc_target_register(&g_sgcc_target_ct386_dos32);
+    sgcc_target_register(&g_sgcc_target_ibm386slc);
+    sgcc_target_register(&g_sgcc_target_ibm386slc_pe);
+    sgcc_target_register(&g_sgcc_target_ibm386slc_dos32);
+    sgcc_target_register(&g_sgcc_target_ibm486slc2);
+    sgcc_target_register(&g_sgcc_target_ibm486slc2_pe);
+    sgcc_target_register(&g_sgcc_target_ibm486slc2_dos32);
+    sgcc_target_register(&g_sgcc_target_cyrix_mii);
+    sgcc_target_register(&g_sgcc_target_cyrix_mii_pe);
+    sgcc_target_register(&g_sgcc_target_cyrix_mii_dos32);
+    sgcc_target_register(&g_sgcc_target_via_c3);
+    sgcc_target_register(&g_sgcc_target_via_c3_pe);
+    sgcc_target_register(&g_sgcc_target_via_c3_dos32);
+    sgcc_target_register(&g_sgcc_target_via_c7);
+    sgcc_target_register(&g_sgcc_target_via_c7_pe);
+    sgcc_target_register(&g_sgcc_target_via_c7_dos32);
+    sgcc_target_register(&g_sgcc_target_via_nano);
+    sgcc_target_register(&g_sgcc_target_via_nano_pe);
+    sgcc_target_register(&g_sgcc_target_via_nano_dos32);
+    sgcc_target_register(&g_sgcc_target_kaixian);
+    sgcc_target_register(&g_sgcc_target_kaixian_pe);
+    sgcc_target_register(&g_sgcc_target_kaixian_dos32);
     sgcc_target_register(&g_sgcc_target_6502);
     sgcc_target_register(&g_sgcc_target_z80);
     sgcc_target_register(&g_sgcc_target_68000);
@@ -120,6 +162,162 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         strcmp(name, "586-mmx-dos32") == 0 || strcmp(name, "mmx-dos32") == 0 ||
         strcmp(name, "pentiummmx-dos32") == 0 || strcmp(name, "pentium-mmx-le") == 0)
         return &g_sgcc_target_pentium_mmx_dos32;
+    if (strcmp(name, "i686") == 0 || strcmp(name, "686") == 0 ||
+        strcmp(name, "pentiumpro") == 0 || strcmp(name, "pentium-pro") == 0 ||
+        strcmp(name, "ppro") == 0 || strcmp(name, "p6") == 0 ||
+        strcmp(name, "i686-elf") == 0 || strcmp(name, "i686-linux") == 0 ||
+        strcmp(name, "i686-flat") == 0)
+        return &g_sgcc_target_i686;
+    if (strcmp(name, "i686-pe") == 0 || strcmp(name, "686-pe") == 0 ||
+        strcmp(name, "pentiumpro-pe") == 0 || strcmp(name, "ppro-pe") == 0 ||
+        strcmp(name, "i686-win32") == 0)
+        return &g_sgcc_target_i686_pe;
+    if (strcmp(name, "i686-dos32") == 0 || strcmp(name, "686-dos32") == 0 ||
+        strcmp(name, "pentiumpro-dos32") == 0 || strcmp(name, "ppro-dos32") == 0 ||
+        strcmp(name, "i686-le") == 0)
+        return &g_sgcc_target_i686_dos32;
+    if (strcmp(name, "pentium2") == 0 || strcmp(name, "pentium-ii") == 0 ||
+        strcmp(name, "pentiumii") == 0 || strcmp(name, "p2") == 0 ||
+        strcmp(name, "pii") == 0 || strcmp(name, "pentium2-elf") == 0 ||
+        strcmp(name, "pentium2-linux") == 0)
+        return &g_sgcc_target_pentium2;
+    if (strcmp(name, "pentium2-pe") == 0 || strcmp(name, "p2-pe") == 0 ||
+        strcmp(name, "pentium2-win32") == 0)
+        return &g_sgcc_target_pentium2_pe;
+    if (strcmp(name, "pentium2-dos32") == 0 || strcmp(name, "p2-dos32") == 0 ||
+        strcmp(name, "pentium2-le") == 0)
+        return &g_sgcc_target_pentium2_dos32;
+    if (strcmp(name, "pentium3") == 0 || strcmp(name, "pentium-iii") == 0 ||
+        strcmp(name, "pentiumiii") == 0 || strcmp(name, "p3") == 0 ||
+        strcmp(name, "piii") == 0 || strcmp(name, "sse") == 0 ||
+        strcmp(name, "pentium3-elf") == 0 || strcmp(name, "pentium3-linux") == 0)
+        return &g_sgcc_target_pentium3;
+    if (strcmp(name, "pentium3-pe") == 0 || strcmp(name, "p3-pe") == 0 ||
+        strcmp(name, "sse-pe") == 0 || strcmp(name, "pentium3-win32") == 0)
+        return &g_sgcc_target_pentium3_pe;
+    if (strcmp(name, "pentium3-dos32") == 0 || strcmp(name, "p3-dos32") == 0 ||
+        strcmp(name, "sse-dos32") == 0 || strcmp(name, "pentium3-le") == 0)
+        return &g_sgcc_target_pentium3_dos32;
+    if (strcmp(name, "k6-2") == 0 || strcmp(name, "k62") == 0 ||
+        strcmp(name, "amd-k6-2") == 0 || strcmp(name, "3dnow") == 0 ||
+        strcmp(name, "k6-2-elf") == 0 || strcmp(name, "k6-2-linux") == 0)
+        return &g_sgcc_target_k6_2;
+    if (strcmp(name, "k6-2-pe") == 0 || strcmp(name, "k62-pe") == 0 ||
+        strcmp(name, "3dnow-pe") == 0 || strcmp(name, "k6-2-win32") == 0)
+        return &g_sgcc_target_k6_2_pe;
+    if (strcmp(name, "k6-2-dos32") == 0 || strcmp(name, "k62-dos32") == 0 ||
+        strcmp(name, "3dnow-dos32") == 0 || strcmp(name, "k6-2-le") == 0)
+        return &g_sgcc_target_k6_2_dos32;
+    if (strcmp(name, "k6-2+") == 0 || strcmp(name, "k62+") == 0 ||
+        strcmp(name, "k6-2plus") == 0 || strcmp(name, "k62plus") == 0 ||
+        strcmp(name, "amd-k6-2+") == 0 || strcmp(name, "3dnow+") == 0 ||
+        strcmp(name, "k6-2+-elf") == 0 || strcmp(name, "k6-2+-linux") == 0)
+        return &g_sgcc_target_k6_2plus;
+    if (strcmp(name, "k6-2+-pe") == 0 || strcmp(name, "k62+-pe") == 0 ||
+        strcmp(name, "k6-2plus-pe") == 0 || strcmp(name, "3dnow+-pe") == 0 ||
+        strcmp(name, "k6-2+-win32") == 0)
+        return &g_sgcc_target_k6_2plus_pe;
+    if (strcmp(name, "k6-2+-dos32") == 0 || strcmp(name, "k62+-dos32") == 0 ||
+        strcmp(name, "k6-2plus-dos32") == 0 || strcmp(name, "3dnow+-dos32") == 0 ||
+        strcmp(name, "k6-2+-le") == 0)
+        return &g_sgcc_target_k6_2plus_dos32;
+    if (strcmp(name, "k6-3") == 0 || strcmp(name, "k63") == 0 ||
+        strcmp(name, "k6-iii") == 0 || strcmp(name, "amd-k6-3") == 0 ||
+        strcmp(name, "k6-3-elf") == 0 || strcmp(name, "k6-3-linux") == 0)
+        return &g_sgcc_target_k6_3;
+    if (strcmp(name, "k6-3-pe") == 0 || strcmp(name, "k63-pe") == 0 ||
+        strcmp(name, "k6-iii-pe") == 0 || strcmp(name, "k6-3-win32") == 0)
+        return &g_sgcc_target_k6_3_pe;
+    if (strcmp(name, "k6-3-dos32") == 0 || strcmp(name, "k63-dos32") == 0 ||
+        strcmp(name, "k6-iii-dos32") == 0 || strcmp(name, "k6-3-le") == 0)
+        return &g_sgcc_target_k6_3_dos32;
+    // Chips and Technologies Super386
+    if (strcmp(name, "ct386") == 0 || strcmp(name, "super386") == 0 ||
+        strcmp(name, "38600dx") == 0 || strcmp(name, "38605dx") == 0 ||
+        strcmp(name, "ct-386") == 0 || strcmp(name, "ct38600") == 0 ||
+        strcmp(name, "ct38605") == 0)
+        return &g_sgcc_target_ct386;
+    if (strcmp(name, "ct386-pe") == 0 || strcmp(name, "super386-pe") == 0 ||
+        strcmp(name, "38605dx-pe") == 0)
+        return &g_sgcc_target_ct386_pe;
+    if (strcmp(name, "ct386-dos32") == 0 || strcmp(name, "super386-dos32") == 0 ||
+        strcmp(name, "ct386-le") == 0)
+        return &g_sgcc_target_ct386_dos32;
+    // IBM 386SLC / 486SLC2 / Blue Lightning
+    if (strcmp(name, "ibm386slc") == 0 || strcmp(name, "386slc") == 0 ||
+        strcmp(name, "ibm-386slc") == 0)
+        return &g_sgcc_target_ibm386slc;
+    if (strcmp(name, "ibm386slc-pe") == 0 || strcmp(name, "386slc-pe") == 0)
+        return &g_sgcc_target_ibm386slc_pe;
+    if (strcmp(name, "ibm386slc-dos32") == 0 || strcmp(name, "386slc-dos32") == 0 ||
+        strcmp(name, "ibm386slc-le") == 0)
+        return &g_sgcc_target_ibm386slc_dos32;
+    if (strcmp(name, "ibm486slc2") == 0 || strcmp(name, "486slc2") == 0 ||
+        strcmp(name, "486slc") == 0 || strcmp(name, "ibm-486slc2") == 0 ||
+        strcmp(name, "bluelightning") == 0 || strcmp(name, "blue-lightning") == 0 ||
+        strcmp(name, "ibm-bl") == 0 || strcmp(name, "486bl") == 0)
+        return &g_sgcc_target_ibm486slc2;
+    if (strcmp(name, "ibm486slc2-pe") == 0 || strcmp(name, "486slc2-pe") == 0 ||
+        strcmp(name, "bluelightning-pe") == 0 || strcmp(name, "486bl-pe") == 0)
+        return &g_sgcc_target_ibm486slc2_pe;
+    if (strcmp(name, "ibm486slc2-dos32") == 0 || strcmp(name, "486slc2-dos32") == 0 ||
+        strcmp(name, "bluelightning-dos32") == 0 || strcmp(name, "ibm486slc2-le") == 0)
+        return &g_sgcc_target_ibm486slc2_dos32;
+    // Cyrix 6x86MX / MII (EMMI)
+    if (strcmp(name, "cyrix-mii") == 0 || strcmp(name, "6x86mx") == 0 ||
+        strcmp(name, "cyrix-6x86mx") == 0 || strcmp(name, "mii") == 0 ||
+        strcmp(name, "m2") == 0 || strcmp(name, "cyrix-m2") == 0 ||
+        strcmp(name, "emmi") == 0)
+        return &g_sgcc_target_cyrix_mii;
+    if (strcmp(name, "cyrix-mii-pe") == 0 || strcmp(name, "6x86mx-pe") == 0 ||
+        strcmp(name, "mii-pe") == 0 || strcmp(name, "emmi-pe") == 0)
+        return &g_sgcc_target_cyrix_mii_pe;
+    if (strcmp(name, "cyrix-mii-dos32") == 0 || strcmp(name, "6x86mx-dos32") == 0 ||
+        strcmp(name, "mii-dos32") == 0 || strcmp(name, "cyrix-mii-le") == 0)
+        return &g_sgcc_target_cyrix_mii_dos32;
+    // VIA C3 (Nehemiah) / C7 / Nano (PadLock)
+    if (strcmp(name, "via-c3") == 0 || strcmp(name, "nehemiah") == 0 ||
+        strcmp(name, "c3") == 0 || strcmp(name, "c3-2") == 0 ||
+        strcmp(name, "c3-nehemiah") == 0 || strcmp(name, "via-nehemiah") == 0)
+        return &g_sgcc_target_via_c3;
+    if (strcmp(name, "via-c3-pe") == 0 || strcmp(name, "nehemiah-pe") == 0 ||
+        strcmp(name, "c3-pe") == 0)
+        return &g_sgcc_target_via_c3_pe;
+    if (strcmp(name, "via-c3-dos32") == 0 || strcmp(name, "nehemiah-dos32") == 0 ||
+        strcmp(name, "via-c3-le") == 0)
+        return &g_sgcc_target_via_c3_dos32;
+    if (strcmp(name, "via-c7") == 0 || strcmp(name, "c7") == 0 ||
+        strcmp(name, "esther") == 0 || strcmp(name, "via-esther") == 0 ||
+        strcmp(name, "padlock") == 0)
+        return &g_sgcc_target_via_c7;
+    if (strcmp(name, "via-c7-pe") == 0 || strcmp(name, "c7-pe") == 0 ||
+        strcmp(name, "padlock-pe") == 0)
+        return &g_sgcc_target_via_c7_pe;
+    if (strcmp(name, "via-c7-dos32") == 0 || strcmp(name, "c7-dos32") == 0 ||
+        strcmp(name, "via-c7-le") == 0)
+        return &g_sgcc_target_via_c7_dos32;
+    if (strcmp(name, "via-nano") == 0 || strcmp(name, "nano") == 0 ||
+        strcmp(name, "isaiah") == 0 || strcmp(name, "via-isaiah") == 0)
+        return &g_sgcc_target_via_nano;
+    if (strcmp(name, "via-nano-pe") == 0 || strcmp(name, "nano-pe") == 0)
+        return &g_sgcc_target_via_nano_pe;
+    if (strcmp(name, "via-nano-dos32") == 0 || strcmp(name, "nano-dos32") == 0 ||
+        strcmp(name, "via-nano-le") == 0)
+        return &g_sgcc_target_via_nano_dos32;
+    // Zhaoxin KaiXian (KX-5000 / KX-6000 / KX-7000 GMI SM3/SM4/SM2)
+    if (strcmp(name, "kaixian") == 0 || strcmp(name, "zhaoxin") == 0 ||
+        strcmp(name, "kx5000") == 0 || strcmp(name, "kx6000") == 0 ||
+        strcmp(name, "kx7000") == 0 || strcmp(name, "kx-5000") == 0 ||
+        strcmp(name, "kx-6000") == 0 || strcmp(name, "kx-7000") == 0 ||
+        strcmp(name, "lujiazui") == 0 || strcmp(name, "zhangjiang") == 0 ||
+        strcmp(name, "yongfeng") == 0 || strcmp(name, "gmi") == 0)
+        return &g_sgcc_target_kaixian;
+    if (strcmp(name, "kaixian-pe") == 0 || strcmp(name, "zhaoxin-pe") == 0 ||
+        strcmp(name, "kx6000-pe") == 0 || strcmp(name, "gmi-pe") == 0)
+        return &g_sgcc_target_kaixian_pe;
+    if (strcmp(name, "kaixian-dos32") == 0 || strcmp(name, "zhaoxin-dos32") == 0 ||
+        strcmp(name, "kx6000-dos32") == 0 || strcmp(name, "kaixian-le") == 0)
+        return &g_sgcc_target_kaixian_dos32;
     if (strcmp(name, "cpm65") == 0 || strcmp(name, "cpm65-6502") == 0 ||
         strcmp(name, "6502-cpm65") == 0)
         return &g_sgcc_target_6502;

@@ -22,6 +22,226 @@ static inline void set_sreg(cpu8086_t *c, int sr, uint16_t v) {
     c->seg_limit[sr] = 0xFFFFu;
 }
 
+// =========================================================================
+// NEC V20 / V30 / V25 / V35 / V33 / V53 16-bit Extension Emulator
+// =========================================================================
+static bool g_nec_xa_mode = false;
+
+static uint8_t nec_get_r8(const cpu8086_t *c, int r) {
+    return (r & 4) ? (uint8_t)(c->regs[r & 3] >> 8) : (uint8_t)(c->regs[r & 3] & 0xFFu);
+}
+static void nec_set_r8(cpu8086_t *c, int r, uint8_t v) {
+    if (r & 4) c->regs[r & 3] = (uint16_t)((c->regs[r & 3] & 0x00FFu) | ((uint16_t)v << 8));
+    else       c->regs[r & 3] = (uint16_t)((c->regs[r & 3] & 0xFF00u) | v);
+}
+
+static bool nec_modrm_ea16(const cpu8086_t *c, const uint8_t *m, uint32_t cs_base,
+                           uint16_t *ip, uint8_t *out_modrm, bool *is_mem, uint32_t *out_lin) {
+    uint8_t mr = m[(cs_base + (*ip)++) & 0xFFFFFu];
+    *out_modrm = mr;
+    int mod = (mr >> 6) & 3;
+    int rm  = mr & 7;
+    if (mod == 3) { *is_mem = false; return true; }
+    *is_mem = true;
+    uint16_t ea = 0;
+    int sreg = CPU8086_DS;
+    if (mod == 0 && rm == 6) {
+        uint8_t lo = m[(cs_base + (*ip)++) & 0xFFFFFu];
+        uint8_t hi = m[(cs_base + (*ip)++) & 0xFFFFFu];
+        ea = (uint16_t)(lo | (hi << 8));
+    } else {
+        switch (rm) {
+        case 0: ea = (uint16_t)(c->regs[CPU8086_BX] + c->regs[CPU8086_SI]); break;
+        case 1: ea = (uint16_t)(c->regs[CPU8086_BX] + c->regs[CPU8086_DI]); break;
+        case 2: ea = (uint16_t)(c->regs[CPU8086_BP] + c->regs[CPU8086_SI]); sreg = CPU8086_SS; break;
+        case 3: ea = (uint16_t)(c->regs[CPU8086_BP] + c->regs[CPU8086_DI]); sreg = CPU8086_SS; break;
+        case 4: ea = c->regs[CPU8086_SI]; break;
+        case 5: ea = c->regs[CPU8086_DI]; break;
+        case 6: ea = c->regs[CPU8086_BP]; sreg = CPU8086_SS; break;
+        case 7: ea = c->regs[CPU8086_BX]; break;
+        }
+        if (mod == 1) {
+            ea = (uint16_t)(ea + (int16_t)(int8_t)m[(cs_base + (*ip)++) & 0xFFFFFu]);
+        } else if (mod == 2) {
+            uint8_t lo = m[(cs_base + (*ip)++) & 0xFFFFFu];
+            uint8_t hi = m[(cs_base + (*ip)++) & 0xFFFFFu];
+            ea = (uint16_t)(ea + (uint16_t)(lo | (hi << 8)));
+        }
+    }
+    *out_lin = LIN(c->sregs[sreg], ea);
+    return true;
+}
+
+static bool necv_try_step(cpu8086_t *c, uint8_t *m) {
+    uint32_t cs_base = (uint32_t)c->sregs[CPU8086_CS] << 4;
+    uint16_t ip = c->ip;
+    uint8_t op = m[(cs_base + ip) & 0xFFFFFu];
+    if (op == 0x64 || op == 0x65) {
+        // NEC REPNC (0x64) / REPC (0x65) + CMPSB (0xA6) / SCASB (0xAE)
+        bool want_cf = (op == 0x65);
+        uint8_t s = m[(cs_base + (uint16_t)(ip + 1)) & 0xFFFFFu];
+        if (s == 0xA6 || s == 0xAE) {
+            c->ip = (uint16_t)(ip + 2);
+            int step = (c->flags & 0x0400u) ? -1 : 1;
+            while (c->regs[CPU8086_CX] != 0) {
+                uint8_t a = (s == 0xAE) ? (uint8_t)c->regs[CPU8086_AX]
+                                        : m[LIN(c->sregs[CPU8086_DS], c->regs[CPU8086_SI])];
+                uint8_t b = m[LIN(c->sregs[CPU8086_ES], c->regs[CPU8086_DI])];
+                uint16_t d = (uint16_t)a - (uint16_t)b;
+                c->flags = (uint16_t)((c->flags & ~0x0041u) | ((d & 0x100u) ? 1u : 0u) | (((d & 0xFFu) == 0) ? 0x40u : 0u));
+                if (s == 0xA6) c->regs[CPU8086_SI] = (uint16_t)(c->regs[CPU8086_SI] + step);
+                c->regs[CPU8086_DI] = (uint16_t)(c->regs[CPU8086_DI] + step);
+                c->regs[CPU8086_CX]--;
+                bool cf = (c->flags & 1u) != 0;
+                if (cf != want_cf) break;
+            }
+            return true;
+        }
+        return false;
+    }
+    if (op != 0x0F) return false;
+    ip++;
+    uint8_t op2 = m[(cs_base + ip++) & 0xFFFFFu];
+
+    if (op2 >= 0x10 && op2 <= 0x1F) {
+        // TEST1 / CLR1 / SET1 / NOT1
+        bool imm = (op2 >= 0x18);
+        bool word = (op2 & 1u) != 0;
+        int kind = (op2 >> 1) & 3; // 0=test1, 1=clr1, 2=set1, 3=not1
+        uint8_t mr = 0; bool is_mem = false; uint32_t lin = 0;
+        nec_modrm_ea16(c, m, cs_base, &ip, &mr, &is_mem, &lin);
+        uint8_t b = imm ? m[(cs_base + ip++) & 0xFFFFFu] : (uint8_t)(c->regs[CPU8086_CX] & 0xFFu);
+        b &= word ? 15u : 7u;
+        uint16_t v = 0;
+        if (is_mem) v = word ? (uint16_t)(m[lin] | (m[(lin + 1) & 0xFFFFFu] << 8)) : (uint16_t)m[lin];
+        else        v = word ? c->regs[mr & 7] : (uint16_t)nec_get_r8(c, mr & 7);
+        uint16_t mask = (uint16_t)(1u << b);
+        if (kind == 0) {
+            if (v & mask) c->flags &= (uint16_t)~0x0040u;
+            else          c->flags |= 0x0040u;
+        } else {
+            if (kind == 1) v &= (uint16_t)~mask;
+            else if (kind == 2) v |= mask;
+            else v ^= mask;
+            if (is_mem) {
+                m[lin] = (uint8_t)(v & 0xFFu);
+                if (word) m[(lin + 1) & 0xFFFFFu] = (uint8_t)(v >> 8);
+            } else {
+                if (word) c->regs[mr & 7] = v;
+                else      nec_set_r8(c, mr & 7, (uint8_t)v);
+            }
+        }
+        c->ip = ip;
+        return true;
+    }
+    if (op2 == 0x28 || op2 == 0x2A) {
+        // ROL4 / ROR4
+        uint8_t mr = 0; bool is_mem = false; uint32_t lin = 0;
+        nec_modrm_ea16(c, m, cs_base, &ip, &mr, &is_mem, &lin);
+        uint8_t v = is_mem ? m[lin] : nec_get_r8(c, mr & 7);
+        uint8_t al = (uint8_t)(c->regs[CPU8086_AX] & 0xFFu);
+        uint8_t nv, nal;
+        if (op2 == 0x28) { nv = (uint8_t)(((v & 0x0Fu) << 4) | (al & 0x0Fu)); nal = (uint8_t)((v >> 4) & 0x0Fu); }
+        else             { nv = (uint8_t)(((al & 0x0Fu) << 4) | ((v >> 4) & 0x0Fu)); nal = (uint8_t)(v & 0x0Fu); }
+        if (is_mem) m[lin] = nv;
+        else        nec_set_r8(c, mr & 7, nv);
+        nec_set_r8(c, 0, nal);
+        c->ip = ip;
+        return true;
+    }
+    if (op2 == 0x20 || op2 == 0x22 || op2 == 0x26) {
+        // ADD4S / SUB4S / CMP4S
+        unsigned digits = c->regs[CPU8086_CX] & 0xFFu;
+        unsigned nbytes = (digits + 1u) / 2u;
+        unsigned carry = 0;
+        bool all_zero = true;
+        for (unsigned i = 0; i < nbytes; i++) {
+            uint8_t s = m[LIN(c->sregs[CPU8086_DS], (uint16_t)(c->regs[CPU8086_SI] + i))];
+            uint8_t d = m[LIN(c->sregs[CPU8086_ES], (uint16_t)(c->regs[CPU8086_DI] + i))];
+            uint8_t out_b = 0;
+            for (int nib = 0; nib < 2; nib++) {
+                int sd = (nib == 0) ? (s & 0x0F) : ((s >> 4) & 0x0F);
+                int dd = (nib == 0) ? (d & 0x0F) : ((d >> 4) & 0x0F);
+                int r;
+                if (op2 == 0x20) {
+                    r = dd + sd + (int)carry;
+                    carry = (r >= 10) ? 1u : 0u;
+                    if (r >= 10) r -= 10;
+                } else {
+                    r = dd - sd - (int)carry;
+                    carry = (r < 0) ? 1u : 0u;
+                    if (r < 0) r += 10;
+                }
+                if (r != 0) all_zero = false;
+                out_b |= (uint8_t)((r & 0x0F) << (nib * 4));
+            }
+            if (op2 != 0x26) m[LIN(c->sregs[CPU8086_ES], (uint16_t)(c->regs[CPU8086_DI] + i))] = out_b;
+        }
+        c->flags = (uint16_t)((c->flags & ~0x0041u) | (carry ? 1u : 0u) | (all_zero ? 0x40u : 0u));
+        c->ip = ip;
+        return true;
+    }
+    if (op2 == 0x31 || op2 == 0x33 || op2 == 0x39 || op2 == 0x3B) {
+        // INS / EXT bitfield
+        bool is_ext = (op2 == 0x33 || op2 == 0x3B);
+        bool imm = (op2 == 0x39 || op2 == 0x3B);
+        uint8_t mr = m[(cs_base + ip++) & 0xFFFFFu];
+        int r_off = mr & 7;
+        int r_len = (mr >> 3) & 7;
+        unsigned bit_off = nec_get_r8(c, r_off) & 15u;
+        unsigned bit_len = (imm ? (m[(cs_base + ip++) & 0xFFFFFu] & 15u) : (nec_get_r8(c, r_len) & 15u)) + 1u;
+        if (!is_ext) {
+            uint16_t val = c->regs[CPU8086_AX];
+            for (unsigned i = 0; i < bit_len; i++) {
+                unsigned tb = bit_off + i;
+                uint32_t addr = LIN(c->sregs[CPU8086_ES], (uint16_t)(c->regs[CPU8086_DI] + (tb >> 3)));
+                uint8_t mask = (uint8_t)(1u << (tb & 7u));
+                if ((val >> i) & 1u) m[addr] |= mask;
+                else                 m[addr] &= (uint8_t)~mask;
+            }
+            unsigned end_b = bit_off + bit_len;
+            c->regs[CPU8086_DI] = (uint16_t)(c->regs[CPU8086_DI] + (end_b >> 3));
+            nec_set_r8(c, r_off, (uint8_t)(end_b & 7u));
+        } else {
+            uint16_t res = 0;
+            for (unsigned i = 0; i < bit_len; i++) {
+                unsigned tb = bit_off + i;
+                uint32_t addr = LIN(c->sregs[CPU8086_DS], (uint16_t)(c->regs[CPU8086_SI] + (tb >> 3)));
+                if ((m[addr] >> (tb & 7u)) & 1u) res |= (uint16_t)(1u << i);
+            }
+            c->regs[CPU8086_AX] = res;
+            unsigned end_b = bit_off + bit_len;
+            c->regs[CPU8086_SI] = (uint16_t)(c->regs[CPU8086_SI] + (end_b >> 3));
+            nec_set_r8(c, r_off, (uint8_t)(end_b & 7u));
+        }
+        c->ip = ip;
+        return true;
+    }
+    if (op2 == 0xE0 || op2 == 0xF0) {
+        // V33/V53 BRKXA / RETXA (enter/exit XA mode & vector call if handler installed, else NOP)
+        uint8_t vec = m[(cs_base + ip++) & 0xFFFFFu];
+        g_nec_xa_mode = (op2 == 0xE0);
+        uint16_t v_off = (uint16_t)(m[vec * 4] | (m[vec * 4 + 1] << 8));
+        uint16_t v_seg = (uint16_t)(m[vec * 4 + 2] | (m[vec * 4 + 3] << 8));
+        if (v_seg != 0 || v_off != 0) {
+            c->regs[CPU8086_SP] -= 2; m[LIN(c->sregs[CPU8086_SS], c->regs[CPU8086_SP])] = (uint8_t)c->flags; m[LIN(c->sregs[CPU8086_SS], (uint16_t)(c->regs[CPU8086_SP] + 1))] = (uint8_t)(c->flags >> 8);
+            c->regs[CPU8086_SP] -= 2; m[LIN(c->sregs[CPU8086_SS], c->regs[CPU8086_SP])] = (uint8_t)c->sregs[CPU8086_CS]; m[LIN(c->sregs[CPU8086_SS], (uint16_t)(c->regs[CPU8086_SP] + 1))] = (uint8_t)(c->sregs[CPU8086_CS] >> 8);
+            c->regs[CPU8086_SP] -= 2; m[LIN(c->sregs[CPU8086_SS], c->regs[CPU8086_SP])] = (uint8_t)ip; m[LIN(c->sregs[CPU8086_SS], (uint16_t)(c->regs[CPU8086_SP] + 1))] = (uint8_t)(ip >> 8);
+            set_sreg(c, CPU8086_CS, v_seg);
+            c->ip = v_off;
+        } else {
+            c->ip = ip;
+        }
+        return true;
+    }
+    if (op2 == 0x25 || op2 == 0x91 || op2 == 0x92 || op2 == 0x9E) {
+        // V25/V35 MOVSPA / RETRBI / FINT / STOP
+        c->ip = ip;
+        return true;
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
     x87_mode_t fpu_mode = X87_MODE_287;
     const char *path = NULL;
@@ -126,9 +346,13 @@ int main(int argc, char **argv) {
             }
             continue;
         }
+        if (necv_try_step(&c, ram)) continue;
         (void)cpu8086_step(&c);
         if (c.halted) break;
     }
-    fprintf(stderr, "run_mz: timeout/halt\n");
+    fprintf(stderr, "run_mz: timeout/halt at %04X:%04X (op=%02X %02X)\n",
+            (unsigned)c.sregs[CPU8086_CS], (unsigned)c.ip,
+            ram[LIN(c.sregs[CPU8086_CS], c.ip)],
+            ram[LIN(c.sregs[CPU8086_CS], (uint16_t)(c.ip + 1))]);
     return 124;
 }

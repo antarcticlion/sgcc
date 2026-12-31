@@ -910,6 +910,16 @@ static void ox_bin16(x86_ctx_t *c, const sgcc_node_t *n) {
             gen_expr(c, l);
             if ((e.m == EA_IMM) && (e.sym == NULL) && ((op == A_ADD) || (op == A_SUB))) {
                 ox_addi(c, ((op == A_ADD) ? e.d : -e.d));
+            } else if ((c->cpu >= X86_CPU_V20) && (e.m == EA_IMM) && (e.sym == NULL) &&
+                       ((op == A_OR) || (op == A_AND) || (op == A_XOR))) {
+                uint16_t mask = (op == A_AND) ? (uint16_t)~(uint16_t)e.d : (uint16_t)e.d;
+                if (mask && (mask & (mask - 1u)) == 0) {
+                    uint8_t bit = 0; while ((mask >> bit) != 1u) bit++;
+                    uint8_t op2 = (op == A_AND) ? 0x1Bu : ((op == A_OR) ? 0x1Du : 0x1Fu);
+                    xb8(b, 0x0Fu); xb8(b, op2); xb8(b, 0xC0u); xb8(b, bit); // CLR1/SET1/NOT1 AX, imm4
+                    return;
+                }
+                ox_alu(c, op, R_AX, e, 0);
             } else {
                 ox_alu(c, op, R_AX, e, 0);
             }
@@ -1142,7 +1152,9 @@ static bool ox_call(x86_ctx_t *c, const sgcc_node_t *n) {
     const sgcc_type_t *aty[16];
     int argc = 0;
     const sgcc_type_t *fty = call_func_type(n);
-    if ((n->func_name != NULL) && (strcmp(n->func_name, "__sgcc_va_start") == 0)) return false;
+    if ((n->func_name != NULL) &&
+        ((strcmp(n->func_name, "__sgcc_va_start") == 0) ||
+         (strncmp(n->func_name, "__nec_", 6) == 0))) return false;
     for (const sgcc_node_t *a = n->args; a != NULL; a = a->next) {
         if (argc >= 16) return false;
         const sgcc_type_t *t = a->ty;

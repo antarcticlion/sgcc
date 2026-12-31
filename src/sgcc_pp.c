@@ -4997,6 +4997,408 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "static __m64 _mm_set1_pi8(char v)   { return _mm_set_pi8(v, v, v, v, v, v, v, v); }\n"
             "#endif\n";
     }
+    if (strcmp(name, "xmmintrin.h") == 0) {
+        return
+            "#ifndef _SGCC_XMMINTRIN_H\n"
+            "#define _SGCC_XMMINTRIN_H\n"
+            "#ifndef __SSE__\n"
+            "#error \"<xmmintrin.h> requires Pentium III SSE (--target=pentium3 or --cpu=pentium3)\"\n"
+            "#endif\n"
+            "#include <mmintrin.h>\n"
+            "typedef struct { float f[4]; } __m128;\n"
+            "#define _MM_SHUFFLE(fp3, fp2, fp1, fp0) (((fp3) << 6) | ((fp2) << 4) | ((fp1) << 2) | (fp0))\n"
+            "#define _MM_HINT_NTA 0\n"
+            "#define _MM_HINT_T0  1\n"
+            "#define _MM_HINT_T1  2\n"
+            "#define _MM_HINT_T2  3\n"
+            "__m128 __builtin_ia32_addps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_subps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_mulps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_divps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_minps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_maxps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_sqrtps(__m128 a);\n"
+            "__m128 __builtin_ia32_rsqrtps(__m128 a);\n"
+            "__m128 __builtin_ia32_rcpps(__m128 a);\n"
+            "__m128 __builtin_ia32_andps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_andnps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_orps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_xorps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_unpcklps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_unpckhps(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_shufps(__m128 a, __m128 b, int imm);\n"
+            "__m128 __builtin_ia32_cmpps(__m128 a, __m128 b, int imm);\n"
+            "__m128 __builtin_ia32_addss(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_subss(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_mulss(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_divss(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_minss(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_maxss(__m128 a, __m128 b);\n"
+            "__m128 __builtin_ia32_sqrtss(__m128 a);\n"
+            "int    __builtin_ia32_movmskps(__m128 a);\n"
+            "int    __builtin_ia32_comieq_ss(__m128 a, __m128 b);\n"
+            "int    __builtin_ia32_comilt_ss(__m128 a, __m128 b);\n"
+            "int    __builtin_ia32_comile_ss(__m128 a, __m128 b);\n"
+            "int    __builtin_ia32_comigt_ss(__m128 a, __m128 b);\n"
+            "int    __builtin_ia32_comige_ss(__m128 a, __m128 b);\n"
+            "int    __builtin_ia32_cvttss2si(__m128 a);\n"
+            "void   __builtin_ia32_sfence(void);\n"
+            "void   __builtin_ia32_prefetch(const void *p, int hint);\n"
+            "__m64  __builtin_ia32_pavgb(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_pavgw(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_pmaxub(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_pminub(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_pmaxsw(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_pminsw(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_pmulhuw(__m64 a, __m64 b);\n"
+            "__m64  __builtin_ia32_psadbw(__m64 a, __m64 b);\n"
+            "int    __builtin_ia32_pmovmskb(__m64 a);\n"
+            "__m64  __builtin_ia32_pshufw(__m64 a, int imm);\n"
+            "#define _mm_add_ps(a,b)       __builtin_ia32_addps((a),(b))\n"
+            "#define _mm_sub_ps(a,b)       __builtin_ia32_subps((a),(b))\n"
+            "#define _mm_mul_ps(a,b)       __builtin_ia32_mulps((a),(b))\n"
+            "#define _mm_div_ps(a,b)       __builtin_ia32_divps((a),(b))\n"
+            "#define _mm_min_ps(a,b)       __builtin_ia32_minps((a),(b))\n"
+            "#define _mm_max_ps(a,b)       __builtin_ia32_maxps((a),(b))\n"
+            "#define _mm_sqrt_ps(a)        __builtin_ia32_sqrtps((a))\n"
+            "#define _mm_rsqrt_ps(a)       __builtin_ia32_rsqrtps((a))\n"
+            "#define _mm_rcp_ps(a)         __builtin_ia32_rcpps((a))\n"
+            "#define _mm_and_ps(a,b)       __builtin_ia32_andps((a),(b))\n"
+            "#define _mm_andnot_ps(a,b)    __builtin_ia32_andnps((a),(b))\n"
+            "#define _mm_or_ps(a,b)        __builtin_ia32_orps((a),(b))\n"
+            "#define _mm_xor_ps(a,b)       __builtin_ia32_xorps((a),(b))\n"
+            "#define _mm_unpacklo_ps(a,b)  __builtin_ia32_unpcklps((a),(b))\n"
+            "#define _mm_unpackhi_ps(a,b)  __builtin_ia32_unpckhps((a),(b))\n"
+            "#define _mm_shuffle_ps(a,b,m) __builtin_ia32_shufps((a),(b),(m))\n"
+            "#define _mm_cmpeq_ps(a,b)     __builtin_ia32_cmpps((a),(b),0)\n"
+            "#define _mm_cmplt_ps(a,b)     __builtin_ia32_cmpps((a),(b),1)\n"
+            "#define _mm_cmple_ps(a,b)     __builtin_ia32_cmpps((a),(b),2)\n"
+            "#define _mm_cmpunord_ps(a,b)  __builtin_ia32_cmpps((a),(b),3)\n"
+            "#define _mm_cmpneq_ps(a,b)    __builtin_ia32_cmpps((a),(b),4)\n"
+            "#define _mm_cmpnlt_ps(a,b)    __builtin_ia32_cmpps((a),(b),5)\n"
+            "#define _mm_cmpnle_ps(a,b)    __builtin_ia32_cmpps((a),(b),6)\n"
+            "#define _mm_cmpord_ps(a,b)    __builtin_ia32_cmpps((a),(b),7)\n"
+            "#define _mm_add_ss(a,b)       __builtin_ia32_addss((a),(b))\n"
+            "#define _mm_sub_ss(a,b)       __builtin_ia32_subss((a),(b))\n"
+            "#define _mm_mul_ss(a,b)       __builtin_ia32_mulss((a),(b))\n"
+            "#define _mm_div_ss(a,b)       __builtin_ia32_divss((a),(b))\n"
+            "#define _mm_min_ss(a,b)       __builtin_ia32_minss((a),(b))\n"
+            "#define _mm_max_ss(a,b)       __builtin_ia32_maxss((a),(b))\n"
+            "#define _mm_sqrt_ss(a)        __builtin_ia32_sqrtss((a))\n"
+            "#define _mm_movemask_ps(a)    __builtin_ia32_movmskps((a))\n"
+            "#define _mm_comieq_ss(a,b)    __builtin_ia32_comieq_ss((a),(b))\n"
+            "#define _mm_comilt_ss(a,b)    __builtin_ia32_comilt_ss((a),(b))\n"
+            "#define _mm_comile_ss(a,b)    __builtin_ia32_comile_ss((a),(b))\n"
+            "#define _mm_comigt_ss(a,b)    __builtin_ia32_comigt_ss((a),(b))\n"
+            "#define _mm_comige_ss(a,b)    __builtin_ia32_comige_ss((a),(b))\n"
+            "#define _mm_cvttss_si32(a)    __builtin_ia32_cvttss2si((a))\n"
+            "#define _mm_sfence()          __builtin_ia32_sfence()\n"
+            "#define _mm_prefetch(p,h)     __builtin_ia32_prefetch((p),(h))\n"
+            "#define _mm_avg_pu8(a,b)      __builtin_ia32_pavgb((a),(b))\n"
+            "#define _mm_avg_pu16(a,b)     __builtin_ia32_pavgw((a),(b))\n"
+            "#define _mm_max_pu8(a,b)      __builtin_ia32_pmaxub((a),(b))\n"
+            "#define _mm_min_pu8(a,b)      __builtin_ia32_pminub((a),(b))\n"
+            "#define _mm_max_pi16(a,b)     __builtin_ia32_pmaxsw((a),(b))\n"
+            "#define _mm_min_pi16(a,b)     __builtin_ia32_pminsw((a),(b))\n"
+            "#define _mm_mulhi_pu16(a,b)   __builtin_ia32_pmulhuw((a),(b))\n"
+            "#define _mm_sad_pu8(a,b)      __builtin_ia32_psadbw((a),(b))\n"
+            "#define _mm_movemask_pi8(a)   __builtin_ia32_pmovmskb((a))\n"
+            "#define _mm_shuffle_pi16(a,m) __builtin_ia32_pshufw((a),(m))\n"
+            "static __m128 _mm_set_ps(float e3, float e2, float e1, float e0) {\n"
+            "    __m128 r; r.f[0]=e0; r.f[1]=e1; r.f[2]=e2; r.f[3]=e3; return r;\n"
+            "}\n"
+            "static __m128 _mm_set1_ps(float v) { return _mm_set_ps(v, v, v, v); }\n"
+            "static __m128 _mm_set_ss(float v)  { return _mm_set_ps(0.0f, 0.0f, 0.0f, v); }\n"
+            "static __m128 _mm_setzero_ps(void) { return _mm_set_ps(0.0f, 0.0f, 0.0f, 0.0f); }\n"
+            "static __m128 _mm_loadu_ps(const float *p) { return _mm_set_ps(p[3], p[2], p[1], p[0]); }\n"
+            "static __m128 _mm_load_ps(const float *p)  { return _mm_loadu_ps(p); }\n"
+            "static void _mm_storeu_ps(float *p, __m128 a) {\n"
+            "    p[0]=a.f[0]; p[1]=a.f[1]; p[2]=a.f[2]; p[3]=a.f[3];\n"
+            "}\n"
+            "static void _mm_store_ps(float *p, __m128 a) { _mm_storeu_ps(p, a); }\n"
+            "static float _mm_cvtss_f32(__m128 a) { return a.f[0]; }\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "mm3dnow.h") == 0) {
+        return
+            "#ifndef _SGCC_MM3DNOW_H\n"
+            "#define _SGCC_MM3DNOW_H\n"
+            "#ifndef __3dNOW__\n"
+            "#error \"<mm3dnow.h> requires AMD 3DNow! (--target=k6-2, k6-2+, or k6-3)\"\n"
+            "#endif\n"
+            "#include <mmintrin.h>\n"
+            "void  __builtin_ia32_femms(void);\n"
+            "void  __builtin_ia32_prefetch3d(const void *p);\n"
+            "void  __builtin_ia32_prefetchw3d(const void *p);\n"
+            "__m64 __builtin_ia32_pavgusb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pf2id(__m64 a);\n"
+            "__m64 __builtin_ia32_pfacc(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfadd(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfcmpeq(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfcmpge(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfcmpgt(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfmax(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfmin(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfmul(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfrcp(__m64 a);\n"
+            "__m64 __builtin_ia32_pfrcpit1(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfrcpit2(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfrsqit1(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfrsqrt(__m64 a);\n"
+            "__m64 __builtin_ia32_pfsub(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfsubr(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pi2fd(__m64 a);\n"
+            "__m64 __builtin_ia32_pmulhrw(__m64 a, __m64 b);\n"
+            "#define _m_femms()           __builtin_ia32_femms()\n"
+            "#define _m_prefetch(p)       __builtin_ia32_prefetch3d((p))\n"
+            "#define _m_prefetchw(p)      __builtin_ia32_prefetchw3d((p))\n"
+            "#define _m_pavgusb(a,b)      __builtin_ia32_pavgusb((a),(b))\n"
+            "#define _m_pf2id(a)          __builtin_ia32_pf2id((a))\n"
+            "#define _m_pfacc(a,b)        __builtin_ia32_pfacc((a),(b))\n"
+            "#define _m_pfadd(a,b)        __builtin_ia32_pfadd((a),(b))\n"
+            "#define _m_pfcmpeq(a,b)      __builtin_ia32_pfcmpeq((a),(b))\n"
+            "#define _m_pfcmpge(a,b)      __builtin_ia32_pfcmpge((a),(b))\n"
+            "#define _m_pfcmpgt(a,b)      __builtin_ia32_pfcmpgt((a),(b))\n"
+            "#define _m_pfmax(a,b)        __builtin_ia32_pfmax((a),(b))\n"
+            "#define _m_pfmin(a,b)        __builtin_ia32_pfmin((a),(b))\n"
+            "#define _m_pfmul(a,b)        __builtin_ia32_pfmul((a),(b))\n"
+            "#define _m_pfrcp(a)          __builtin_ia32_pfrcp((a))\n"
+            "#define _m_pfrcpit1(a,b)     __builtin_ia32_pfrcpit1((a),(b))\n"
+            "#define _m_pfrcpit2(a,b)     __builtin_ia32_pfrcpit2((a),(b))\n"
+            "#define _m_pfrsqit1(a,b)     __builtin_ia32_pfrsqit1((a),(b))\n"
+            "#define _m_pfrsqrt(a)        __builtin_ia32_pfrsqrt((a))\n"
+            "#define _m_pfsub(a,b)        __builtin_ia32_pfsub((a),(b))\n"
+            "#define _m_pfsubr(a,b)       __builtin_ia32_pfsubr((a),(b))\n"
+            "#define _m_pi2fd(a)          __builtin_ia32_pi2fd((a))\n"
+            "#define _m_pmulhrw(a,b)      __builtin_ia32_pmulhrw((a),(b))\n"
+            "static __m64 _m_from_float(float f) {\n"
+            "    float v[2]; v[0] = f; v[1] = 0.0f; return *(const __m64 *)v;\n"
+            "}\n"
+            "static __m64 _m_from_float2(float f1, float f0) {\n"
+            "    float v[2]; v[0] = f0; v[1] = f1; return *(const __m64 *)v;\n"
+            "}\n"
+            "static float _m_to_float(__m64 m) {\n"
+            "    float v[2]; *(__m64 *)v = m; return v[0];\n"
+            "}\n"
+            "#ifdef __3dNOW_A__\n"
+            "__m64 __builtin_ia32_pf2iw(__m64 a);\n"
+            "__m64 __builtin_ia32_pi2fw(__m64 a);\n"
+            "__m64 __builtin_ia32_pfnacc(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pfpnacc(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pswapd(__m64 a);\n"
+            "#define _m_pf2iw(a)          __builtin_ia32_pf2iw((a))\n"
+            "#define _m_pi2fw(a)          __builtin_ia32_pi2fw((a))\n"
+            "#define _m_pfnacc(a,b)       __builtin_ia32_pfnacc((a),(b))\n"
+            "#define _m_pfpnacc(a,b)      __builtin_ia32_pfpnacc((a),(b))\n"
+            "#define _m_pswapd(a)         __builtin_ia32_pswapd((a))\n"
+            "#endif\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "necv.h") == 0) {
+        return
+            "#ifndef _SGCC_NECV_H\n"
+            "#define _SGCC_NECV_H\n"
+            "#ifndef __SGCC_NEC_V__\n"
+            "#error \"<necv.h> requires NEC V20/V30/V25/V35/V33/V53 (--cpu=v20|v30|v25|v35|v33|v53)\"\n"
+            "#endif\n"
+            "int            __nec_test1(unsigned short val, unsigned char bit);\n"
+            "unsigned short __nec_set1(unsigned short val, unsigned char bit);\n"
+            "unsigned short __nec_clr1(unsigned short val, unsigned char bit);\n"
+            "unsigned short __nec_not1(unsigned short val, unsigned char bit);\n"
+            "int            __nec_test1_imm(unsigned short val, int bit);\n"
+            "unsigned short __nec_set1_imm(unsigned short val, int bit);\n"
+            "unsigned short __nec_clr1_imm(unsigned short val, int bit);\n"
+            "unsigned short __nec_not1_imm(unsigned short val, int bit);\n"
+            "unsigned char  __nec_rol4(unsigned char *mem, unsigned char nibble);\n"
+            "unsigned char  __nec_ror4(unsigned char *mem, unsigned char nibble);\n"
+            "int            __nec_add4s(unsigned char *dst, const unsigned char *src, unsigned char ndigits);\n"
+            "int            __nec_sub4s(unsigned char *dst, const unsigned char *src, unsigned char ndigits);\n"
+            "int            __nec_cmp4s(const unsigned char *dst, const unsigned char *src, unsigned char ndigits);\n"
+            "void           __nec_ins(unsigned char *dst, unsigned char bit_off, unsigned char bit_len, unsigned short val);\n"
+            "unsigned short __nec_ext(const unsigned char *src, unsigned char bit_off, unsigned char bit_len);\n"
+            "#ifdef __NEC_8080_EMU__\n"
+            "void           __nec_brkem(int vec);\n"
+            "#endif\n"
+            "#ifdef __SGCC_CPU_V25__\n"
+            "void           __nec_stop(void);\n"
+            "void           __nec_fint(void);\n"
+            "void           __nec_retrbi(void);\n"
+            "void           __nec_movspa(void);\n"
+            "#endif\n"
+            "#ifdef __NEC_XA__\n"
+            "void           __nec_brkxa(int vec);\n"
+            "void           __nec_retxa(int vec);\n"
+            "#endif\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "ct386.h") == 0) {
+        return
+            "#ifndef _SGCC_CT386_H\n"
+            "#define _SGCC_CT386_H\n"
+            "#ifndef __SGCC_CT386__\n"
+            "#error \"<ct386.h> requires Chips and Technologies Super386 (--target=ct386 or --cpu=ct386)\"\n"
+            "#endif\n"
+            // SCALL の機能番号（Super386 DX Programmer's Manual 表 A-22）。bit 31 = 1 は SuperState V 側の番地
+            "#define CT_SCALL_CPU_VERSION   0u\n" // 7:0 = 種別（下の CT_CPU_*）、15:8 = ステッピング
+            "#define CT_SCALL_ENABLE_SSV    1u\n" // CPL 0
+            "#define CT_SCALL_ENABLE_SSV2   2u\n" // CPL 0（予備の記述子）
+            "#define CT_SCALL_CACHE_OFF     4u\n" // CPL 0
+            "#define CT_SCALL_CACHE_ON      5u\n" // CPL 0
+            "#define CT_SCALL_CACHE_QUERY   6u\n"
+            "#define CT_SCALL_CACHE_FLUSH   7u\n"
+            "#define CT_SCALL_FAILED        0xFFFFFFFFu\n"
+            "#define CT_CPU_38600DXE        0u\n"
+            "#define CT_CPU_38600SXE        1u\n"
+            "#define CT_CPU_38605DXE        2u\n"
+            "#define CT_CPU_38605SXE        3u\n"
+            "unsigned int __ct_scall(unsigned int fn);\n"
+            // 以下は SuperState V モードの中だけで有効（通常モードでは未定義命令例外）
+            "void         __ct_sret(void);\n"
+            "void         __ct_sresume(void);\n"
+            "void         __ct_svector(void);\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "ibmslc.h") == 0) {
+        return
+            "#ifndef _SGCC_IBMSLC_H\n"
+            "#define _SGCC_IBMSLC_H\n"
+            "#ifndef __SGCC_IBM_SLC__\n"
+            "#error \"<ibmslc.h> requires IBM 386SLC/486SLC2/Blue Lightning (--target=ibm386slc|ibm486slc2)\"\n"
+            "#endif\n"
+            "#define IBM_MSR_OPERATION    0x1000u\n" // Processor Operation Register
+            "#define IBM_MSR_CACHE_REGION 0x1001u\n" // Cache Region Control Register
+            "#define IBM_MSR_OPERATION2   0x1002u\n" // クロック倍率など（486SLC2 / Blue Lightning）
+            "#ifdef __IBM_BLUE_LIGHTNING__\n"
+            "#define IBM_MSR_CONTROL      0x1004u\n" // Processor Control Register（486BL3）
+            "#endif\n"
+            "unsigned long long __ibm_rdmsr(unsigned int msr);\n"
+            "void               __ibm_wrmsr(unsigned int msr, unsigned long long val);\n"
+            "#ifdef __IBM_486SLC2__\n"
+            "void               __ibm_invd(void);\n"
+            "void               __ibm_wbinvd(void);\n"
+            "#endif\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "cyrixmmx.h") == 0) {
+        return
+            "#ifndef _SGCC_CYRIXMMX_H\n"
+            "#define _SGCC_CYRIXMMX_H\n"
+            "#ifndef __SGCC_CYRIX_EMMI__\n"
+            "#error \"<cyrixmmx.h> requires Cyrix 6x86MX/MII EMMI (--target=cyrix-mii or --cpu=cyrix-mii)\"\n"
+            "#endif\n"
+            "#include <mmintrin.h>\n"
+            "__m64 __builtin_ia32_paveb(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_paddsiw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmagw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pdistib(__m64 acc, __m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_psubsiw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmvzb(__m64 cond, __m64 dst, __m64 src);\n"
+            "__m64 __builtin_ia32_pmulhrwc(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmvnzb(__m64 cond, __m64 dst, __m64 src);\n"
+            "__m64 __builtin_ia32_pmvlzb(__m64 cond, __m64 dst, __m64 src);\n"
+            "__m64 __builtin_ia32_pmvgezb(__m64 cond, __m64 dst, __m64 src);\n"
+            "__m64 __builtin_ia32_pmulhriw(__m64 a, __m64 b);\n"
+            "__m64 __builtin_ia32_pmachriw(__m64 acc, __m64 a, __m64 b);\n"
+            "#define _mm_ave_pu8(a,b)          __builtin_ia32_paveb((a),(b))\n"
+            "#define _mm_addsiw(a,b)           __builtin_ia32_paddsiw((a),(b))\n"
+            "#define _mm_mag_pi16(a,b)         __builtin_ia32_pmagw((a),(b))\n"
+            "#define _mm_dist_pu8(acc,a,b)     __builtin_ia32_pdistib((acc),(a),(b))\n"
+            "#define _mm_subsiw(a,b)           __builtin_ia32_psubsiw((a),(b))\n"
+            "#define _mm_mvzb(c,d,s)           __builtin_ia32_pmvzb((c),(d),(s))\n"
+            "#define _mm_mulhrw_cyrix(a,b)     __builtin_ia32_pmulhrwc((a),(b))\n"
+            "#define _mm_mvnzb(c,d,s)          __builtin_ia32_pmvnzb((c),(d),(s))\n"
+            "#define _mm_mvlzb(c,d,s)          __builtin_ia32_pmvlzb((c),(d),(s))\n"
+            "#define _mm_mvgezb(c,d,s)         __builtin_ia32_pmvgezb((c),(d),(s))\n"
+            "#define _mm_mulhriw(a,b)          __builtin_ia32_pmulhriw((a),(b))\n"
+            "#define _mm_machriw(acc,a,b)      __builtin_ia32_pmachriw((acc),(a),(b))\n"
+            "void         __cyrix_smint(void);\n"
+            "unsigned int __cyrix_rdshr(void);\n"
+            "void         __cyrix_wrshr(unsigned int val);\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "viapadlock.h") == 0) {
+        return
+            "#ifndef _SGCC_VIAPADLOCK_H\n"
+            "#define _SGCC_VIAPADLOCK_H\n"
+            "#ifndef __VIA_PADLOCK__\n"
+            "#error \"<viapadlock.h> requires VIA C3 (Nehemiah) / C7 / Nano or Zhaoxin KaiXian\"\n"
+            "#endif\n"
+            "#include <xmmintrin.h>\n"
+            "#define VIA_CW_AES128_ENC 0x0000000Au\n"
+            "#define VIA_CW_AES128_DEC 0x0000020Au\n"
+            "unsigned int __via_xstore(void *buf, unsigned int quality);\n"
+            "void         __via_xcrypt_ecb(void *dst, const void *src, const void *key, const void *cw, unsigned int blocks);\n"
+            "void         __via_xcrypt_cbc(void *dst, const void *src, const void *key, void *iv, const void *cw, unsigned int blocks);\n"
+            "void         __via_xcrypt_cfb(void *dst, const void *src, const void *key, void *iv, const void *cw, unsigned int blocks);\n"
+            "void         __via_xcrypt_ofb(void *dst, const void *src, const void *key, void *iv, const void *cw, unsigned int blocks);\n"
+            "#ifdef __VIA_C3__\n"
+            // JMPAI EAX: 代替命令モードで entry へ移る。戻り番地は積まれず、C7 以降には無い命令
+            "void         __via_altinst(void *entry);\n"
+            "#endif\n"
+            "#ifdef __VIA_PADLOCK_ACE2__\n"
+            "void         __via_xcrypt_ctr(void *dst, const void *src, const void *key, void *iv, const void *cw, unsigned int blocks);\n"
+            "#endif\n"
+            "#ifdef __VIA_PADLOCK_PHE__\n"
+            // state は 16 バイト境界・VIA_PHE_STATE_BYTES 以上で、先に VIA_SHA*_INIT で初期値を入れる。
+            // 結果は 32 ビット語のまま残るので、バイト列のダイジェストにするには語ごとに反転する
+            "#define VIA_PHE_STATE_BYTES 128\n"
+            "#define VIA_SHA1_INIT(st) ((st)[0]=0x67452301u,(st)[1]=0xEFCDAB89u,(st)[2]=0x98BADCFEu,"
+            "(st)[3]=0x10325476u,(st)[4]=0xC3D2E1F0u)\n"
+            "#define VIA_SHA256_INIT(st) ((st)[0]=0x6A09E667u,(st)[1]=0xBB67AE85u,(st)[2]=0x3C6EF372u,"
+            "(st)[3]=0xA54FF53Au,(st)[4]=0x510E527Fu,(st)[5]=0x9B05688Cu,(st)[6]=0x1F83D9ABu,(st)[7]=0x5BE0CD19u)\n"
+            "void         __via_xsha1(void *digest, const void *src, unsigned int len);\n"
+            "void         __via_xsha256(void *digest, const void *src, unsigned int len);\n"
+            "#endif\n"
+            "#ifdef __VIA_PADLOCK_PMM__\n"
+            // param = { -(1/M mod 2^32), &A, &B, &R, &M, &scratch32 }。R は 0 で埋めておく
+            "void         __via_montmul(const void *param, unsigned int bits);\n"
+            "#endif\n"
+            "#endif\n";
+    }
+    if (strcmp(name, "zhaoxingmi.h") == 0) {
+        return
+            "#ifndef _SGCC_ZHAOXINGMI_H\n"
+            "#define _SGCC_ZHAOXINGMI_H\n"
+            "#ifndef __SGCC_ZHAOXIN_GMI__\n"
+            "#error \"<zhaoxingmi.h> requires Zhaoxin KaiXian (--target=kaixian or --cpu=kaixian)\"\n"
+            "#endif\n"
+            "#include <viapadlock.h>\n"
+            // CCS_ENCRYPT の制御語 = ZX_SM4_ENC / DEC のどちらかと、モード 1 つの論理和
+            "#define ZX_SM4_ENC 0x20u\n"
+            "#define ZX_SM4_DEC 0x21u\n"
+            "#define ZX_SM4_ECB 0x40u\n"
+            "#define ZX_SM4_CBC 0x80u\n"
+            "#define ZX_SM4_CFB 0x100u\n"
+            "#define ZX_SM4_OFB 0x200u\n"
+            "#define ZX_SM4_CTR 0x400u\n"
+            // SM3 の状態はダイジェストと同じビッグエンディアンのバイト列（VIA_PHE_STATE_BYTES 以上を渡す）
+            "#define ZX_SM3_INIT(st) ((st)[0]=0x6F168073u,(st)[1]=0xB9B21449u,(st)[2]=0xD7422417u,"
+            "(st)[3]=0x00068ADAu,(st)[4]=0xBC306FA9u,(st)[5]=0xAA383116u,(st)[6]=0x4DEE8DE3u,(st)[7]=0x4E0EFBB0u)\n"
+            // len = 0 のハッシュは ZX-D 以降では何もしない命令になる
+            "void __zx_sm3(void *state, const void *src, unsigned int len);\n"
+            "void __zx_sm4(void *dst, const void *src, const void *key, void *iv, unsigned int ctrl, unsigned int blocks);\n"
+            // 128 バイト単位の圧縮関数だけを行う（パディングは呼び出し側）
+            "void __zx_xsha384(void *state, const void *src, unsigned int chunks);\n"
+            "void __zx_xsha512(void *state, const void *src, unsigned int chunks);\n"
+            // r = a*b mod m / r = a^b mod m（m は奇数で a, b より大きい。bits は 256..32768 の 128 の倍数）
+            "#define ZX_PMM_SCRATCH_BYTES(bits) (3u * ((bits) / 8u) + 40u)\n"
+            "void __zx_montmul2(void *r, const void *a, const void *b, const void *m, void *scratch, unsigned int bits);\n"
+            "void __zx_xmodexp(void *r, const void *a, const void *b, const void *m, void *scratch, unsigned int bits);\n"
+            // SM2（KX-6000G 以降）。使うレジスタは機能ごとに違うので構造体で渡す。EAX/ECX/EDI は書き戻される
+            "#define ZX_SM2_ENCRYPT   0x01u\n"
+            "#define ZX_SM2_DECRYPT   0x02u\n"
+            "#define ZX_SM2_SIGN      0x04u\n"
+            "#define ZX_SM2_VERIFY    0x08u\n"
+            "#define ZX_SM2_KEYEX1    0x10u\n"
+            "#define ZX_SM2_KEYEX2    0x15u\n"
+            "#define ZX_SM2_KEYEX3    0x16u\n"
+            "#define ZX_SM2_PREPROC1  0x20u\n"
+            "#define ZX_SM2_PREPROC2  0x21u\n"
+            "#define ZX_SM2_FAILED    0x40u\n" // 戻り値（EDX）のビット
+            "typedef struct { unsigned int eax, ebx, ecx, esi, edi; } zx_sm2_regs_t;\n"
+            "unsigned int __zx_sm2(unsigned int func, zx_sm2_regs_t *regs);\n"
+            "#endif\n";
+    }
     if (strcmp(name, "iso646.h") == 0) {
         return
             "#ifndef _SGCC_ISO646_H\n"
@@ -7001,6 +7403,36 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
         } else if (strcmp(cpu, "286") == 0 || strcmp(cpu, "80286") == 0 ||
                    strcmp(cpu, "i286") == 0) {
             pp_define_obj(ctx, "__SGCC_CPU_286__", 16, "1", 1);
+        } else if (pp_str_eq_ci(cpu, "v20") || pp_str_eq_ci(cpu, "v30") ||
+                   pp_str_eq_ci(cpu, "nec-v20") || pp_str_eq_ci(cpu, "nec-v30")) {
+            pp_define_obj(ctx, "__SGCC_CPU_186__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_NEC_V__", 14, "1", 1);
+            pp_define_obj(ctx, "__NEC_V__", 9, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_V20__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_V30__", 16, "1", 1);
+            pp_define_obj(ctx, "__NEC_V20__", 11, "1", 1);
+            pp_define_obj(ctx, "__NEC_V30__", 11, "1", 1);
+            pp_define_obj(ctx, "__NEC_8080_EMU__", 16, "1", 1);
+        } else if (pp_str_eq_ci(cpu, "v25") || pp_str_eq_ci(cpu, "v35") ||
+                   pp_str_eq_ci(cpu, "nec-v25") || pp_str_eq_ci(cpu, "nec-v35")) {
+            pp_define_obj(ctx, "__SGCC_CPU_186__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_NEC_V__", 14, "1", 1);
+            pp_define_obj(ctx, "__NEC_V__", 9, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_V25__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_V35__", 16, "1", 1);
+            pp_define_obj(ctx, "__NEC_V25__", 11, "1", 1);
+            pp_define_obj(ctx, "__NEC_V35__", 11, "1", 1);
+        } else if (pp_str_eq_ci(cpu, "v33") || pp_str_eq_ci(cpu, "v33a") ||
+                   pp_str_eq_ci(cpu, "v53") || pp_str_eq_ci(cpu, "v53a") ||
+                   pp_str_eq_ci(cpu, "nec-v33") || pp_str_eq_ci(cpu, "nec-v53")) {
+            pp_define_obj(ctx, "__SGCC_CPU_186__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_NEC_V__", 14, "1", 1);
+            pp_define_obj(ctx, "__NEC_V__", 9, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_V33__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CPU_V53__", 16, "1", 1);
+            pp_define_obj(ctx, "__NEC_V33__", 11, "1", 1);
+            pp_define_obj(ctx, "__NEC_V53__", 11, "1", 1);
+            pp_define_obj(ctx, "__NEC_XA__", 10, "1", 1);
         } else {
             pp_define_obj(ctx, "__SGCC_CPU_8086__", 17, "1", 1);
         }
@@ -7018,29 +7450,105 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
         }
     }
     if (tgt && (strncmp(tgt->name, "i386", 4) == 0 || strncmp(tgt->name, "i486", 4) == 0 ||
-                strncmp(tgt->name, "i586", 4) == 0 || strncmp(tgt->name, "pentium", 7) == 0)) {
+                strncmp(tgt->name, "i586", 4) == 0 || strncmp(tgt->name, "i686", 4) == 0 ||
+                strncmp(tgt->name, "pentium", 7) == 0 || strncmp(tgt->name, "k6-", 3) == 0 ||
+                strncmp(tgt->name, "ct386", 5) == 0 || strncmp(tgt->name, "ibm386", 6) == 0 ||
+                strncmp(tgt->name, "ibm486", 6) == 0 || strncmp(tgt->name, "cyrix-", 6) == 0 ||
+                strncmp(tgt->name, "via-", 4) == 0 || strncmp(tgt->name, "kaixian", 7) == 0)) {
         const char *cpu = (opts && opts->cpu_name) ? opts->cpu_name : "";
         bool is486sx = (strcmp(cpu, "486sx") == 0 || strcmp(cpu, "i486sx") == 0 ||
                         strcmp(cpu, "80486sx") == 0);
         int level = 3;
-        bool has_mmx = false;
-        if (strncmp(tgt->name, "pentium-mmx", 11) == 0) { level = 5; has_mmx = true; }
-        else if (strncmp(tgt->name, "i586", 4) == 0)    { level = 5; }
-        else if (strncmp(tgt->name, "i486", 4) == 0)    { level = 4; }
+        bool has_mmx = false, has_sse = false, has_3dnow = false, has_3dnow_ext = false;
+        bool has_ct386 = false, has_ibm_slc = false, is_ibm_bl = false, has_cyrix_emmi = false;
+        int via_padlock = 0; // 1=C3 Nehemiah (RNG+ACE), 2=C7/Nano/KaiXian (RNG+ACE2+PHE+PMM)
+        int via_sub = 0;     // 1=C3, 2=C7, 3=Nano
+        bool has_gmi = false;
+        int p6_sub = 0; // 1=pentiumpro, 2=pentium2, 3=pentium3
+        int k6_sub = 0; // 2=k6-2, 3=k6-2+, 4=k6-3, 5=k6-3+
+        if (strncmp(tgt->name, "kaixian", 7) == 0)          { level = 6; has_mmx = true; has_sse = true; via_padlock = 2; has_gmi = true; }
+        else if (strncmp(tgt->name, "via-nano", 8) == 0)    { level = 6; has_mmx = true; has_sse = true; via_padlock = 2; via_sub = 3; }
+        else if (strncmp(tgt->name, "via-c7", 6) == 0)      { level = 6; has_mmx = true; has_sse = true; via_padlock = 2; via_sub = 2; }
+        else if (strncmp(tgt->name, "via-c3", 6) == 0)      { level = 6; has_mmx = true; has_sse = true; via_padlock = 1; via_sub = 1; }
+        else if (strncmp(tgt->name, "cyrix-mii", 9) == 0)   { level = 6; has_mmx = true; has_cyrix_emmi = true; }
+        else if (strncmp(tgt->name, "ibm486slc2", 10) == 0) { level = 4; has_ibm_slc = true; }
+        else if (strncmp(tgt->name, "ibm386slc", 9) == 0)   { level = 3; has_ibm_slc = true; }
+        else if (strncmp(tgt->name, "ct386", 5) == 0)       { level = 3; has_ct386 = true; }
+        else if (strncmp(tgt->name, "pentium3", 8) == 0)    { level = 6; p6_sub = 3; has_mmx = true; has_sse = true; }
+        else if (strncmp(tgt->name, "pentium2", 8) == 0)    { level = 6; p6_sub = 2; has_mmx = true; }
+        else if (strncmp(tgt->name, "i686", 4) == 0)        { level = 6; p6_sub = 1; }
+        else if (strncmp(tgt->name, "k6-2+", 5) == 0)       { level = 5; k6_sub = 3; has_mmx = true; has_3dnow = true; has_3dnow_ext = true; }
+        else if (strncmp(tgt->name, "k6-2", 4) == 0)        { level = 5; k6_sub = 2; has_mmx = true; has_3dnow = true; }
+        else if (strncmp(tgt->name, "k6-3", 4) == 0)        { level = 5; k6_sub = 4; has_mmx = true; has_3dnow = true; }
+        else if (strncmp(tgt->name, "pentium-mmx", 11) == 0){ level = 5; has_mmx = true; }
+        else if (strncmp(tgt->name, "i586", 4) == 0)        { level = 5; }
+        else if (strncmp(tgt->name, "i486", 4) == 0)        { level = 4; }
         if (*cpu) {
-            if (strcmp(cpu, "386") == 0 || strcmp(cpu, "i386") == 0 || strcmp(cpu, "80386") == 0) {
-                level = 3; has_mmx = false;
+            if (strcmp(cpu, "ct386") == 0 || strcmp(cpu, "super386") == 0 ||
+                strcmp(cpu, "38600dx") == 0 || strcmp(cpu, "38605dx") == 0) {
+                level = 3; p6_sub = 0; k6_sub = 0; has_mmx = has_sse = has_3dnow = has_3dnow_ext = false;
+                has_ct386 = true; has_ibm_slc = is_ibm_bl = has_cyrix_emmi = has_gmi = false; via_padlock = via_sub = 0;
+            } else if (strcmp(cpu, "ibm386slc") == 0 || strcmp(cpu, "386slc") == 0) {
+                level = 3; p6_sub = 0; k6_sub = 0; has_mmx = has_sse = has_3dnow = has_3dnow_ext = false;
+                has_ct386 = false; has_ibm_slc = true; is_ibm_bl = false; has_cyrix_emmi = has_gmi = false; via_padlock = via_sub = 0;
+            } else if (strcmp(cpu, "ibm486slc2") == 0 || strcmp(cpu, "486slc2") == 0 || strcmp(cpu, "486slc") == 0) {
+                level = 4; p6_sub = 0; k6_sub = 0; has_mmx = has_sse = has_3dnow = has_3dnow_ext = false;
+                has_ct386 = false; has_ibm_slc = true; is_ibm_bl = false; has_cyrix_emmi = has_gmi = false; via_padlock = via_sub = 0;
+            } else if (strcmp(cpu, "bluelightning") == 0 || strcmp(cpu, "blue-lightning") == 0 ||
+                       strcmp(cpu, "486bl") == 0 || strcmp(cpu, "ibm-bl") == 0) {
+                level = 4; p6_sub = 0; k6_sub = 0; has_mmx = has_sse = has_3dnow = has_3dnow_ext = false;
+                has_ct386 = false; has_ibm_slc = true; is_ibm_bl = true; has_cyrix_emmi = has_gmi = false; via_padlock = via_sub = 0;
+            } else if (strcmp(cpu, "cyrix-mii") == 0 || strcmp(cpu, "6x86mx") == 0 ||
+                       strcmp(cpu, "mii") == 0 || strcmp(cpu, "emmi") == 0) {
+                level = 6; p6_sub = 0; k6_sub = 0; has_mmx = true; has_sse = has_3dnow = has_3dnow_ext = false;
+                has_ct386 = has_ibm_slc = is_ibm_bl = has_gmi = false; has_cyrix_emmi = true; via_padlock = via_sub = 0;
+            } else if (strcmp(cpu, "via-c3") == 0 || strcmp(cpu, "nehemiah") == 0 || strcmp(cpu, "c3") == 0) {
+                level = 6; p6_sub = 0; k6_sub = 0; has_mmx = true; has_sse = true; has_3dnow = has_3dnow_ext = false;
+                has_ct386 = has_ibm_slc = is_ibm_bl = has_cyrix_emmi = has_gmi = false; via_padlock = 1; via_sub = 1;
+            } else if (strcmp(cpu, "via-c7") == 0 || strcmp(cpu, "c7") == 0 || strcmp(cpu, "esther") == 0) {
+                level = 6; p6_sub = 0; k6_sub = 0; has_mmx = true; has_sse = true; has_3dnow = has_3dnow_ext = false;
+                has_ct386 = has_ibm_slc = is_ibm_bl = has_cyrix_emmi = has_gmi = false; via_padlock = 2; via_sub = 2;
+            } else if (strcmp(cpu, "via-nano") == 0 || strcmp(cpu, "nano") == 0 || strcmp(cpu, "isaiah") == 0) {
+                level = 6; p6_sub = 0; k6_sub = 0; has_mmx = true; has_sse = true; has_3dnow = has_3dnow_ext = false;
+                has_ct386 = has_ibm_slc = is_ibm_bl = has_cyrix_emmi = has_gmi = false; via_padlock = 2; via_sub = 3;
+            } else if (strcmp(cpu, "kaixian") == 0 || strcmp(cpu, "zhaoxin") == 0 ||
+                       strcmp(cpu, "kx5000") == 0 || strcmp(cpu, "kx6000") == 0 || strcmp(cpu, "kx7000") == 0) {
+                level = 6; p6_sub = 0; k6_sub = 0; has_mmx = true; has_sse = true; has_3dnow = has_3dnow_ext = false;
+                has_ct386 = has_ibm_slc = is_ibm_bl = has_cyrix_emmi = false; via_padlock = 2; via_sub = 0; has_gmi = true;
+            } else if (strcmp(cpu, "386") == 0 || strcmp(cpu, "i386") == 0 || strcmp(cpu, "80386") == 0) {
+                level = 3; p6_sub = 0; k6_sub = 0; has_mmx = false; has_sse = false; has_3dnow = false; has_3dnow_ext = false;
             } else if (strcmp(cpu, "486") == 0 || strcmp(cpu, "i486") == 0 || strcmp(cpu, "80486") == 0 ||
                        strcmp(cpu, "486dx") == 0 || strcmp(cpu, "i486dx") == 0 || strcmp(cpu, "80486dx") == 0 ||
                        is486sx || strcmp(cpu, "486dx2") == 0 || strcmp(cpu, "486dx4") == 0) {
-                level = 4; has_mmx = false;
+                level = 4; p6_sub = 0; k6_sub = 0; has_mmx = false; has_sse = false; has_3dnow = false; has_3dnow_ext = false;
             } else if (strcmp(cpu, "586") == 0 || strcmp(cpu, "i586") == 0 ||
                        strcmp(cpu, "pentium") == 0 || strcmp(cpu, "p5") == 0) {
-                level = 5; has_mmx = false;
+                level = 5; p6_sub = 0; k6_sub = 0; has_mmx = false; has_sse = false; has_3dnow = false; has_3dnow_ext = false;
             } else if (strcmp(cpu, "pentium-mmx") == 0 || strcmp(cpu, "i586-mmx") == 0 ||
                        strcmp(cpu, "586-mmx") == 0 || strcmp(cpu, "p55c") == 0 ||
                        strcmp(cpu, "mmx") == 0 || strcmp(cpu, "pentiummmx") == 0) {
-                level = 5; has_mmx = true;
+                level = 5; p6_sub = 0; k6_sub = 0; has_mmx = true; has_sse = false; has_3dnow = false; has_3dnow_ext = false;
+            } else if (strcmp(cpu, "k6-2") == 0 || strcmp(cpu, "k62") == 0 || strcmp(cpu, "3dnow") == 0) {
+                level = 5; p6_sub = 0; k6_sub = 2; has_mmx = true; has_sse = false; has_3dnow = true; has_3dnow_ext = false;
+            } else if (strcmp(cpu, "k6-2+") == 0 || strcmp(cpu, "k62+") == 0 ||
+                       strcmp(cpu, "k6-2plus") == 0 || strcmp(cpu, "k62plus") == 0 || strcmp(cpu, "3dnow+") == 0) {
+                level = 5; p6_sub = 0; k6_sub = 3; has_mmx = true; has_sse = false; has_3dnow = true; has_3dnow_ext = true;
+            } else if (strcmp(cpu, "k6-3") == 0 || strcmp(cpu, "k63") == 0 || strcmp(cpu, "k6-iii") == 0) {
+                level = 5; p6_sub = 0; k6_sub = 4; has_mmx = true; has_sse = false; has_3dnow = true; has_3dnow_ext = false;
+            } else if (strcmp(cpu, "k6-3+") == 0 || strcmp(cpu, "k63+") == 0 ||
+                       strcmp(cpu, "k6-3plus") == 0 || strcmp(cpu, "k6-iii+") == 0) {
+                level = 5; p6_sub = 0; k6_sub = 5; has_mmx = true; has_sse = false; has_3dnow = true; has_3dnow_ext = true;
+            } else if (strcmp(cpu, "686") == 0 || strcmp(cpu, "i686") == 0 ||
+                       strcmp(cpu, "pentiumpro") == 0 || strcmp(cpu, "pentium-pro") == 0 ||
+                       strcmp(cpu, "ppro") == 0 || strcmp(cpu, "p6") == 0) {
+                level = 6; p6_sub = 1; k6_sub = 0; has_mmx = false; has_sse = false; has_3dnow = false; has_3dnow_ext = false;
+            } else if (strcmp(cpu, "pentium2") == 0 || strcmp(cpu, "pentium-ii") == 0 ||
+                       strcmp(cpu, "pentiumii") == 0 || strcmp(cpu, "p2") == 0 || strcmp(cpu, "pii") == 0) {
+                level = 6; p6_sub = 2; k6_sub = 0; has_mmx = true; has_sse = false; has_3dnow = false; has_3dnow_ext = false;
+            } else if (strcmp(cpu, "pentium3") == 0 || strcmp(cpu, "pentium-iii") == 0 ||
+                       strcmp(cpu, "pentiumiii") == 0 || strcmp(cpu, "p3") == 0 ||
+                       strcmp(cpu, "piii") == 0 || strcmp(cpu, "sse") == 0) {
+                level = 6; p6_sub = 3; k6_sub = 0; has_mmx = true; has_sse = true; has_3dnow = false; has_3dnow_ext = false;
             }
         }
         bool has_fpu = !is486sx;
@@ -7049,17 +7557,33 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
             has_fpu = !(strcmp(f, "none") == 0 || strcmp(f, "off") == 0 ||
                         strcmp(f, "no") == 0 || strcmp(f, "0") == 0 || strcmp(f, "soft") == 0);
         }
-        if (level >= 5) {
+        if (level >= 6) {
+            pp_define_obj(ctx, "__SGCC_CPU_686__", 16, "1", 1);
+            pp_define_obj(ctx, "__i686__", 8, "1", 1);
+            pp_define_obj(ctx, "__i686", 6, "1", 1);
+            pp_define_obj(ctx, "i686", 4, "1", 1);
+            if (p6_sub > 0) {
+                pp_define_obj(ctx, "__pentiumpro__", 14, "1", 1);
+                pp_define_obj(ctx, "__pentiumpro", 12, "1", 1);
+                if (p6_sub == 2) pp_define_obj(ctx, "__pentium2__", 12, "1", 1);
+                if (p6_sub == 3) pp_define_obj(ctx, "__pentium3__", 12, "1", 1);
+            }
+        } else if (level == 5) {
             pp_define_obj(ctx, "__SGCC_CPU_586__", 16, "1", 1);
             pp_define_obj(ctx, "__i586__", 8, "1", 1);
             pp_define_obj(ctx, "__i586", 6, "1", 1);
             pp_define_obj(ctx, "i586", 4, "1", 1);
-            pp_define_obj(ctx, "__pentium__", 11, "1", 1);
-            pp_define_obj(ctx, "__pentium", 9, "1", 1);
-            if (has_mmx) {
-                pp_define_obj(ctx, "__SGCC_MMX__", 12, "1", 1);
-                pp_define_obj(ctx, "__MMX__", 7, "1", 1);
-                pp_define_obj(ctx, "__pentium_mmx__", 15, "1", 1);
+            if (k6_sub > 0) {
+                pp_define_obj(ctx, "__k6__", 6, "1", 1);
+                pp_define_obj(ctx, "__k6", 4, "1", 1);
+                if (k6_sub == 2 || k6_sub == 3) pp_define_obj(ctx, "__k6_2__", 8, "1", 1);
+                if (k6_sub == 3) pp_define_obj(ctx, "__k6_2_plus__", 13, "1", 1);
+                if (k6_sub == 4 || k6_sub == 5) pp_define_obj(ctx, "__k6_3__", 8, "1", 1);
+                if (k6_sub == 5) pp_define_obj(ctx, "__k6_3_plus__", 13, "1", 1);
+            } else {
+                pp_define_obj(ctx, "__pentium__", 11, "1", 1);
+                pp_define_obj(ctx, "__pentium", 9, "1", 1);
+                if (has_mmx) pp_define_obj(ctx, "__pentium_mmx__", 15, "1", 1);
             }
         } else if (level == 4) {
             pp_define_obj(ctx, "__SGCC_CPU_486__", 16, "1", 1);
@@ -7069,8 +7593,74 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
         } else {
             pp_define_obj(ctx, "__SGCC_CPU_386__", 16, "1", 1);
         }
+        if (has_ct386) {
+            pp_define_obj(ctx, "__SGCC_CT386__", 14, "1", 1);
+            pp_define_obj(ctx, "__CT_SUPER386__", 15, "1", 1);
+            pp_define_obj(ctx, "__SUPER386__", 12, "1", 1);
+        }
+        if (has_ibm_slc) {
+            pp_define_obj(ctx, "__SGCC_IBM_SLC__", 16, "1", 1);
+            pp_define_obj(ctx, "__SGCC_IBM_MSR__", 16, "1", 1);
+            if (level <= 3) pp_define_obj(ctx, "__IBM_386SLC__", 14, "1", 1);
+            else            pp_define_obj(ctx, "__IBM_486SLC2__", 15, "1", 1);
+            if (is_ibm_bl)  pp_define_obj(ctx, "__IBM_BLUE_LIGHTNING__", 22, "1", 1);
+        }
+        if (has_cyrix_emmi) {
+            pp_define_obj(ctx, "__CYRIX__", 9, "1", 1);
+            pp_define_obj(ctx, "__cyrix_6x86mx__", 16, "1", 1);
+            pp_define_obj(ctx, "__cyrix_mii__", 13, "1", 1);
+            pp_define_obj(ctx, "__EMMI__", 8, "1", 1);
+            pp_define_obj(ctx, "__SGCC_CYRIX_EMMI__", 19, "1", 1);
+        }
+        if (via_padlock > 0) {
+            pp_define_obj(ctx, "__VIA_PADLOCK__", 15, "1", 1);
+            pp_define_obj(ctx, "__VIA_PADLOCK_RNG__", 19, "1", 1);
+            pp_define_obj(ctx, "__VIA_PADLOCK_ACE__", 19, "1", 1);
+            if (via_padlock >= 2) {
+                pp_define_obj(ctx, "__VIA_PADLOCK_ACE2__", 20, "1", 1);
+                pp_define_obj(ctx, "__VIA_PADLOCK_PHE__", 19, "1", 1);
+                pp_define_obj(ctx, "__VIA_PADLOCK_PMM__", 19, "1", 1);
+            }
+            if (via_sub > 0) {
+                pp_define_obj(ctx, "__VIA__", 7, "1", 1);
+                if (via_sub == 1) {
+                    pp_define_obj(ctx, "__VIA_C3__", 10, "1", 1);
+                    pp_define_obj(ctx, "__VIA_NEHEMIAH__", 16, "1", 1);
+                } else if (via_sub == 2) {
+                    pp_define_obj(ctx, "__VIA_C7__", 10, "1", 1);
+                } else if (via_sub == 3) {
+                    pp_define_obj(ctx, "__VIA_NANO__", 12, "1", 1);
+                }
+            }
+        }
+        if (has_gmi) {
+            pp_define_obj(ctx, "__ZHAOXIN__", 11, "1", 1);
+            pp_define_obj(ctx, "__KAIXIAN__", 11, "1", 1);
+            pp_define_obj(ctx, "__SGCC_ZHAOXIN_GMI__", 20, "1", 1);
+            pp_define_obj(ctx, "__ZHAOXIN_GMI__", 15, "1", 1);
+            pp_define_obj(ctx, "__ZHAOXIN_SM3__", 15, "1", 1);
+            pp_define_obj(ctx, "__ZHAOXIN_SM4__", 15, "1", 1);
+            pp_define_obj(ctx, "__ZHAOXIN_SM2__", 15, "1", 1);
+        }
+        if (has_mmx) {
+            pp_define_obj(ctx, "__SGCC_MMX__", 12, "1", 1);
+            pp_define_obj(ctx, "__MMX__", 7, "1", 1);
+        }
+        if (has_3dnow) {
+            pp_define_obj(ctx, "__SGCC_3DNOW__", 14, "1", 1);
+            pp_define_obj(ctx, "__3dNOW__", 9, "1", 1);
+        }
+        if (has_3dnow_ext) {
+            pp_define_obj(ctx, "__SGCC_3DNOW_EXT__", 18, "1", 1);
+            pp_define_obj(ctx, "__3dNOW_A__", 11, "1", 1);
+        }
+        if (has_sse) {
+            pp_define_obj(ctx, "__SGCC_SSE__", 12, "1", 1);
+            pp_define_obj(ctx, "__SSE__", 7, "1", 1);
+        }
         if (has_fpu) {
             pp_define_obj(ctx, "__SGCC_FPU__", 12, "1", 1);
+            if (level >= 6) pp_define_obj(ctx, "__SGCC_FPU_686__", 16, "1", 1);
             if (level >= 5) pp_define_obj(ctx, "__SGCC_FPU_586__", 16, "1", 1);
             if (level >= 4) pp_define_obj(ctx, "__SGCC_FPU_486__", 16, "1", 1);
             pp_define_obj(ctx, "__SGCC_FPU_387__", 16, "1", 1);

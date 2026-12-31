@@ -60,6 +60,9 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_MACHINE_M33 40u    // EM_ARM (ELF の ARM は Thumb 混在)
 #define SGCC_ELF_MACHINE_X86 3u     // EM_386（16 ビット DOS と 32 ビット i386 を e_flags で区別）
 #define SGCC_ELF_I386_32BIT 0x10000u // EM_386 の e_flags: 1 なら 32 ビット i386（0 は 16 ビット x86）
+#define SGCC_ELF_I386_CPU(flags) ((flags) & 0xFFu) // 同、CPU 種別（i386_elf_cpu_code の値）
+#define SGCC_ELF_I386_CPU_CT386 14u // C&T Super386: 0F F0..FE が MMX ではなく SuperState V 命令
+#define SGCC_ELF_I386_CPU_CYRIX 18u // Cyrix 6x86MX/MII: 0F 50..5E のメモリ形が SSE ではなく EMMI
 #define SGCC_ELF_MACHINE_Z80 220u   // EM_Z80
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
 #define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
@@ -151,7 +154,9 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
                            const sgcc_target_t *tgt, const sgcc_opts_t *opts,
                            const char *out_path, sgcc_diag_t *diag);
 // .o（ELF）またはリンク済みの実行ファイルを逆アセンブルする。
-bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag);
+// i386_cpu は 32 ビット x86 の CPU 種別（SGCC_ELF_I386_CPU_*、0 = 指定なし）。.o は e_flags に
+// 種別を持つが、実行ファイル（ELF/PE32/LE）は持たないので、独自命令を表示するには指定がいる。
+bool sgcc_elf_disasm_file(const char *path, uint32_t i386_cpu, FILE *out, sgcc_diag_t *diag);
 
 // HITAC 10 リンカ／逆アセンブラ補助（target_hitac10.c が提供）
 typedef struct {

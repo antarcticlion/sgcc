@@ -818,7 +818,7 @@ static bool i386_write_dos32_le(i386_ctx_t *c, const char *out_path, const char 
     lh[0] = 'L'; lh[1] = 'E';
     lh[2] = 0; lh[3] = 0;                 // little-endian byte & word order
     w32le(lh + 0x04, 0);                  // format_level
-    w16le(lh + 0x08, (uint16_t)(c->cpu_level >= 5 ? 4 : (c->cpu_level == 4 ? 3 : 2))); // 2=386, 3=486, 4=Pentium
+    w16le(lh + 0x08, (uint16_t)(c->cpu_level >= 6 ? 5 : (c->cpu_level == 5 ? 4 : (c->cpu_level == 4 ? 3 : 2)))); // 2=386, 3=486, 4=Pentium, 5=P6
     w16le(lh + 0x0A, 1);                  // os_type = OS/2 (DOS/4GW convention)
     w32le(lh + 0x0C, 0);                  // module_version
     w32le(lh + 0x10, 0x00000200u);        // module_flags
@@ -880,8 +880,8 @@ static bool i386_write_dos32_le(i386_ctx_t *c, const char *out_path, const char 
 // =========================================================================
 static bool i386_build_elf_obj(i386_ctx_t *c, const sgcc_unit_t *unit,
                                uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
-    uint32_t cpu_code = c->has_mmx ? 6u : (c->cpu_level >= 5 ? 5u : (c->cpu_level == 4 ? 4u : 0u));
-    uint32_t fpu_code = c->has_fpu ? (c->cpu_level >= 5 ? 5u : (c->cpu_level == 4 ? 4u : 3u)) : 0u;
+    uint32_t cpu_code = c->elf_cpu_code;
+    uint32_t fpu_code = c->has_fpu ? (uint32_t)c->cpu_level : 0u;
     uint32_t eflags = SGCC_ELF_I386_32BIT | cpu_code | (fpu_code << 8);
     sgcc_elf_module_t *m = sgcc_elf_module_new(SGCC_ELF_MACHINE_X86, eflags, false, diag);
     if (!m) return false;

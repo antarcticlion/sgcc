@@ -404,8 +404,8 @@ static int sgcc_main_impl(int argc, char **argv) {
             sgcc_puts("Usage: sgcc [OPTIONS] <file.c> [file.o ...]\n"
                       "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
-                      "  --cpu=<name>          x86: 8086/186/286; i386..pentium-mmx: 386/486/486sx/586/pentium/pentium-mmx; 6502: 6502/65c02; hitac10: ext/basic\n"
-                      "  --fpu=<name>          x86: none (default), 8087, 287; i386..pentium-mmx: 387/486/586 (default except 486sx), none\n"
+                      "  --cpu=<name>          x86: 8086/186/286/v20/v30/v25/v35/v33/v53; ia32: 386/486/486sx/586/pentium-mmx/686/p2/p3/k6-2/k6-2+/k6-3/ct386/ibm386slc/ibm486slc2/bluelightning/cyrix-mii/via-c3/via-c7/via-nano/kaixian; 6502: 6502/65c02; hitac10: ext/basic\n"
+                      "  --fpu=<name>          x86: none (default), 8087, 287; ia32: 387/486/586/686 (default except 486sx), none\n"
                       "  --model=<name>        x86 memory model: tiny (.COM), small/compact/medium/large/huge (MZ .EXE), small/compact/medium/large (Win16 NE)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
                       "  --fmt=flat|vagc       i386: flat binary (--fmt=flat); agc: used words only or full 36-bank rope\n"
@@ -539,7 +539,10 @@ static int sgcc_main_impl(int argc, char **argv) {
                       opts.out_path ? opts.out_path : "stdout");
             return 1;
         }
-        bool dok = sgcc_elf_disasm_file(in_paths[0], fo, &dd);
+        const sgcc_target_t *dt = sgcc_target_find(opts.target_name ? opts.target_name : "i386");
+        uint32_t i386_cpu = sgcc_i386_has_ct386(dt, &opts) ? SGCC_ELF_I386_CPU_CT386 :
+                            sgcc_i386_has_cyrix_emmi(dt, &opts) ? SGCC_ELF_I386_CPU_CYRIX : 0u;
+        bool dok = sgcc_elf_disasm_file(in_paths[0], i386_cpu, fo, &dd);
         if (fo != stdout) fclose(fo);
         if (!dok) sgcc_errf("sgcc: %s\n", dd.msg);
         return dok ? 0 : 1;
@@ -676,7 +679,14 @@ static int sgcc_main_impl(int argc, char **argv) {
     if (!object_flow && opts.linker_script && !opts.emit_asm_only &&
         (raw_tgt == &g_sgcc_target_hitac10 || raw_tgt == &g_sgcc_target_i386 ||
          raw_tgt == &g_sgcc_target_i486 || raw_tgt == &g_sgcc_target_i586 ||
-         raw_tgt == &g_sgcc_target_pentium_mmx))
+         raw_tgt == &g_sgcc_target_pentium_mmx || raw_tgt == &g_sgcc_target_i686 ||
+         raw_tgt == &g_sgcc_target_pentium2 || raw_tgt == &g_sgcc_target_pentium3 ||
+         raw_tgt == &g_sgcc_target_k6_2 || raw_tgt == &g_sgcc_target_k6_2plus ||
+         raw_tgt == &g_sgcc_target_k6_3 || raw_tgt == &g_sgcc_target_ct386 ||
+         raw_tgt == &g_sgcc_target_ibm386slc || raw_tgt == &g_sgcc_target_ibm486slc2 ||
+         raw_tgt == &g_sgcc_target_cyrix_mii || raw_tgt == &g_sgcc_target_via_c3 ||
+         raw_tgt == &g_sgcc_target_via_c7 || raw_tgt == &g_sgcc_target_via_nano ||
+         raw_tgt == &g_sgcc_target_kaixian))
         object_flow = true;
     for (int k = 0; k < n_in_paths && !object_flow; k++)
         if (sgcc_elf_is_elf_file(in_paths[k])) object_flow = true;
@@ -706,19 +716,53 @@ static int sgcc_main_impl(int argc, char **argv) {
                 } else if (pm == SGCC_ELF_MACHINE_X86) {
                     if (pf & SGCC_ELF_I386_32BIT) {
                         unsigned c = pf & 0xFFu;
-                        tn = (c >= 6u) ? "pentium-mmx" : (c == 5u ? "i586" : (c == 4u ? "i486" : "i386"));
+                        tn = (c == 22u) ? "kaixian" :
+                             (c == 21u) ? "via-nano" :
+                             (c == 20u) ? "via-c7" :
+                             (c == 19u) ? "via-c3" :
+                             (c == 18u) ? "cyrix-mii" :
+                             (c == 17u || c == 16u) ? "ibm486slc2" :
+                             (c == 15u) ? "ibm386slc" :
+                             (c == 14u) ? "ct386" :
+                             (c == 13u || c == 12u) ? "k6-3" :
+                             (c == 11u) ? "k6-2+" :
+                             (c == 10u) ? "k6-2" :
+                             (c == 9u) ? "pentium3" :
+                             (c == 8u) ? "pentium2" :
+                             (c == 7u) ? "i686" :
+                             (c == 6u) ? "pentium-mmx" :
+                             (c == 5u) ? "i586" :
+                             (c == 4u) ? "i486" : "i386";
                         if (!opts.cpu_name && c >= 4u) {
-                            eopts.cpu_name = (c >= 6u) ? "pentium-mmx" : (c == 5u ? "pentium" : "486");
+                            eopts.cpu_name = (c == 22u) ? "kaixian" :
+                                             (c == 21u) ? "via-nano" :
+                                             (c == 20u) ? "via-c7" :
+                                             (c == 19u) ? "via-c3" :
+                                             (c == 18u) ? "cyrix-mii" :
+                                             (c == 17u) ? "bluelightning" :
+                                             (c == 16u) ? "ibm486slc2" :
+                                             (c == 15u) ? "ibm386slc" :
+                                             (c == 14u) ? "ct386" :
+                                             (c == 13u) ? "k6-3+" :
+                                             (c == 12u) ? "k6-3" :
+                                             (c == 11u) ? "k6-2+" :
+                                             (c == 10u) ? "k6-2" :
+                                             (c == 9u) ? "pentium3" :
+                                             (c == 8u) ? "pentium2" :
+                                             (c == 7u) ? "pentiumpro" :
+                                             (c == 6u) ? "pentium-mmx" :
+                                             (c == 5u) ? "pentium" : "486";
                         }
                         if (!opts.fpu_name) {
                             unsigned f = (pf >> 8) & 0xFFu;
-                            eopts.fpu_name = (f == 0) ? "none" : (f >= 5u ? "586" : (f == 4u ? "486" : "387"));
+                            eopts.fpu_name = (f == 0) ? "none" : (f >= 6u ? "686" : (f == 5u ? "586" : (f == 4u ? "486" : "387")));
                         }
                     } else {
                         tn = "x86";
                         if (!opts.cpu_name) {
                             unsigned c = pf & 0xFFu;
-                            eopts.cpu_name = c == 0 ? "8086" : (c == 1 ? "186" : (c == 2 ? "286" : NULL));
+                            eopts.cpu_name = c == 0 ? "8086" : (c == 1 ? "186" : (c == 2 ? "286" :
+                                             (c == 3 ? "v30" : (c == 4 ? "v25" : (c == 5 ? "v33" : NULL)))));
                         }
                         if (!opts.fpu_name) {
                             unsigned f = (pf >> 8) & 0xFFu;

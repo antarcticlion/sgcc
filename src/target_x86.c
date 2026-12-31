@@ -65,7 +65,14 @@ static void xb_note_jump(xbuf_t *b, uint32_t at) {
 }
 
 // ---- x86 の世代・FPU・メモリモデル ----
-typedef enum { X86_CPU_8086 = 0, X86_CPU_186 = 1, X86_CPU_286 = 2 } x86_cpu_t;
+typedef enum {
+    X86_CPU_8086 = 0,
+    X86_CPU_186 = 1,
+    X86_CPU_286 = 2,
+    X86_CPU_V20 = 3, // NEC V20/V30 (80186 + bit/BCD/bitfield/BRKEM/REPC/REPNC)
+    X86_CPU_V25 = 4, // NEC V25/V35 (V30 without BRKEM + STOP/FINT/RETRBI/MOVSPA/MOVSPB/TSKSW/BRKCS/BTCLR)
+    X86_CPU_V33 = 5  // NEC V33/V53 (V30 without BRKEM + BRKXA/RETXA 16MB XA)
+} x86_cpu_t;
 typedef enum { X86_FPU_NONE = 0, X86_FPU_8087 = 1, X86_FPU_287 = 2 } x86_fpu_t;
 typedef enum {
     X86_MODEL_TINY = 0,
@@ -103,9 +110,19 @@ static bool x86_parse_opts(const sgcc_opts_t *opts, x86_cpu_t *cpu, x86_fpu_t *f
         } else if (eq_ci(opts->cpu_name, "286") || eq_ci(opts->cpu_name, "80286") ||
                    eq_ci(opts->cpu_name, "i286")) {
             *cpu = X86_CPU_286;
+        } else if (eq_ci(opts->cpu_name, "v20") || eq_ci(opts->cpu_name, "v30") ||
+                   eq_ci(opts->cpu_name, "nec-v20") || eq_ci(opts->cpu_name, "nec-v30")) {
+            *cpu = X86_CPU_V20;
+        } else if (eq_ci(opts->cpu_name, "v25") || eq_ci(opts->cpu_name, "v35") ||
+                   eq_ci(opts->cpu_name, "nec-v25") || eq_ci(opts->cpu_name, "nec-v35")) {
+            *cpu = X86_CPU_V25;
+        } else if (eq_ci(opts->cpu_name, "v33") || eq_ci(opts->cpu_name, "v33a") ||
+                   eq_ci(opts->cpu_name, "v53") || eq_ci(opts->cpu_name, "v53a") ||
+                   eq_ci(opts->cpu_name, "nec-v33") || eq_ci(opts->cpu_name, "nec-v53")) {
+            *cpu = X86_CPU_V33;
         } else {
             sgcc_error(diag, NULL, 0,
-                       "x86: unknown CPU '%s' (use 8086, 186 or 286)", opts->cpu_name);
+                       "x86: unknown CPU '%s' (use 8086, 186, 286, v20/v30, v25/v35, or v33/v53)", opts->cpu_name);
             return false;
         }
     }
@@ -1296,6 +1313,169 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
                 return;
             }
         }
+        // NEC V20/V30/V25/V35/V33/V53 intrinsics (<necv.h>)
+        if (!indirect && n->func_name && strncmp(n->func_name, "__nec_", 6) == 0) {
+            const char *nf = n->func_name + 6;
+            if (c->cpu < X86_CPU_V20) {
+                x86_error(c, n, "NEC V-series intrinsic '%s' requires --cpu=v20|v30|v25|v35|v33|v53", n->func_name);
+                return;
+            }
+            if ((strcmp(nf, "test1") == 0 || strcmp(nf, "clr1") == 0 ||
+                 strcmp(nf, "set1") == 0 || strcmp(nf, "not1") == 0) &&
+                n->args && n->args->next) {
+                gen_expr(c, n->args);        // val -> AX
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args->next);  // bit -> AX
+                xb_mov_rr(&c->code, R_CX, R_AX);
+                xb_pop_reg(&c->code, R_AX);
+                uint8_t op2 = (strcmp(nf, "test1") == 0) ? 0x11u :
+                              (strcmp(nf, "clr1") == 0)  ? 0x13u :
+                              (strcmp(nf, "set1") == 0)  ? 0x15u : 0x17u;
+                xb8(&c->code, 0x0Fu); xb8(&c->code, op2); xb8(&c->code, 0xC0u); // OP1 AX, CL
+                if (op2 == 0x11u) { // TEST1 sets ZF=1 if bit==0, ZF=0 if bit==1 -> return !ZF
+                    xb_mov_reg_imm16(&c->code, R_AX, 0);
+                    xb8(&c->code, 0x74u); xb8(&c->code, 0x01u); // JZ +1
+                    xb8(&c->code, 0x40u);                        // INC AX
+                }
+                return;
+            }
+            if ((strcmp(nf, "test1_imm") == 0 || strcmp(nf, "clr1_imm") == 0 ||
+                 strcmp(nf, "set1_imm") == 0 || strcmp(nf, "not1_imm") == 0) &&
+                n->args && n->args->next) {
+                uint8_t bit = (uint8_t)(n->args->next->ival & 15);
+                gen_expr(c, n->args);
+                uint8_t op2 = (strcmp(nf, "test1_imm") == 0) ? 0x19u :
+                              (strcmp(nf, "clr1_imm") == 0)  ? 0x1Bu :
+                              (strcmp(nf, "set1_imm") == 0)  ? 0x1Du : 0x1Fu;
+                xb8(&c->code, 0x0Fu); xb8(&c->code, op2); xb8(&c->code, 0xC0u); xb8(&c->code, bit);
+                if (op2 == 0x19u) {
+                    xb_mov_reg_imm16(&c->code, R_AX, 0);
+                    xb8(&c->code, 0x74u); xb8(&c->code, 0x01u);
+                    xb8(&c->code, 0x40u);
+                }
+                return;
+            }
+            if ((strcmp(nf, "rol4") == 0 || strcmp(nf, "ror4") == 0) && n->args && n->args->next) {
+                uint8_t op2 = (strcmp(nf, "rol4") == 0) ? 0x28u : 0x2Au;
+                gen_expr(c, n->args->next); // nibble -> AX
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args);       // mem -> AX (or DX:AX if far_data)
+                xb_mov_rr(&c->code, R_BX, R_AX);
+                xb_pop_reg(&c->code, R_AX);
+                if (c->far_data) {
+                    xb8(&c->code, 0x1Eu); // PUSH DS
+                    xb8(&c->code, 0x8Eu); xb8(&c->code, 0xDAu); // MOV DS, DX
+                }
+                xb8(&c->code, 0x0Fu); xb8(&c->code, op2); xb8(&c->code, 0x07u); // ROL4/ROR4 [BX]
+                if (c->far_data) xb8(&c->code, 0x1Fu); // POP DS
+                xb8(&c->code, 0x25u); xb16(&c->code, 0x000Fu); // AND AX, 0x000F
+                return;
+            }
+            if ((strcmp(nf, "add4s") == 0 || strcmp(nf, "sub4s") == 0 || strcmp(nf, "cmp4s") == 0) &&
+                n->args && n->args->next && n->args->next->next) {
+                uint8_t op2 = (strcmp(nf, "add4s") == 0) ? 0x20u :
+                              (strcmp(nf, "sub4s") == 0) ? 0x22u : 0x26u;
+                xb_push_reg(&c->code, R_SI);
+                xb_push_reg(&c->code, R_DI);
+                xb8(&c->code, 0x06u); // PUSH ES
+                if (c->far_data) xb8(&c->code, 0x1Eu); // PUSH DS
+                // Evaluate ndigits, dst, src and save on stack
+                gen_expr(c, n->args->next->next); // ndigits
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args);             // dst
+                if (c->far_data) xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args->next);       // src -> (DX:)AX
+                xb_mov_rr(&c->code, R_SI, R_AX);
+                if (c->far_data) { xb8(&c->code, 0x8Eu); xb8(&c->code, 0xDAu); } // MOV DS, DX
+                xb_pop_reg(&c->code, R_DI);
+                if (c->far_data) { xb_pop_reg(&c->code, R_AX); xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC0u); } // MOV ES, AX
+                else             { xb8(&c->code, 0x1Eu); xb8(&c->code, 0x07u); } // PUSH DS; POP ES
+                xb_pop_reg(&c->code, R_CX);       // CL = ndigits
+                xb8(&c->code, 0x0Fu); xb8(&c->code, op2); // ADD4S / SUB4S / CMP4S
+                xb8(&c->code, 0x9Cu);             // PUSHF
+                xb_pop_reg(&c->code, R_AX);       // AX = flags
+                if (c->far_data) xb8(&c->code, 0x1Fu); // POP DS
+                xb8(&c->code, 0x07u);             // POP ES
+                xb_pop_reg(&c->code, R_DI);
+                xb_pop_reg(&c->code, R_SI);
+                xb8(&c->code, 0x25u); xb16(&c->code, op2 == 0x26u ? 0x0041u : 0x0001u); // CF (or ZF|CF)
+                return;
+            }
+            if (strcmp(nf, "ins") == 0 && n->args && n->args->next &&
+                n->args->next->next && n->args->next->next->next) {
+                xb_push_reg(&c->code, R_DI);
+                xb8(&c->code, 0x06u); // PUSH ES
+                gen_expr(c, n->args); // dst -> (DX:)AX
+                if (c->far_data) xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args->next); // bit_off
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args->next->next); // bit_len (1..16)
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args->next->next->next); // val -> AX
+                xb_pop_reg(&c->code, R_CX);       // CL = bit_len
+                xb8(&c->code, 0xFEu); xb8(&c->code, 0xC9u); // DEC CL (0..15 = 1..16 bits)
+                xb_pop_reg(&c->code, R_BX);       // BL = bit_off
+                xb8(&c->code, 0x88u); xb8(&c->code, 0xDDu); // MOV CH, BL
+                xb_pop_reg(&c->code, R_DI);
+                if (c->far_data) { xb_pop_reg(&c->code, R_BX); xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC3u); } // MOV ES, BX
+                else             { xb8(&c->code, 0x1Eu); xb8(&c->code, 0x07u); } // PUSH DS; POP ES
+                xb8(&c->code, 0x0Fu); xb8(&c->code, 0x31u); xb8(&c->code, 0xCDu); // INS CH, CL
+                xb8(&c->code, 0x07u); // POP ES
+                xb_pop_reg(&c->code, R_DI);
+                return;
+            }
+            if (strcmp(nf, "ext") == 0 && n->args && n->args->next && n->args->next->next) {
+                xb_push_reg(&c->code, R_SI);
+                if (c->far_data) xb8(&c->code, 0x1Eu); // PUSH DS
+                gen_expr(c, n->args->next);       // bit_off
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args->next->next); // bit_len (1..16)
+                xb_push_reg(&c->code, R_AX);
+                gen_expr(c, n->args);             // src -> (DX:)AX
+                xb_mov_rr(&c->code, R_SI, R_AX);
+                if (c->far_data) { xb8(&c->code, 0x8Eu); xb8(&c->code, 0xDAu); } // MOV DS, DX
+                xb_pop_reg(&c->code, R_CX);       // CL = bit_len
+                xb8(&c->code, 0xFEu); xb8(&c->code, 0xC9u); // DEC CL
+                xb_pop_reg(&c->code, R_BX);       // BL = bit_off
+                xb8(&c->code, 0x88u); xb8(&c->code, 0xDDu); // MOV CH, BL
+                xb8(&c->code, 0x0Fu); xb8(&c->code, 0x33u); xb8(&c->code, 0xCDu); // EXT CH, CL -> AX
+                if (c->far_data) xb8(&c->code, 0x1Fu); // POP DS
+                xb_pop_reg(&c->code, R_SI);
+                return;
+            }
+            if (strcmp(nf, "brkem") == 0 && n->args) {
+                if (c->cpu != X86_CPU_V20) {
+                    x86_error(c, n, "BRKEM (8080 emulation) requires NEC V20/V30 (--cpu=v20|v30)");
+                    return;
+                }
+                xb8(&c->code, 0x0Fu); xb8(&c->code, 0xFFu); xb8(&c->code, (uint8_t)(n->args->ival & 0xFF));
+                return;
+            }
+            if (strcmp(nf, "stop") == 0 || strcmp(nf, "fint") == 0 ||
+                strcmp(nf, "retrbi") == 0 || strcmp(nf, "movspa") == 0) {
+                if (c->cpu != X86_CPU_V25) {
+                    x86_error(c, n, "NEC V25/V35 intrinsic '%s' requires --cpu=v25|v35", n->func_name);
+                    return;
+                }
+                uint8_t op2 = (strcmp(nf, "stop") == 0) ? 0x9Eu :
+                              (strcmp(nf, "fint") == 0) ? 0x92u :
+                              (strcmp(nf, "retrbi") == 0) ? 0x91u : 0x25u;
+                xb8(&c->code, 0x0Fu); xb8(&c->code, op2);
+                return;
+            }
+            if ((strcmp(nf, "brkxa") == 0 || strcmp(nf, "retxa") == 0) && n->args) {
+                if (c->cpu != X86_CPU_V33) {
+                    x86_error(c, n, "XA instruction '%s' requires NEC V33/V53 (--cpu=v33|v53)", n->func_name);
+                    return;
+                }
+                xb8(&c->code, 0x0Fu);
+                xb8(&c->code, strcmp(nf, "brkxa") == 0 ? 0xE0u : 0xF0u);
+                xb8(&c->code, (uint8_t)(n->args->ival & 0xFF));
+                return;
+            }
+        }
         const sgcc_type_t *fty = call_func_type(n);
         const sgcc_obj_t *callee_obj = (!indirect && n->func_name)
                                            ? x86_find_global2(c->unit, n->func_name)
@@ -1697,9 +1877,39 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         switch (n->kind) {
         case ND_ADD: xb_alu_rr(&c->code, 0x01u, R_AX, R_CX); break;
         case ND_SUB: xb_alu_rr(&c->code, 0x29u, R_AX, R_CX); break;
-        case ND_BITAND: xb_alu_rr(&c->code, 0x21u, R_AX, R_CX); break;
-        case ND_BITOR: xb_alu_rr(&c->code, 0x09u, R_AX, R_CX); break;
-        case ND_BITXOR: xb_alu_rr(&c->code, 0x31u, R_AX, R_CX); break;
+        case ND_BITAND:
+            if (c->cpu >= X86_CPU_V20 && n->rhs->kind == ND_NUM) {
+                uint16_t inv = (uint16_t)~(uint16_t)n->rhs->ival;
+                if (inv && (inv & (inv - 1u)) == 0) {
+                    uint8_t b = 0; while ((inv >> b) != 1u) b++;
+                    xb8(&c->code, 0x0Fu); xb8(&c->code, 0x1Bu); xb8(&c->code, 0xC0u); xb8(&c->code, b); // CLR1 AX, b
+                    break;
+                }
+            }
+            xb_alu_rr(&c->code, 0x21u, R_AX, R_CX);
+            break;
+        case ND_BITOR:
+            if (c->cpu >= X86_CPU_V20 && n->rhs->kind == ND_NUM) {
+                uint16_t m = (uint16_t)n->rhs->ival;
+                if (m && (m & (m - 1u)) == 0) {
+                    uint8_t b = 0; while ((m >> b) != 1u) b++;
+                    xb8(&c->code, 0x0Fu); xb8(&c->code, 0x1Du); xb8(&c->code, 0xC0u); xb8(&c->code, b); // SET1 AX, b
+                    break;
+                }
+            }
+            xb_alu_rr(&c->code, 0x09u, R_AX, R_CX);
+            break;
+        case ND_BITXOR:
+            if (c->cpu >= X86_CPU_V20 && n->rhs->kind == ND_NUM) {
+                uint16_t m = (uint16_t)n->rhs->ival;
+                if (m && (m & (m - 1u)) == 0) {
+                    uint8_t b = 0; while ((m >> b) != 1u) b++;
+                    xb8(&c->code, 0x0Fu); xb8(&c->code, 0x1Fu); xb8(&c->code, 0xC0u); xb8(&c->code, b); // NOT1 AX, b
+                    break;
+                }
+            }
+            xb_alu_rr(&c->code, 0x31u, R_AX, R_CX);
+            break;
         case ND_MUL:
             if (is_u) { xb8(&c->code, 0xF7u); xb8(&c->code, 0xE1u); } // MUL CX
             else { xb8(&c->code, 0xF7u); xb8(&c->code, 0xE9u); }      // IMUL CX
@@ -4165,7 +4375,7 @@ const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt, const sgcc
 
 const sgcc_target_t g_sgcc_target_x86 = {
     .name = "x86",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS .COM; --cpu=8086|186|286 --fpu=none|8087|287)",
+    .desc = "Intel 8086/186/286 & NEC V20/V30/V25/V35/V33/V53 (16-bit DOS .COM; --cpu=8086|186|286|v20|v30|v25|v35|v33|v53 --fpu=none|8087|287)",
     .ptr_size = 2,
     .ptr_align = 2,
     .long_size = 4,

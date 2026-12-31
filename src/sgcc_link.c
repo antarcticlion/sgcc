@@ -3516,6 +3516,12 @@ typedef struct {
     int nxsyms, capxsyms;
 } elink_ctx_t;
 
+// 32 ビット x86 の CPU 種別（e_flags の下位 8 ビット）→ 逆アセンブラの種別
+static fdis_cpu_t el_i386_fdis_cpu(uint32_t i386_cpu) {
+    return i386_cpu == SGCC_ELF_I386_CPU_CT386 ? FDIS_I386_CT386
+         : i386_cpu == SGCC_ELF_I386_CPU_CYRIX ? FDIS_I386_CYRIX : FDIS_I386;
+}
+
 static bool el_write_linked_disasm(elink_ctx_t *L, const char *path,
                                    const char *label, fdis_cpu_t cpu,
                                    const uint8_t *mem, uint32_t mem_base,
@@ -6135,7 +6141,9 @@ static bool el_link_i386(elink_ctx_t *L, const char *out_path) {
         ok = el_write_map(L, L->opts->map_path, "i386", max_mem_vma, file_len, entry_vma);
     }
     if (ok && L->opts && L->opts->disasm_out) {
-        ok = el_write_linked_disasm(L, L->opts->disasm_out, "i386", FDIS_I386,
+        // 先頭は合成したスタートアップのことがあるので、種別は最後の（利用者の）オブジェクトから取る
+        ok = el_write_linked_disasm(L, L->opts->disasm_out, "i386",
+                                    el_i386_fdis_cpu(SGCC_ELF_I386_CPU(L->objs[L->nobjs - 1]->flags)),
                                     buf, min_vma, file_len, entry_vma);
     }
     free(buf);
@@ -6146,7 +6154,14 @@ static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
     if (strcmp(L->target_name, "x86") == 0) return el_link_x86(L, out_path);
     if (strcmp(L->target_name, "i386") == 0 || strcmp(L->target_name, "i486") == 0 ||
-        strcmp(L->target_name, "i586") == 0 || strcmp(L->target_name, "pentium-mmx") == 0)
+        strcmp(L->target_name, "i586") == 0 || strcmp(L->target_name, "pentium-mmx") == 0 ||
+        strcmp(L->target_name, "i686") == 0 || strcmp(L->target_name, "pentium2") == 0 ||
+        strcmp(L->target_name, "pentium3") == 0 || strcmp(L->target_name, "k6-2") == 0 ||
+        strcmp(L->target_name, "k6-2+") == 0 || strcmp(L->target_name, "k6-3") == 0 ||
+        strcmp(L->target_name, "ct386") == 0 || strcmp(L->target_name, "ibm386slc") == 0 ||
+        strcmp(L->target_name, "ibm486slc2") == 0 || strcmp(L->target_name, "cyrix-mii") == 0 ||
+        strcmp(L->target_name, "via-c3") == 0 || strcmp(L->target_name, "via-c7") == 0 ||
+        strcmp(L->target_name, "via-nano") == 0 || strcmp(L->target_name, "kaixian") == 0)
         return el_link_i386(L, out_path);
     if (strcmp(L->target_name, "m33-sgx") == 0) return el_link_m33(L, out_path);
     if (strncmp(L->target_name, "68000", 5) == 0)
@@ -6187,7 +6202,14 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
     sgcc_elf_obj_t *const *use_objs = objs;
     int use_nobjs = nobjs;
     if (tgt->name && (strcmp(tgt->name, "i386") == 0 || strcmp(tgt->name, "i486") == 0 ||
-                      strcmp(tgt->name, "i586") == 0 || strcmp(tgt->name, "pentium-mmx") == 0) &&
+                      strcmp(tgt->name, "i586") == 0 || strcmp(tgt->name, "pentium-mmx") == 0 ||
+                      strcmp(tgt->name, "i686") == 0 || strcmp(tgt->name, "pentium2") == 0 ||
+                      strcmp(tgt->name, "pentium3") == 0 || strcmp(tgt->name, "k6-2") == 0 ||
+                      strcmp(tgt->name, "k6-2+") == 0 || strcmp(tgt->name, "k6-3") == 0 ||
+                      strcmp(tgt->name, "ct386") == 0 || strcmp(tgt->name, "ibm386slc") == 0 ||
+                      strcmp(tgt->name, "ibm486slc2") == 0 || strcmp(tgt->name, "cyrix-mii") == 0 ||
+                      strcmp(tgt->name, "via-c3") == 0 || strcmp(tgt->name, "via-c7") == 0 ||
+                      strcmp(tgt->name, "via-nano") == 0 || strcmp(tgt->name, "kaixian") == 0) &&
         g_i386_rt_hook && !sgcc_elf_defines(objs, nobjs, "_start")) {
         char **und = NULL;
         int nund = 0;
@@ -6261,7 +6283,7 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
 static bool el_cpu_for_machine(uint16_t machine, uint32_t flags, fdis_cpu_t *cpu) {
     if (machine == SGCC_ELF_MACHINE_M33) { *cpu = FDIS_M33; return true; }
     if (machine == SGCC_ELF_MACHINE_X86) {
-        *cpu = (flags & SGCC_ELF_I386_32BIT) ? FDIS_I386 : FDIS_X86;
+        *cpu = (flags & SGCC_ELF_I386_32BIT) ? el_i386_fdis_cpu(SGCC_ELF_I386_CPU(flags)) : FDIS_X86;
         return true;
     }
     if (machine == SGCC_ELF_MACHINE_Z80) { *cpu = FDIS_Z80; return true; }
@@ -6456,7 +6478,7 @@ static bool el_disasm_obj_hitac10(const sgcc_elf_obj_t *o, FILE *out) {
 }
 
 static bool el_disasm_linked_other(const char *path, const uint8_t *img,
-                                   uint32_t len, FILE *out, sgcc_diag_t *diag) {
+                                   uint32_t len, fdis_cpu_t i386, FILE *out, sgcc_diag_t *diag) {
     if (len >= 10 && img[0] == 'H' && img[1] == '1' && img[2] == '0' && img[3] == 1u) {
         uint16_t entry_w = (uint16_t)(((uint16_t)img[6] << 8) | img[7]);
         uint16_t cnt_w   = (uint16_t)(((uint16_t)img[8] << 8) | img[9]);
@@ -6589,9 +6611,9 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                         uint32_t end = (rptr + code_len <= len) ? (rptr + code_len) : len;
                         for (uint32_t i = rptr; i < end;) {
                             uint32_t addr = img_base + rva + (i - rptr);
-                            el_print_insn(out, FDIS_I386, addr, img + i, end - i);
+                            el_print_insn(out, i386, addr, img + i, end - i);
                             fdis_insn_t in;
-                            fdis_decode(FDIS_I386, img + i, end - i, addr, &in);
+                            fdis_decode(i386, img + i, end - i, addr, &in);
                             uint32_t n = in.len ? in.len : 1u;
                             if (i + n < i) break;
                             i += n;
@@ -6615,9 +6637,9 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                 uint32_t obj_cnt = se_rd32(lh + 0x44);
                 uint32_t dp_off  = se_rd32(lh + 0x80);
                 fprintf(out, "; sgcc %s DOS32 LE .EXE disassembly: %s\n",
-                        cpu_t == 4 ? "i586" : (cpu_t == 3 ? "i486" : "i386"), path);
+                        cpu_t == 5 ? "i686" : (cpu_t == 4 ? "i586" : (cpu_t == 3 ? "i486" : "i386")), path);
                 fprintf(out, ";   CPU=%s(%u)  Pages=%u (page=%uB)  EIP=%u:%08X  ESP=%u:%08X  Objects=%u  DataPages=0x%X\n",
-                        cpu_t == 4 ? "Pentium" : (cpu_t == 3 ? "80486" : (cpu_t == 2 ? "80386" : "?")),
+                        cpu_t == 5 ? "P6/686" : (cpu_t == 4 ? "Pentium" : (cpu_t == 3 ? "80486" : (cpu_t == 2 ? "80386" : "?"))),
                         (unsigned)cpu_t, (unsigned)npages, (unsigned)pg_sz,
                         (unsigned)eip_obj, (unsigned)eip_off,
                         (unsigned)esp_obj, (unsigned)esp_off,
@@ -6640,9 +6662,9 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                             uint32_t end = (fstart + clen <= len) ? (fstart + clen) : len;
                             for (uint32_t i = fstart; i < end;) {
                                 uint32_t addr = obase + (i - fstart);
-                                el_print_insn(out, FDIS_I386, addr, img + i, end - i);
+                                el_print_insn(out, i386, addr, img + i, end - i);
                                 fdis_insn_t in;
-                                fdis_decode(FDIS_I386, img + i, end - i, addr, &in);
+                                fdis_decode(i386, img + i, end - i, addr, &in);
                                 uint32_t n = in.len ? in.len : 1u;
                                 if (i + n < i) break;
                                 i += n;
@@ -6908,8 +6930,9 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
     return false;
 }
 
-bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
+bool sgcc_elf_disasm_file(const char *path, uint32_t i386_cpu, FILE *out, sgcc_diag_t *diag) {
     if (!path || !out) return false;
+    const fdis_cpu_t i386 = el_i386_fdis_cpu(i386_cpu);
     if (sgcc_elf_is_elf_file(path)) {
         // Check if this is an ELF32 ET_EXEC executable (e.g. Linux i386) before ET_REL parse
         FILE *efp = fopen(path, "rb");
@@ -6953,9 +6976,9 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
                                 uint32_t fend = (p_off + p_fsz <= (uint32_t)esz) ? (p_off + p_fsz) : (uint32_t)esz;
                                 for (uint32_t i = fstart; i < fend;) {
                                     uint32_t addr = p_vaddr + (i - p_off);
-                                    el_print_insn(out, FDIS_I386, addr, eb + i, fend - i);
+                                    el_print_insn(out, i386, addr, eb + i, fend - i);
                                     fdis_insn_t in;
-                                    fdis_decode(FDIS_I386, eb + i, fend - i, addr, &in);
+                                    fdis_decode(i386, eb + i, fend - i, addr, &in);
                                     uint32_t n = in.len ? in.len : 1u;
                                     if (i + n < i) break;
                                     i += n;
@@ -6987,6 +7010,7 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
                 sgcc_elf_obj_free(o);
                 return false;
             }
+            if (cpu == FDIS_I386) cpu = i386; // e_flags に独自命令の種別がなければ、指定に従う
             bool ok = el_disasm_obj_other(o, cpu, out, diag);
             sgcc_elf_obj_free(o);
             return ok;
@@ -7083,7 +7107,7 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
         free(img);
         return true;
     }
-    bool ok = el_disasm_linked_other(path, img, (uint32_t)sz, out, diag);
+    bool ok = el_disasm_linked_other(path, img, (uint32_t)sz, i386, out, diag);
     free(img);
     return ok;
 }

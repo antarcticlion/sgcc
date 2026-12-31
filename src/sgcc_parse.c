@@ -3826,7 +3826,15 @@ static const char *lc_file_src(const char *tn) {
                       (strncmp(tn, "i386", 4) == 0) ||
                       (strncmp(tn, "i486", 4) == 0) ||
                       (strncmp(tn, "i586", 4) == 0) ||
+                      (strncmp(tn, "i686", 4) == 0) ||
                       (strncmp(tn, "pentium", 7) == 0) ||
+                      (strncmp(tn, "k6-", 3) == 0) ||
+                      (strncmp(tn, "ct386", 5) == 0) ||
+                      (strncmp(tn, "ibm386", 6) == 0) ||
+                      (strncmp(tn, "ibm486", 6) == 0) ||
+                      (strncmp(tn, "cyrix-", 6) == 0) ||
+                      (strncmp(tn, "via-", 4) == 0) ||
+                      (strncmp(tn, "kaixian", 7) == 0) ||
                       (strcmp(tn, "s370") == 0) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);

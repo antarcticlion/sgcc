@@ -786,7 +786,19 @@ static bool iax_emit_insn(iax_t *x, const char *mnem, const char *rest, int line
     int segpfx = 0;
     for (int i = 0; i < np; i++) if (op[i].seg) { segpfx = op[i].seg; break; }
     if (segpfx) iax_emit_seg(x, segpfx);
-    // プレフィックス: rep/repe/repz/repne/repnz、lock
+    // プレフィックス: rep/repe/repz/repne/repnz、repc/repnc (NEC V)、lock
+    if (iax_ci_eq(mnem, "repc") || iax_ci_eq(mnem, "repnc")) {
+        xb8(&x->c->code, iax_ci_eq(mnem, "repc") ? 0x65 : 0x64);
+        char b[256]; if (strlen(rest) >= sizeof b) { iax_err(x, line, "line is too long"); return false; }
+        strcpy(b, rest); char *s = iax_trim(b);
+        char *p = s;
+        while (*p && !isspace((unsigned char)*p)) p++;
+        char save = *p; *p = '\0';
+        const char *rr = save ? iax_trim(p + 1) : p;
+        bool r = iax_emit_insn(x, s, rr, line);
+        *p = save;
+        return r;
+    }
     if (iax_ci_eq(mnem, "rep") || iax_ci_eq(mnem, "repe") || iax_ci_eq(mnem, "repz") ||
         iax_ci_eq(mnem, "repne") || iax_ci_eq(mnem, "repnz")) {
         // 後ろに残る命令を再帰処理する（rest 全体が命令）
@@ -825,6 +837,25 @@ static bool iax_emit_insn(iax_t *x, const char *mnem, const char *rest, int line
         if (!iax_ci_eq(mnem, imp[i].n)) continue;
         if (np != 0) { iax_err(x, line, "'%s' takes no operands", mnem); return false; }
         xb8(&x->c->code, imp[i].op);
+        return true;
+    }
+    // NEC V20/V30/V25/V35/V33/V53 0F-prefixed zero-operand & imm8 instructions
+    struct { const char *n; uint8_t op2; } nec0[] = {
+        {"add4s",0x20},{"sub4s",0x22},{"movspa",0x25},{"cmp4s",0x26},
+        {"retrbi",0x91},{"fint",0x92},{"stop",0x9E}
+    };
+    for (unsigned i = 0; i < sizeof nec0 / sizeof nec0[0]; i++) {
+        if (!iax_ci_eq(mnem, nec0[i].n)) continue;
+        if (np != 0) { iax_err(x, line, "'%s' takes no operands", mnem); return false; }
+        xb8(&x->c->code, 0x0F); xb8(&x->c->code, nec0[i].op2);
+        return true;
+    }
+    if (iax_ci_eq(mnem, "brkem") || iax_ci_eq(mnem, "brkxa") || iax_ci_eq(mnem, "retxa")) {
+        if (np != 1 || op[0].kind != IAO_IMM || op[0].expr.has_sym) {
+            iax_err(x, line, "%s needs an 8-bit vector constant", mnem); return false;
+        }
+        uint8_t op2 = iax_ci_eq(mnem, "brkem") ? 0xFF : (iax_ci_eq(mnem, "brkxa") ? 0xE0 : 0xF0);
+        xb8(&x->c->code, 0x0F); xb8(&x->c->code, op2); xb8(&x->c->code, (uint8_t)op[0].expr.val);
         return true;
     }
     if (iax_ci_eq(mnem, "ret") || iax_ci_eq(mnem, "retf")) {

@@ -332,6 +332,7 @@ static const char *const xr32n[8] = {
     "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"
 };
 static const char *const xsregn[4] = {"es", "cs", "ss", "ds"};
+static const char *const xsreg6[6] = {"es", "cs", "ss", "ds", "fs", "gs"};
 static const char *const xalu[8] = {
     "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"
 };
@@ -346,6 +347,10 @@ static const char *const xsetcc[16] = {
     "seto", "setno", "setb", "setae", "sete", "setne", "setbe", "seta",
     "sets", "setns", "setp", "setnp", "setl", "setge", "setle", "setg"
 };
+static const char *const xcmovcc[16] = {
+    "cmovo", "cmovno", "cmovb", "cmovae", "cmove", "cmovne", "cmovbe", "cmova",
+    "cmovs", "cmovns", "cmovp", "cmovnp", "cmovl", "cmovge", "cmovle", "cmovg"
+};
 static const char *const xrm_base[8] = {
     "bx+si", "bx+di", "bp+si", "bp+di", "si", "di", "", "bx"
 };
@@ -358,6 +363,7 @@ typedef struct {
     bool err;
     bool is32;
     bool op16;
+    bool sse_f3;
     char seg[4];
     char prefix[16];
 } xc_t;
@@ -590,6 +596,11 @@ static bool dec_x87(xc_t *x, fdis_insn_t *o, uint8_t op) {
             set_text(o->text, sizeof o->text, "fnstsw ax");
             return true;
         }
+        if (op == 0xDF && m.mod == 3 && (m.reg == 5 || m.reg == 6)) {
+            set_text(o->text, sizeof o->text, "%s st(0), st(%u)",
+                     m.reg == 5 ? "fucomip" : "fcomip", (unsigned)m.rm);
+            return true;
+        }
         if (op == 0xDA && m.reg == 5 && m.rm == 1) {
             set_text(o->text, sizeof o->text, "fucompp");
             return true;
@@ -671,8 +682,23 @@ static bool dec_x87(xc_t *x, fdis_insn_t *o, uint8_t op) {
     return true;
 }
 
+// Chips and Technologies Super386 の SuperState V 専用命令（0F xx）。オペランドの規約は別冊の
+// SuperState V Architecture Manual にしか無いため、ニーモニックだけを示す
+static const char *xct386_name(uint8_t op2) {
+    switch (op2) {
+    case 0x19: return "sret";    case 0x1A: return "sresume"; case 0x1B: return "svector";
+    case 0x1E: return "epic";    case 0x3C: return "rarf1";   case 0x3D: return "rarf2";
+    case 0x3E: return "rarf3";   case 0xF0: return "ltlb";    case 0xF1: return "rct";
+    case 0xF2: return "wct";     case 0xF3: return "rcd";     case 0xF4: return "wcd";
+    case 0xF5: return "rtlbpa";  case 0xF6: return "rtlbla";  case 0xF7: return "lcfg";
+    case 0xF8: return "scfg";    case 0xF9: return "rgpr";    case 0xFA: return "rarf0";
+    case 0xFB: return "rarfe";   case 0xFD: return "wgpr";    case 0xFE: return "warfe";
+    default: return NULL;
+    }
+}
+
 static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
-                      fdis_insn_t *o, bool is32) {
+                      fdis_insn_t *o, bool is32, fdis_cpu_t cpu) {
     xc_t x;
     memset(&x, 0, sizeof x);
     x.p = p;
@@ -687,6 +713,12 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
             snprintf(x.seg, sizeof x.seg, "%s:",
                      c == 0x26 ? "es" : c == 0x2E ? "cs" : c == 0x36 ? "ss" : "ds");
             x.pos++;
+        } else if (c == 0x64 && !is32) {
+            xpre(&x, "repnc ");
+            x.pos++;
+        } else if (c == 0x65 && !is32) {
+            xpre(&x, "repc ");
+            x.pos++;
         } else if (c == 0x66 && is32) {
             x.op16 = true;
             x.pos++;
@@ -697,6 +729,11 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
             xpre(&x, "repne ");
             x.pos++;
         } else if (c == 0xF3) {
+            if (is32 && x.pos + 1 < n && p[x.pos + 1] == 0x0F) {
+                x.sse_f3 = true;
+                x.pos++;
+                break;
+            }
             xpre(&x, "rep ");
             x.pos++;
         } else {
@@ -796,22 +833,252 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                 xmr_str(&x, &m, false, false, "word ptr ", b, sizeof b);
                 xout(o, &x, "%s %s, %s", (op2 == 0x02) ? "lar" : "lsl",
                      xrn(&x, m.reg), b);
+            } else if (cpu == FDIS_I386_CT386 && xct386_name(op2)) {
+                xout(o, &x, "%s", xct386_name(op2));
+            } else if (op2 == 0x05) {
+                xout(o, &x, "syscall");
             } else if (op2 == 0x06) {
                 xout(o, &x, "clts");
+            } else if (op2 == 0x07) {
+                xout(o, &x, "sysret");
             } else if (op2 == 0x08) {
                 xout(o, &x, "invd");
             } else if (op2 == 0x09) {
                 xout(o, &x, "wbinvd");
+            } else if (op2 == 0x0B) {
+                xout(o, &x, "ud2");
+            } else if (op2 == 0x0D) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, false, true, "byte ptr ", a, sizeof a);
+                xout(o, &x, "%s %s", (m.reg == 1) ? "prefetchw" : "prefetch", a);
+            } else if (op2 == 0x0E) {
+                xout(o, &x, "femms");
+            } else if (op2 == 0x0F) {
+                // AMD 3DNow! / 3DNow!+ (0F 0F /r imm8_suffix)
+                xmr_read(&x, &m);
+                uint8_t suf = xr8(&x);
+                const char *mn = NULL;
+                switch (suf) {
+                case 0x0C: mn = "pi2fw"; break;
+                case 0x0D: mn = "pi2fd"; break;
+                case 0x1C: mn = "pf2iw"; break;
+                case 0x1D: mn = "pf2id"; break;
+                case 0x8A: mn = "pfnacc"; break;
+                case 0x8E: mn = "pfpnacc"; break;
+                case 0x90: mn = "pfcmpge"; break;
+                case 0x94: mn = "pfmin"; break;
+                case 0x96: mn = "pfrcp"; break;
+                case 0x97: mn = "pfrsqrt"; break;
+                case 0x9A: mn = "pfsub"; break;
+                case 0x9E: mn = "pfadd"; break;
+                case 0xA0: mn = "pfcmpgt"; break;
+                case 0xA4: mn = "pfmax"; break;
+                case 0xA6: mn = "pfrcpit1"; break;
+                case 0xA7: mn = "pfrsqit1"; break;
+                case 0xAA: mn = "pfsubr"; break;
+                case 0xAE: mn = "pfacc"; break;
+                case 0xB0: mn = "pfcmpeq"; break;
+                case 0xB4: mn = "pfmul"; break;
+                case 0xB6: mn = "pfrcpit2"; break;
+                case 0xB7: mn = "pmulhrw"; break;
+                case 0xBB: mn = "pswapd"; break;
+                case 0xBF: mn = "pavgusb"; break;
+                default: break;
+                }
+                if (mn) {
+                    if (m.is_mem) snprintf(a, sizeof a, "qword ptr %s%s", x.seg, m.mem);
+                    else          snprintf(a, sizeof a, "mm%u", (unsigned)m.rm);
+                    xout(o, &x, "%s mm%u, %s", mn, (unsigned)m.reg, a);
+                } else {
+                    xout(o, &x, "db 0x0f, 0x0f, 0x%02x", suf);
+                }
+            } else if (!x.is32 && op2 >= 0x10 && op2 <= 0x1F) {
+                // NEC V20/V30/V25/V35/V33/V53 bit ops: test1/clr1/set1/not1
+                static const char *const nb[4] = {"test1", "clr1", "set1", "not1"};
+                bool imm = (op2 >= 0x18);
+                bool word = ((op2 & 1u) != 0);
+                const char *mn = nb[(op2 >> 1) & 3u];
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, !word, false, xtag(&x, !word), a, sizeof a);
+                if (imm) xout(o, &x, "%s %s, %02Xh", mn, a, (unsigned)xr8(&x));
+                else     xout(o, &x, "%s %s, cl", mn, a);
+            } else if (!x.is32 && (op2 == 0x20 || op2 == 0x22 || op2 == 0x25 || op2 == 0x26 ||
+                                   op2 == 0x91 || op2 == 0x92 || op2 == 0x9E)) {
+                const char *mn = (op2 == 0x20) ? "add4s" : (op2 == 0x22) ? "sub4s" :
+                                 (op2 == 0x25) ? "movspa" : (op2 == 0x26) ? "cmp4s" :
+                                 (op2 == 0x91) ? "retrbi" : (op2 == 0x92) ? "fint" : "stop";
+                xout(o, &x, "%s", mn);
+            } else if (!x.is32 && (op2 == 0x28 || op2 == 0x2A)) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, true, false, "byte ptr ", a, sizeof a);
+                xout(o, &x, "%s %s", op2 == 0x28 ? "rol4" : "ror4", a);
+            } else if (!x.is32 && (op2 == 0x2D || op2 == 0x94 || op2 == 0x95)) {
+                xmr_read(&x, &m);
+                const char *mn = (op2 == 0x2D) ? "brkcs" : (op2 == 0x94) ? "tsksw" : "movspb";
+                xmr_str(&x, &m, false, false, "word ptr ", a, sizeof a);
+                xout(o, &x, "%s %s", mn, a);
+            } else if (!x.is32 && (op2 == 0x31 || op2 == 0x33 || op2 == 0x39 || op2 == 0x3B)) {
+                bool is_ext = (op2 == 0x33 || op2 == 0x3B);
+                bool imm = (op2 == 0x39 || op2 == 0x3B);
+                xmr_read(&x, &m);
+                if (imm) xout(o, &x, "%s %s, %02Xh", is_ext ? "ext" : "ins", xr8n[m.rm], (unsigned)xr8(&x));
+                else     xout(o, &x, "%s %s, %s", is_ext ? "ext" : "ins", xr8n[m.rm], xr8n[m.reg]);
+            } else if (!x.is32 && op2 == 0x9C) {
+                uint8_t sfr = xr8(&x), bit = xr8(&x);
+                int8_t rel = (int8_t)xr8(&x);
+                xout(o, &x, "btclr %02Xh, %u, %04Xh", sfr, (unsigned)(bit & 7u), (unsigned)xrel(&x, rel));
+            } else if (!x.is32 && (op2 == 0xE0 || op2 == 0xF0 || op2 == 0xFF)) {
+                const char *mn = (op2 == 0xE0) ? "brkxa" : (op2 == 0xF0) ? "retxa" : "brkem";
+                xout(o, &x, "%s %02Xh", mn, (unsigned)xr8(&x));
+            } else if (op2 == 0x10 || op2 == 0x11 || op2 == 0x28 || op2 == 0x29) {
+                bool is_st = (op2 == 0x11 || op2 == 0x29);
+                const char *mn = x.sse_f3 ? "movss" : ((op2 == 0x10 || op2 == 0x11) ? "movups" : "movaps");
+                xmr_read(&x, &m);
+                if (m.is_mem) snprintf(a, sizeof a, "%s%s%s", x.sse_f3 ? "dword ptr " : "xmmword ptr ", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
+                if (!is_st) xout(o, &x, "%s xmm%u, %s", mn, (unsigned)m.reg, a);
+                else        xout(o, &x, "%s %s, xmm%u", mn, a, (unsigned)m.reg);
+            } else if (op2 == 0x14 || op2 == 0x15) {
+                xmr_read(&x, &m);
+                if (m.is_mem) snprintf(a, sizeof a, "xmmword ptr %s%s", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
+                xout(o, &x, "%s xmm%u, %s", op2 == 0x14 ? "unpcklps" : "unpckhps", (unsigned)m.reg, a);
+            } else if (op2 == 0x18) {
+                xmr_read(&x, &m);
+                if (cpu == FDIS_I386_CT386 || !m.is_mem) {
+                    // PREFETCHh はメモリ形だけなので、レジスタ形は Super386 の SCALL
+                    if (m.reg != 0) return false;
+                    xmr_str(&x, &m, false, false, "dword ptr ", a, sizeof a);
+                    xout(o, &x, "scall %s", a);
+                } else {
+                    static const char *const pf[4] = {"prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2"};
+                    xmr_str(&x, &m, false, true, "byte ptr ", a, sizeof a);
+                    xout(o, &x, "%s %s", pf[m.reg & 3u], a);
+                }
+            } else if (op2 == 0x2C && x.sse_f3) {
+                xmr_read(&x, &m);
+                if (m.is_mem) snprintf(a, sizeof a, "dword ptr %s%s", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
+                xout(o, &x, "cvttss2si %s, %s", xr32n[m.reg], a);
+            } else if (op2 == 0x2E || op2 == 0x2F) {
+                xmr_read(&x, &m);
+                if (m.is_mem) snprintf(a, sizeof a, "dword ptr %s%s", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
+                xout(o, &x, "%s xmm%u, %s", op2 == 0x2E ? "ucomiss" : "comiss", (unsigned)m.reg, a);
             } else if (op2 == 0x30) {
                 xout(o, &x, "wrmsr");
             } else if (op2 == 0x31) {
                 xout(o, &x, "rdtsc");
             } else if (op2 == 0x32) {
                 xout(o, &x, "rdmsr");
+            } else if (op2 == 0x33) {
+                xout(o, &x, "rdpmc");
+            } else if (op2 == 0x34) {
+                xout(o, &x, "sysenter");
+            } else if (op2 == 0x35) {
+                xout(o, &x, "sysexit");
+            } else if (op2 == 0x36 || op2 == 0x37) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, false, false, "dword ptr ", a, sizeof a);
+                xout(o, &x, "%s %s", op2 == 0x36 ? "rdshr" : "wrshr", a);
+            } else if (op2 == 0x38) {
+                xout(o, &x, "smint");
+            } else if (op2 == 0x3F) {
+                xout(o, &x, "altinst");
+            } else if (op2 == 0x78 || op2 == 0x79) {
+                // Cyrix SMM: SVDC m80, sreg / RSDC sreg, m80
+                xmr_read(&x, &m);
+                if (!m.is_mem || m.reg >= 6u) return false;
+                xmr_str(&x, &m, false, true, "tbyte ptr ", a, sizeof a);
+                if (op2 == 0x78) xout(o, &x, "svdc %s, %s", a, xsreg6[m.reg]);
+                else             xout(o, &x, "rsdc %s, %s", xsreg6[m.reg], a);
+            } else if (op2 == 0xA6 || op2 == 0xA7) {
+                uint8_t sub = xr8(&x);
+                const char *mn = NULL;
+                if (op2 == 0xA6 && sub == 0xC0 && strcmp(x.prefix, "repne ") == 0) {
+                    x.prefix[0] = 0; // F2 は繰り返しではなく命令の一部
+                    mn = "sm2";
+                } else if (op2 == 0xA6) {
+                    switch (sub) {
+                    case 0xC0: mn = "montmul"; break;
+                    case 0xC8: mn = "xsha1"; break;
+                    case 0xD0: mn = "xsha256"; break;
+                    case 0xD8: mn = "xsha384"; break;
+                    case 0xE0: mn = "xsha512"; break;
+                    case 0xE8: mn = "ccs_hash"; break;
+                    case 0xF0: mn = "montmul2"; break;
+                    case 0xF8: mn = "xmodexp"; break;
+                    default: break;
+                    }
+                } else {
+                    switch (sub) {
+                    case 0xC0: mn = "xstore"; break;
+                    case 0xC8: mn = "xcryptecb"; break;
+                    case 0xD0: mn = "xcryptcbc"; break;
+                    case 0xD8: mn = "xcryptctr"; break;
+                    case 0xE0: mn = "xcryptcfb"; break;
+                    case 0xE8: mn = "xcryptofb"; break;
+                    case 0xF0: mn = "ccs_encrypt"; break;
+                    case 0xF8: mn = "xrng2"; break;
+                    default: break;
+                    }
+                }
+                if (!mn) return false;
+                xout(o, &x, "%s%s", x.sse_f3 ? "rep " : "", mn);
+            } else if (op2 >= 0x40 && op2 <= 0x4F) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, false, false, xtag(&x, false), b, sizeof b);
+                xout(o, &x, "%s %s, %s", xcmovcc[op2 & 15u], xrn(&x, m.reg), b);
+            } else if (op2 == 0x50) {
+                xmr_read(&x, &m);
+                if (cpu == FDIS_I386_CYRIX && m.is_mem)
+                    xout(o, &x, "paveb mm%u, qword ptr %s%s", (unsigned)m.reg, x.seg, m.mem);
+                else
+                    xout(o, &x, "movmskps %s, xmm%u", xr32n[m.reg], (unsigned)m.rm);
+            } else if (op2 >= 0x51 && op2 <= 0x5F) {
+                static const char *const sps[16] = {
+                    NULL, "sqrt", "rsqrt", "rcp", "and", "andn", "or", "xor",
+                    "add", "mul", NULL, NULL, "sub", "min", "div", "max"
+                };
+                static const char *const emmi[16] = {
+                    "paveb", "paddsiw", "pmagw", NULL, "pdistib", "psubsiw", NULL, NULL,
+                    "pmvzb", "pmulhrwc", "pmvnzb", "pmvlzb", "pmvgezb", "pmulhriw", "pmachriw", NULL
+                };
+                xmr_read(&x, &m);
+                if (cpu == FDIS_I386_CYRIX && !x.sse_f3 && m.is_mem && emmi[op2 & 15u]) {
+                    xout(o, &x, "%s mm%u, qword ptr %s%s", emmi[op2 & 15u], (unsigned)m.reg, x.seg, m.mem);
+                } else {
+                    const char *base = sps[op2 & 15u];
+                    if (!base) return false;
+                    if (m.is_mem) snprintf(a, sizeof a, "%s%s%s", x.sse_f3 ? "dword ptr " : "xmmword ptr ", x.seg, m.mem);
+                    else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
+                    xout(o, &x, "%s%s xmm%u, %s", base, x.sse_f3 ? "ss" : "ps", (unsigned)m.reg, a);
+                }
+            } else if (op2 == 0x70) {
+                xmr_read(&x, &m);
+                unsigned imm = xr8(&x);
+                if (m.is_mem) snprintf(a, sizeof a, "qword ptr %s%s", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "mm%u", (unsigned)m.rm);
+                xout(o, &x, "pshufw mm%u, %s, %02Xh", (unsigned)m.reg, a, imm);
             } else if (op2 == 0x77) {
                 xout(o, &x, "emms");
             } else if (op2 == 0xA2) {
                 xout(o, &x, "cpuid");
+            } else if (op2 == 0xAE) {
+                xmr_read(&x, &m);
+                if (!m.is_mem && m.reg == 7) xout(o, &x, "sfence");
+                else return false;
+            } else if (op2 == 0xC2 || op2 == 0xC6) {
+                xmr_read(&x, &m);
+                unsigned imm = xr8(&x);
+                if (m.is_mem) snprintf(a, sizeof a, "xmmword ptr %s%s", x.seg, m.mem);
+                else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
+                xout(o, &x, "%s xmm%u, %s, %02Xh",
+                     op2 == 0xC6 ? "shufps" : (x.sse_f3 ? "cmpss" : "cmpps"),
+                     (unsigned)m.reg, a, imm);
+            } else if (op2 == 0xD7) {
+                xmr_read(&x, &m);
+                xout(o, &x, "pmovmskb %s, mm%u", xr32n[m.reg], (unsigned)m.rm);
             } else if (op2 == 0xC7) {
                 xmr_read(&x, &m);
                 if (m.reg == 1 && m.is_mem) {
@@ -888,15 +1155,19 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                 case 0x76: mm = "pcmpeqd"; break;   case 0xD1: mm = "psrlw"; break;
                 case 0xD2: mm = "psrld"; break;     case 0xD3: mm = "psrlq"; break;
                 case 0xD5: mm = "pmullw"; break;    case 0xD8: mm = "psubusb"; break;
-                case 0xD9: mm = "psubusw"; break;   case 0xDB: mm = "pand"; break;
-                case 0xDC: mm = "paddusb"; break;   case 0xDD: mm = "paddusw"; break;
-                case 0xDF: mm = "pandn"; break;     case 0xE1: mm = "psraw"; break;
-                case 0xE2: mm = "psrad"; break;     case 0xE5: mm = "pmulhw"; break;
-                case 0xE8: mm = "psubsb"; break;    case 0xE9: mm = "psubsw"; break;
+                case 0xD9: mm = "psubusw"; break;   case 0xDA: mm = "pminub"; break;
+                case 0xDB: mm = "pand"; break;      case 0xDC: mm = "paddusb"; break;
+                case 0xDD: mm = "paddusw"; break;   case 0xDE: mm = "pmaxub"; break;
+                case 0xDF: mm = "pandn"; break;     case 0xE0: mm = "pavgb"; break;
+                case 0xE1: mm = "psraw"; break;     case 0xE2: mm = "psrad"; break;
+                case 0xE3: mm = "pavgw"; break;     case 0xE4: mm = "pmulhuw"; break;
+                case 0xE5: mm = "pmulhw"; break;    case 0xE8: mm = "psubsb"; break;
+                case 0xE9: mm = "psubsw"; break;    case 0xEA: mm = "pminsw"; break;
                 case 0xEB: mm = "por"; break;       case 0xEC: mm = "paddsb"; break;
-                case 0xED: mm = "paddsw"; break;    case 0xEF: mm = "pxor"; break;
-                case 0xF1: mm = "psllw"; break;     case 0xF2: mm = "pslld"; break;
-                case 0xF3: mm = "psllq"; break;     case 0xF5: mm = "pmaddwd"; break;
+                case 0xED: mm = "paddsw"; break;    case 0xEE: mm = "pmaxsw"; break;
+                case 0xEF: mm = "pxor"; break;      case 0xF1: mm = "psllw"; break;
+                case 0xF2: mm = "pslld"; break;     case 0xF3: mm = "psllq"; break;
+                case 0xF5: mm = "pmaddwd"; break;   case 0xF6: mm = "psadbw"; break;
                 case 0xF8: mm = "psubb"; break;     case 0xF9: mm = "psubw"; break;
                 case 0xFA: mm = "psubd"; break;     case 0xFC: mm = "paddb"; break;
                 case 0xFD: mm = "paddw"; break;     case 0xFE: mm = "paddd"; break;
@@ -1239,10 +1510,10 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
     return true;
 }
 static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o) {
-    return decx86_ex(p, n, addr, o, false);
+    return decx86_ex(p, n, addr, o, false, FDIS_X86);
 }
-static bool deci386(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o) {
-    return decx86_ex(p, n, addr, o, true);
+static bool deci386(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o, fdis_cpu_t cpu) {
+    return decx86_ex(p, n, addr, o, true, cpu);
 }
 
 // ---- ARMv8-M / Cortex-M33（Thumb / Thumb-2 の整数命令）----
@@ -3946,7 +4217,9 @@ const char *fdis_cpu_label(fdis_cpu_t cpu) {
     switch (cpu) {
     case FDIS_M33: return "M33";
     case FDIS_X86: return "x86";
-    case FDIS_I386: return "i386";
+    case FDIS_I386:
+    case FDIS_I386_CT386:
+    case FDIS_I386_CYRIX: return "i386";
     case FDIS_6502: return "6502";
     case FDIS_Z80: return "Z80";
     case FDIS_68000: return "68000";
@@ -4042,8 +4315,8 @@ bool fdis_decode(fdis_cpu_t cpu, const uint8_t *p, uint32_t n, uint32_t addr,
         }
         return true;
     }
-    if (cpu == FDIS_I386) {
-        if (!deci386(p, n, addr, out)) {
+    if (cpu == FDIS_I386 || cpu == FDIS_I386_CT386 || cpu == FDIS_I386_CYRIX) {
+        if (!deci386(p, n, addr, out, cpu)) {
             out->len = 1;
             snprintf(out->text, sizeof out->text, ".byte $%02X", p[0]);
         }
