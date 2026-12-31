@@ -19,7 +19,7 @@ INC_DIR = os.path.join(REPO, "sdk", "sgx", "include")
 SRCS = [
     os.path.join(SGCC_DIR, f) for f in (
         "sgcc_main.c", "sgcc_pp.c", "sgcc_lex.c", "sgcc_type.c",
-        "sgcc_parse.c", "sgcc_soft.c", "sgcc_target.c", "sgcc_link.c", "target_m33.c", "target_x86.c", "target_6502.c", "target_z80.c", "target_68000.c", "target_cray1.c", "target_agc.c", "cray1/cray1_asm.c",
+        "sgcc_parse.c", "sgcc_soft.c", "sgcc_target.c", "sgcc_link.c", "target_m33.c", "target_x86.c", "target_6502.c", "target_z80.c", "target_68000.c", "target_cray1.c", "target_agc.c", "target_s370.c", "target_hitac10.c", "cray1/cray1_asm.c",
         "disasm/fdisasm.c",
     )
 ]
@@ -47,12 +47,14 @@ def verify_sgx_header_and_disasm(sgx_path, check, label):
 
     # arm-none-eabi-objdump があればコード領域の逆アセンブル確認
     code_start = entry & ~1
-    r = subprocess.run(
-        ["arm-none-eabi-objdump", "-D", "-b", "binary", "-m", "arm", "-M", "force-thumb",
-         f"--start-address={code_start}", f"--stop-address={min(img_sz, code_start + 512)}", sgx_path],
-        capture_output=True, text=True,
-    )
-    if r.returncode == 0:
+    r = None
+    if shutil.which("arm-none-eabi-objdump"):
+        r = subprocess.run(
+            ["arm-none-eabi-objdump", "-D", "-b", "binary", "-m", "arm", "-M", "force-thumb",
+             f"--start-address={code_start}", f"--stop-address={min(img_sz, code_start + 512)}", sgx_path],
+            capture_output=True, text=True,
+        )
+    if r is not None and r.returncode == 0:
         # 生バイナリの逆アセンブルでは、ldr.w [pc, #...] の直後に埋め込んだ
         # リテラルプールの語も命令として読まれる。そこだけは除外して、
         # 実際の命令が UNDEFINED / UNPREDICTABLE でないことを確かめる。

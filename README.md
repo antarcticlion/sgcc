@@ -20,6 +20,7 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 - `agc`: Apollo Guidance Computer Block II (full 36-bank 36,864-word ROM, `--fmt=flat|vagc`, standard library & `<agc.h>`) -> `.agc` / `.s`
 - `agc-64k`: Extended 64K-word AGC emulator target (64 ROM banks, 256 RAM banks, 2-word data pointers) -> `.agc` / `.s`
 
+- `hitac10`: Hitachi HITAC 10 (16-bit 32KW/64KB, big-endian H10X, `--cpu=ext|basic`) -> `.bin` / `.asm` / ELF `.o`
 ## Building
 
 ### Linux (POSIX)
@@ -91,6 +92,7 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 ```
 
 ## Directory Layout
+./build/sgcc --target=hitac10 hello.c -o hello.bin
 
 - `src/` — Compiler front-end, preprocessor, optimizer, linker, soft-float/VM runtime, target backends (`cray1/`, `disasm/`, `include/`), and platform portability header (`sgcc_compat.h`)
 - `sdk/sgx/` — Minimal sgnano SGX ABI headers and SGX cross-build SDK

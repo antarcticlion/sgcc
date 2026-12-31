@@ -12,7 +12,7 @@ DESCRIPTION
     Cortex-M33 Thumb-2 -> .sgx).  Other targets emit DOS .COM (x86),
     CP/M-65 relocatable .COM (6502/65C02), CP/M-80 .COM (Z80), and
     Motorola 68000 images (flat, Human68k .X, CP/M-68K .68K, OS-9/68K
-    module).
+    module), and Apollo Guidance Computer Block II images (.agc).
 
     The compiler has a target-independent front end (C99 preprocessor,
     lexer, parser, type checker) and 24 built-in C99 standard headers plus
@@ -24,11 +24,14 @@ DESCRIPTION
 OPTIONS
     -o <file>             Output file (default: a.sgx / a.com / a.bin)
     --target=<name>       Target: m33-sgx (default), x86, 6502, z80,
-                          68000, 68000-human, 68000-cpm, 68000-os9
+                          68000, 68000-human, 68000-cpm, 68000-os9,
+                          agc, agc-64k
     --cpu=<name>          x86: 8086 (default), 186, 286
                           6502: 6502 (default), 65c02
                           z80: z80; 68000: 68000
     --fpu=<name>          x86 only: none (default), 8087, 287
+    --fmt=<name>          agc only: flat (default, used words) or vagc
+                          (the full 36-bank rope image with parity)
     -T <script>           GNU ld style linker script (flat outputs only)
     --linker-script <script>
     --list-targets        List target backends
@@ -47,6 +50,12 @@ TARGETS
     68000-human  Human68k .X (aliases human68k / x68000)
     68000-cpm    CP/M-68K .68K (aliases cpm68k / cpm-68k)
     68000-os9    OS-9/68K program module (aliases os9)
+    agc          Apollo Guidance Computer Block II -> .agc (36 banks,
+                 36,864 words of ROM; aliases block2, apollo)
+    agc-64k      Block II extended to 64K words of ROM and RAM for the
+                 comrun emulator -> .agc (aliases agc64k, block2-64k)
+    s370         IBM System/370 -> .370 flat image at 0x010000
+                 (aliases s360, 370, 360, m168, s370m168)
 
 LIMITS
     x86 emits .COM only (no MZ/NE/PE; 8086/186/286 only).  Z80, 6502 and
@@ -55,6 +64,17 @@ LIMITS
     I/O.  x86 supports x87 float/double with --fpu; its printf has integer
     and string conversions but not %f/%g, and malloc/file I/O are stubs.
     Outputs are limited to the target's address space and format.
+
+    agc is a 15-bit ones' complement machine: int is one word (-16383 to
+    16383), unsigned int has 14 bits (UINT_MAX is 16383), long is the same
+    size as int, float, double and long long are not supported, and a
+    call takes at most 16 argument words.  See
+    docs/notes/sgcc_agc.md.
+
+IBM System/370
+    --target=s370 writes a .370 flat image loaded at 0x010000; run it with
+    comrun. -S, -E and -d work. -c, -T, -Map and inline assembly are not
+    supported.
 
 SEE ALSO
     sgas(1), comrun(1), make(1), man(1)

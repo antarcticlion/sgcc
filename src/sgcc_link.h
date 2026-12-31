@@ -61,6 +61,7 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_MACHINE_X86 3u     // EM_386（16 ビット DOS コードを e_flags で区別）
 #define SGCC_ELF_MACHINE_Z80 220u   // EM_Z80
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
+#define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
 enum {
     SGCC_ELF_R6502_NONE = 0,
     SGCC_ELF_R6502_ABS16 = 1,   // 2 バイト絶対番地（上位バイトを CP/M-65 再配置へ）
@@ -81,6 +82,14 @@ enum {
 #define SGCC_ELF_68K_FMT_MASK 0x3u
 // 68000 の再配置: R_68K_32=1, R_68K_PC16=5 は標準。A6 相対 d16 は sgcc 独自。
 enum { SGCC_ELF_R68K_A6D16 = 0x80 };
+// HITAC 10 (0x4810) の e_flags: bit 0 = 1 なら --cpu=basic（0 は ext）
+#define SGCC_ELF_H10_CPU_BASIC 0x1u
+// HITAC 10 の再配置（偶数バイト境界の 16 ビットビッグエンディアン語）
+enum {
+    SGCC_ELF_R_H10_WORD16 = 1, // 語番地 ((S >> 1) + A)
+    SGCC_ELF_R_H10_BYTE16 = 2, // バイト番地 (S + A)
+    SGCC_ELF_R_H10_AUTO16 = 3  // STT_FUNC は語番地、それ以外はバイト番地
+};
 enum { SGCC_ELFB_LOCAL = 0, SGCC_ELFB_GLOBAL = 1, SGCC_ELFB_WEAK = 2 };
 enum {
     SGCC_ELFT_NOTYPE = 0,
@@ -142,5 +151,23 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
                            const char *out_path, sgcc_diag_t *diag);
 // .o（ELF）またはリンク済みの実行ファイルを逆アセンブルする。
 bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag);
+
+// HITAC 10 リンカ／逆アセンブラ補助（target_hitac10.c が提供）
+typedef struct {
+    const char *name;
+    uint16_t word_addr;
+} sgcc_h10_rt_sym_t;
+typedef struct {
+    bool (*is_builtin)(const char *name);
+    bool (*link_support)(bool cpu_basic, uint32_t rt_vec_mask,
+                         const char *const *builtins, int n_builtins,
+                         uint16_t *mem32k, uint8_t *is_code32k,
+                         uint32_t *pc_word_inout,
+                         sgcc_h10_rt_sym_t *out_syms, int max_syms,
+                         int *n_out_syms, sgcc_diag_t *diag);
+    void (*disasm_word)(uint16_t addr, uint16_t w, char *out, size_t cap);
+} sgcc_h10_link_hooks_t;
+extern const sgcc_h10_link_hooks_t g_sgcc_h10_link_hooks;
+void sgcc_h10_register_link_hooks(const sgcc_h10_link_hooks_t *hooks);
 
 #endif

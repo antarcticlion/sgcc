@@ -5432,12 +5432,499 @@ static bool el_link_68000(elink_ctx_t *L, const char *out_path) {
     return el_m68k_os9(L, out_path);
 }
 
+
+static sgcc_h10_link_hooks_t g_h10_hooks;
+void sgcc_h10_register_link_hooks(const sgcc_h10_link_hooks_t *hooks) {
+    if (hooks) g_h10_hooks = *hooks;
+    else memset(&g_h10_hooks, 0, sizeof g_h10_hooks);
+}
+static void el_h10_disasm_w(uint16_t addr, uint16_t w, char *out, size_t cap) {
+    if (g_h10_hooks.disasm_word) g_h10_hooks.disasm_word(addr, w, out, cap);
+    else snprintf(out, cap, "DC    X\"%04X\"", (unsigned)w);
+}
+
+static bool el_h10_cpu_name_is_basic(const char *s, bool *out_basic) {
+    if (!s || !*s) return false;
+    char lo[32];
+    size_t n = strlen(s);
+    if (n >= sizeof lo) return false;
+    for (size_t i = 0; i <= n; i++) {
+        char c = s[i];
+        lo[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    if (strcmp(lo, "basic") == 0 || strcmp(lo, "std") == 0 || strcmp(lo, "hitac10-basic") == 0) {
+        *out_basic = true; return true;
+    }
+    if (strcmp(lo, "ext") == 0 || strcmp(lo, "extended") == 0 ||
+        strcmp(lo, "hitac10-ext") == 0 || strcmp(lo, "hitac10") == 0) {
+        *out_basic = false; return true;
+    }
+    return false;
+}
+
+static bool el_h10_write_disasm_img(const char *path, const uint16_t *mem,
+                                    const uint8_t *is_code, uint32_t file_words,
+                                    uint16_t entry_word, elink_ctx_t *L) {
+    if (!path) return true;
+    FILE *df = fopen(path, "wb");
+    if (!df) {
+        el_err(L, "hitac10: cannot open disasm file '%s' for writing", path);
+        return false;
+    }
+    char line[64];
+    fprintf(df, "; sgcc hitac10 linked H10X disassembly (%u words, entry 0x%04X)\n",
+            (unsigned)file_words, (unsigned)entry_word);
+    for (uint32_t a = 0; a < file_words; a++) {
+        if (a >= 0x0200u) {
+            for (int i = 0; i < L->ngsyms; i++) {
+                if (L->gsyms[i].defined && (L->gsyms[i].value >> 1) == a && L->gsyms[i].name)
+                    fprintf(df, "; <%s>\n", L->gsyms[i].name);
+            }
+            for (int i = 0; i < L->nxsyms; i++) {
+                if (L->xsyms[i].defined && L->xsyms[i].is_func &&
+                    (L->xsyms[i].value >> 1) == a && L->xsyms[i].name)
+                    fprintf(df, "; <%s>\n", L->xsyms[i].name);
+            }
+        }
+        if (is_code && is_code[a]) el_h10_disasm_w((uint16_t)a, mem[a], line, sizeof line);
+        else                       snprintf(line, sizeof line, "DC    X\"%04X\"", (unsigned)mem[a]);
+        fprintf(df, "  %04X: %04X  %s\n", (unsigned)a, (unsigned)mem[a], line);
+    }
+    fclose(df);
+    return true;
+}
+
+static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
+    const uint32_t H10_WORDS = 32768u;
+    const uint32_t H10_START_WORD = 0x0200u;
+    const uint32_t H10_START_NWORDS = 26u;
+    const uint32_t H10_FIXED_END_WORD = H10_START_WORD + H10_START_NWORDS; /* 0x021A */
+    const uint32_t H10_FIXED_END_BYTE = H10_FIXED_END_WORD * 2u;           /* 0x0434 */
+
+    if (!g_h10_hooks.is_builtin || !g_h10_hooks.link_support) {
+        el_err(L, "hitac10: target link hooks are not registered");
+        return false;
+    }
+    if (L->nobjs <= 0 || !L->objs[0]) {
+        el_err(L, "hitac10: no input objects");
+        return false;
+    }
+    uint32_t flags = L->objs[0]->flags;
+    bool cpu_basic = (flags & SGCC_ELF_H10_CPU_BASIC) != 0u;
+    for (int i = 0; i < L->nobjs; i++) {
+        if (!L->objs[i]) continue;
+        if (L->objs[i]->machine != SGCC_ELF_MACHINE_HITAC10) {
+            el_err(L, "hitac10: input object '%s' has wrong ELF machine 0x%x",
+                   sgcc_elf_obj_name(L->objs[i]), (unsigned)L->objs[i]->machine);
+            return false;
+        }
+        if ((L->objs[i]->flags & SGCC_ELF_H10_CPU_BASIC) != (flags & SGCC_ELF_H10_CPU_BASIC)) {
+            el_err(L, "hitac10: cannot mix --cpu=ext and --cpu=basic objects");
+            return false;
+        }
+    }
+    if (L->opts && L->opts->cpu_name && *L->opts->cpu_name) {
+        bool want_basic = false;
+        if (!el_h10_cpu_name_is_basic(L->opts->cpu_name, &want_basic)) {
+            el_err(L, "hitac10: unknown CPU '%s' (use ext or basic)", L->opts->cpu_name);
+            return false;
+        }
+        if (want_basic != cpu_basic) {
+            el_err(L, "hitac10: --cpu=%s conflicts with object CPU mode (%s)",
+                   L->opts->cpu_name, cpu_basic ? "basic" : "ext");
+            return false;
+        }
+    }
+
+    /* 1. Scan executable sections for Page-0 runtime vector calls (BAL ,I 0x0047..0x005A) */
+    uint32_t rt_vec_mask = 0u;
+    for (int oi = 0; oi < L->nobjs; oi++) {
+        sgcc_elf_obj_t *o = L->objs[oi];
+        if (!o) continue;
+        for (int si = 0; si < o->nsec; si++) {
+            if (!(o->secs[si].flags & 4u) || o->secs[si].type != 1u || !o->secs[si].data) continue;
+            const uint8_t *p = o->secs[si].data;
+            uint32_t sz = o->secs[si].size;
+            for (uint32_t off = 0; off + 1u < sz; off += 2u) {
+                uint16_t w = (uint16_t)(((uint16_t)p[off] << 8) | p[off + 1u]);
+                /* Skip 1-word inline data operand after 2-word Page-0 helpers */
+                if ((w >= 0x4C34u && w <= 0x4C37u) || (w >= 0x4C5Bu && w <= 0x4C65u)) {
+                    off += 2u;
+                    continue;
+                }
+                if (w >= 0x4C47u && w <= 0x4C5Au) {
+                    rt_vec_mask |= (1u << (w - 0x4C47u));
+                }
+            }
+        }
+    }
+
+    /* 2. Collect undefined built-in symbols not defined by any user object */
+    const char *builtins[32];
+    int n_builtins = 0;
+    for (int oi = 0; oi < L->nobjs; oi++) {
+        sgcc_elf_obj_t *o = L->objs[oi];
+        if (!o) continue;
+        for (int si = 0; si < o->nsym; si++) {
+            const char *nm = o->syms[si].name;
+            if (!nm || !*nm || o->syms[si].shndx != 0u || o->syms[si].bind == SGCC_ELFB_LOCAL) continue;
+            if (!g_h10_hooks.is_builtin(nm)) continue;
+            if (sgcc_elf_defines(L->objs, L->nobjs, nm)) continue;
+            bool dup = false;
+            for (int k = 0; k < n_builtins; k++) {
+                if (strcmp(builtins[k], nm) == 0) { dup = true; break; }
+            }
+            if (!dup && n_builtins < 32) builtins[n_builtins++] = nm;
+        }
+    }
+
+    uint16_t *mem = (uint16_t *)calloc(H10_WORDS, sizeof(uint16_t));
+    uint8_t *is_code = (uint8_t *)calloc(H10_WORDS, sizeof(uint8_t));
+    if (!mem || !is_code) {
+        free(mem); free(is_code);
+        el_err(L, "hitac10: out of memory");
+        return false;
+    }
+
+    sgcc_h10_rt_sym_t rt_syms[32];
+    int n_rt_syms = 0;
+    uint32_t rt_end_word = H10_FIXED_END_WORD;
+    uint64_t end64 = H10_FIXED_END_BYTE;
+
+    /* 3. Lay out sections & emit Page 0 + builtins + runtimes */
+    if (!L->script) {
+        if (!g_h10_hooks.link_support(cpu_basic, rt_vec_mask, builtins, n_builtins,
+                                   mem, is_code, &rt_end_word,
+                                   rt_syms, 32, &n_rt_syms, L->diag)) {
+            free(mem); free(is_code);
+            return false;
+        }
+        uint32_t user_base = rt_end_word * 2u;
+        if (!el_layout_default(L, user_base, 0x10000u, 2u, &end64,
+                               "hitac10: image exceeds 32K words (64 KB)")) {
+            free(mem); free(is_code);
+            return false;
+        }
+    } else {
+        if (!el_layout_script(L)) {
+            free(mem); free(is_code);
+            return false;
+        }
+        for (int i = 0; i < L->nsec; i++) {
+            elink_sec_t *s = &L->secs[i];
+            if (!L->chunks[i].placed) continue;
+            if ((s->vma & 1u) != 0u) {
+                el_err(L, "hitac10: section '%s' VMA 0x%04X must be 2-byte aligned",
+                       s->owner ? s->owner : s->orig_name, (unsigned)s->vma);
+                free(mem); free(is_code);
+                return false;
+            }
+            if (s->vma < H10_FIXED_END_BYTE) {
+                el_err(L, "hitac10: section '%s' at 0x%04X overlaps Page 0 / startup (0x0000..0x%04X)",
+                       s->owner ? s->owner : s->orig_name, (unsigned)s->vma,
+                       (unsigned)(H10_FIXED_END_BYTE - 1u));
+                free(mem); free(is_code);
+                return false;
+            }
+            uint64_t e = (uint64_t)s->vma + s->size;
+            if (e > 0x10000u) {
+                el_err(L, "hitac10: section '%s' overflows 64 KB address space",
+                       s->owner ? s->owner : s->orig_name);
+                free(mem); free(is_code);
+                return false;
+            }
+            if (e > end64) end64 = e;
+        }
+        int nouts0 = 0;
+        const sgcc_link_output_t *outs0 = sgcc_link_outputs(L->script, &nouts0);
+        for (int i = 0; i < nouts0; i++) {
+            if (outs0[i].size == 0u) continue;
+            uint64_t oe = (uint64_t)outs0[i].vma + outs0[i].size;
+            if (oe > 0x10000u) {
+                el_err(L, "hitac10: output section '%s' overflows 64 KB address space",
+                       outs0[i].name ? outs0[i].name : "?");
+                free(mem); free(is_code);
+                return false;
+            }
+            if (oe > end64) end64 = oe;
+        }
+        rt_end_word = (uint32_t)((end64 + 1u) >> 1);
+        if (!g_h10_hooks.link_support(cpu_basic, rt_vec_mask, builtins, n_builtins,
+                                   mem, is_code, &rt_end_word,
+                                   rt_syms, 32, &n_rt_syms, L->diag)) {
+            free(mem); free(is_code);
+            return false;
+        }
+        if ((uint64_t)rt_end_word * 2u > end64) end64 = (uint64_t)rt_end_word * 2u;
+    }
+
+    /* 4. Compute load_end_word, bss_start_word, bss_end_word, and verify stack headroom */
+    uint32_t load_end_word = rt_end_word;
+    uint32_t bss_min_byte = 0xFFFFFFFFu;
+    uint32_t bss_max_byte = 0u;
+    for (int i = 0; i < L->nsec; i++) {
+        elink_sec_t *s = &L->secs[i];
+        if (!L->chunks[i].placed) continue;
+        uint32_t e_even = (s->vma + s->size + 1u) & ~1u;
+        if (s->is_bss) {
+            if (s->size > 0u) {
+                if (s->vma < bss_min_byte) bss_min_byte = s->vma;
+                if (e_even > bss_max_byte) bss_max_byte = e_even;
+            }
+        } else {
+            uint32_t ew = e_even >> 1;
+            if (ew > load_end_word) load_end_word = ew;
+        }
+    }
+    uint32_t max_used_word = (uint32_t)((end64 + 1u) >> 1);
+    if (load_end_word > max_used_word) max_used_word = load_end_word;
+    if (max_used_word + 64u > H10_WORDS) {
+        el_err(L, "hitac10: image + BSS (%u words) leaves < 64 words for stack",
+               (unsigned)max_used_word);
+        free(mem); free(is_code);
+        return false;
+    }
+
+    uint16_t bss_start_word = (bss_min_byte != 0xFFFFFFFFu)
+                                  ? (uint16_t)(bss_min_byte >> 1)
+                                  : (uint16_t)load_end_word;
+    uint16_t bss_end_word = (bss_min_byte != 0xFFFFFFFFu)
+                                ? (uint16_t)(bss_max_byte >> 1)
+                                : bss_start_word;
+
+    /* 5. Collect global symbols, register synthesized built-ins and __bss_start/__bss_end */
+    if (!el_collect_globals(L)) {
+        free(mem); free(is_code);
+        return false;
+    }
+    for (int i = 0; i < n_rt_syms; i++) {
+        if (!el_add_xsym(L, rt_syms[i].name, (uint32_t)rt_syms[i].word_addr * 2u, true, true)) {
+            free(mem); free(is_code);
+            return false;
+        }
+    }
+    if (!el_find_sym(L->gsyms, L->ngsyms, "__bss_start")) {
+        if (!el_add_xsym(L, "__bss_start", (uint32_t)bss_start_word * 2u, false, false)) {
+            free(mem); free(is_code);
+            return false;
+        }
+    }
+    if (!el_find_sym(L->gsyms, L->ngsyms, "__bss_end")) {
+        if (!el_add_xsym(L, "__bss_end", (uint32_t)bss_end_word * 2u, false, false)) {
+            free(mem); free(is_code);
+            return false;
+        }
+    }
+
+    /* 6. Resolve entry point (ENTRY(...) or default main) */
+    const char *entry_sym = (L->script && sgcc_link_entry(L->script))
+                                ? sgcc_link_entry(L->script)
+                                : "main";
+    uint32_t entry_byte = 0u;
+    bool e_code = false, e_func = false, e_abs = false;
+    if (!el_lookup_defined(L, entry_sym, &entry_byte, &e_code, &e_func, &e_abs)) {
+        el_err(L, "hitac10: entry symbol '%s' is not defined", entry_sym);
+        free(mem); free(is_code);
+        return false;
+    }
+    if ((entry_byte & 1u) != 0u || (entry_byte >> 1) >= H10_WORDS) {
+        el_err(L, "hitac10: invalid entry address 0x%04X for '%s'",
+               (unsigned)entry_byte, entry_sym);
+        free(mem); free(is_code);
+        return false;
+    }
+    uint16_t entry_target_word = (uint16_t)(entry_byte >> 1);
+
+    /* 7. Populate boot vector (0x0000..0x0001) and __start (0x0200..0x0219, 26 words) */
+    mem[0x0000u] = 0x4401u; is_code[0x0000u] = 1u; /* B ,I X"0001" */
+    mem[0x0001u] = (uint16_t)H10_START_WORD;       /* DC X"0200"   */
+    {
+        uint32_t spc = H10_START_WORD;
+        static const uint16_t k_start_tmpl[26] = {
+            0x082Bu, /* 00: L   ZP_C_SP_INIT */
+            0x3810u, /* 01: ST  ZP_SP        */
+            0x3811u, /* 02: ST  ZP_FP        */
+            0x4C34u, /* 03: BAL ,I ZP_VEC_IMM16 */
+            0x0000u, /* 04: DC  bss_start_word */
+            0x3817u, /* 05: ST  ZP_WA        */
+            0x4C34u, /* 06: BAL ,I ZP_VEC_IMM16 */
+            0x0000u, /* 07: DC  bss_end_word */
+            0x1817u, /* 08: S   ZP_WA        */
+            0x6862u, /* 09: KNA              */
+            0x4215u, /* 0A: B   X"0215" (cur)*/
+            0x3818u, /* 0B: ST  ZP_T0        */
+            0x0820u, /* 0C: L   ZP_C_0       */
+            0x1818u, /* 0D: S   ZP_T0        */
+            0x3818u, /* 0E: ST  ZP_T0        */
+            0x0820u, /* 0F: L   ZP_C_0       */
+            0x3C17u, /* 10: ST  ,I ZP_WA     */
+            0x5017u, /* 11: KCT ZP_WA        */
+            0x6800u, /* 12: NE               */
+            0x5018u, /* 13: KCT ZP_T0        */
+            0x420Fu, /* 14: B   X"020F" (cur)*/
+            0x4C34u, /* 15: BAL ,I ZP_VEC_IMM16 */
+            0x0000u, /* 16: DC  entry_target_word */
+            0x381Fu, /* 17: ST  ZP_CALLT     */
+            0x4C1Fu, /* 18: BAL ,I ZP_CALLT  */
+            0x6F00u  /* 19: HLT              */
+        };
+        for (uint32_t k = 0; k < 26u; k++) {
+            mem[spc + k] = k_start_tmpl[k];
+            is_code[spc + k] = (k == 4u || k == 7u || k == 22u) ? 0u : 1u;
+        }
+        mem[spc + 4u]  = bss_start_word;
+        mem[spc + 7u]  = bss_end_word;
+        mem[spc + 22u] = entry_target_word;
+    }
+
+    /* 8. Apply script output FILL(...) if present, then copy placed non-BSS sections into mem */
+    int nouts = 0;
+    const sgcc_link_output_t *outs = sgcc_link_outputs(L->script, &nouts);
+    for (int i = 0; i < nouts; i++) {
+        if (outs[i].fill == 0u || outs[i].size == 0u || outs[i].noload) continue;
+        uint16_t fw = (uint16_t)(((uint16_t)outs[i].fill << 8) | outs[i].fill);
+        uint32_t w0 = outs[i].vma >> 1;
+        uint32_t w1 = (outs[i].vma + outs[i].size + 1u) >> 1;
+        for (uint32_t w = w0; w < w1 && w < H10_WORDS; w++) mem[w] = fw;
+    }
+    for (int i = 0; i < L->nsec; i++) {
+        elink_sec_t *s = &L->secs[i];
+        if (!L->chunks[i].placed || s->is_bss || s->size == 0u || !s->data) continue;
+        uint32_t w0 = s->vma >> 1;
+        uint32_t nw = (s->size + 1u) >> 1;
+        if (w0 + nw > H10_WORDS) {
+            el_err(L, "hitac10: internal section placement overflow");
+            free(mem); free(is_code);
+            return false;
+        }
+        for (uint32_t w = 0; w < nw; w++) {
+            uint32_t bi = w * 2u;
+            uint8_t hi = (bi < s->size) ? s->data[bi] : 0u;
+            uint8_t lo = (bi + 1u < s->size) ? s->data[bi + 1u] : 0u;
+            mem[w0 + w] = (uint16_t)(((uint16_t)hi << 8) | lo);
+            is_code[w0 + w] = s->is_exec ? 1u : 0u;
+        }
+    }
+
+    /* 9. Apply RELA relocations across all input objects */
+    for (int oi = 0; oi < L->nobjs; oi++) {
+        sgcc_elf_obj_t *o = L->objs[oi];
+        if (!o) continue;
+        for (int ri = 0; ri < o->nrel; ri++) {
+            int rsec = o->rels[ri].sec;
+            if (rsec < 0 || rsec >= o->nsec || !(o->secs[rsec].flags & 2u)) {
+                el_err(L, "hitac10: bad relocation target section");
+                free(mem); free(is_code);
+                return false;
+            }
+            int li = L->secmap[oi][rsec];
+            if (li < 0) {
+                el_err(L, "hitac10: relocation target section is not placed");
+                free(mem); free(is_code);
+                return false;
+            }
+            elink_sec_t *ts = &L->secs[li];
+            uint32_t P = ts->vma + o->rels[ri].off;
+            if ((P & 1u) != 0u || (P >> 1) >= H10_WORDS) {
+                el_err(L, "hitac10: misaligned or out-of-range relocation at 0x%04X", (unsigned)P);
+                free(mem); free(is_code);
+                return false;
+            }
+            uint32_t sval = 0u;
+            bool r_code = false, r_func = false;
+            const char *en = "?";
+            if (!el_resolve_sym(L, oi, o->rels[ri].sym, &sval, &r_code, &r_func, &en)) {
+                el_err(L, "hitac10: undefined reference to '%s'", en);
+                free(mem); free(is_code);
+                return false;
+            }
+            uint32_t rtype = o->rels[ri].type;
+            int64_t val = 0;
+            if (rtype == SGCC_ELF_R_H10_WORD16) {
+                if ((sval & 1u) != 0u) {
+                    el_err(L, "hitac10: odd word relocation target '%s' (0x%04X)", en, (unsigned)sval);
+                    free(mem); free(is_code);
+                    return false;
+                }
+                val = (int64_t)(sval >> 1) + (int64_t)o->rels[ri].addend;
+            } else if (rtype == SGCC_ELF_R_H10_BYTE16) {
+                val = (int64_t)sval + (int64_t)o->rels[ri].addend;
+            } else if (rtype == SGCC_ELF_R_H10_AUTO16) {
+                if (r_func) {
+                    if ((sval & 1u) != 0u) {
+                        el_err(L, "hitac10: odd function symbol '%s' (0x%04X)", en, (unsigned)sval);
+                        free(mem); free(is_code);
+                        return false;
+                    }
+                    val = (int64_t)(sval >> 1) + (int64_t)o->rels[ri].addend;
+                } else {
+                    val = (int64_t)sval + (int64_t)o->rels[ri].addend;
+                }
+            } else {
+                el_err(L, "hitac10: unknown relocation type %u", (unsigned)rtype);
+                free(mem); free(is_code);
+                return false;
+            }
+            mem[P >> 1] = (uint16_t)(val & 0xFFFF);
+            if (ts->is_exec) is_code[P >> 1] = 0u; /* inline data word */
+        }
+    }
+
+    /* 10. Write H10X executable (10-byte header + big-endian words) */
+    uint16_t cnt = (uint16_t)load_end_word;
+    size_t tot = 10u + (size_t)cnt * 2u;
+    uint8_t *buf = (uint8_t *)malloc(tot);
+    if (!buf) {
+        free(mem); free(is_code);
+        el_err(L, "hitac10: out of memory");
+        return false;
+    }
+    buf[0] = 'H'; buf[1] = '1'; buf[2] = '0'; buf[3] = 1u;
+    buf[4] = 0u;  buf[5] = 0u;
+    buf[6] = (uint8_t)(H10_START_WORD >> 8);
+    buf[7] = (uint8_t)(H10_START_WORD & 0xFFu);
+    buf[8] = (uint8_t)(cnt >> 8);
+    buf[9] = (uint8_t)(cnt & 0xFFu);
+    for (uint32_t i = 0; i < cnt; i++) {
+        buf[10u + i * 2u]      = (uint8_t)(mem[i] >> 8);
+        buf[10u + i * 2u + 1u] = (uint8_t)(mem[i] & 0xFFu);
+    }
+
+    bool ok = true;
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        el_err(L, "hitac10: cannot open '%s' for writing", out_path);
+        ok = false;
+    } else {
+        if (fwrite(buf, 1, tot, fp) != tot) {
+            el_err(L, "hitac10: write failed for '%s'", out_path);
+            ok = false;
+        }
+        fclose(fp);
+    }
+    free(buf);
+
+    if (ok && L->opts && L->opts->map_path) {
+        ok = el_write_map(L, L->opts->map_path, "hitac10",
+                          max_used_word * 2u, (uint32_t)tot, H10_START_WORD * 2u);
+    }
+    if (ok && L->opts && L->opts->disasm_out) {
+        ok = el_h10_write_disasm_img(L->opts->disasm_out, mem, is_code,
+                                     cnt, (uint16_t)H10_START_WORD, L);
+    }
+    free(mem);
+    free(is_code);
+    return ok;
+}
+
 static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
     if (strcmp(L->target_name, "x86") == 0) return el_link_x86(L, out_path);
     if (strcmp(L->target_name, "m33-sgx") == 0) return el_link_m33(L, out_path);
     if (strncmp(L->target_name, "68000", 5) == 0)
         return el_link_68000(L, out_path);
+    if (strcmp(L->target_name, "hitac10") == 0)
+        return el_link_hitac10(L, out_path);
     el_err(L, "%s: ELF object linking is not implemented yet", L->target_name);
     return false;
 }
@@ -5494,6 +5981,10 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
         if (type == 1) return "R_68K_32";
         if (type == 5) return "R_68K_PC16";
         if (type == SGCC_ELF_R68K_A6D16) return "R_68K_A6D16";
+    } else if (machine == SGCC_ELF_MACHINE_HITAC10) {
+        if (type == SGCC_ELF_R_H10_WORD16) return "R_H10_WORD16";
+        if (type == SGCC_ELF_R_H10_BYTE16) return "R_H10_BYTE16";
+        if (type == SGCC_ELF_R_H10_AUTO16) return "R_H10_AUTO16";
     }
     snprintf(tmp, sizeof tmp, "R_%u", (unsigned)type);
     return tmp;
@@ -5652,8 +6143,64 @@ static bool el_write_linked_disasm(elink_ctx_t *L, const char *path,
     return true;
 }
 
+
+static bool el_disasm_obj_hitac10(const sgcc_elf_obj_t *o, FILE *out) {
+    fprintf(out, "; sgcc hitac10 object disassembly: %s (--cpu=%s)\n",
+            sgcc_elf_obj_name(o),
+            (o->flags & SGCC_ELF_H10_CPU_BASIC) ? "basic" : "ext");
+    for (int si = 0; si < o->nsec; si++) {
+        if (!(o->secs[si].flags & 4u) || o->secs[si].type != 1u ||
+            o->secs[si].size == 0u || !o->secs[si].data) continue;
+        uint32_t len = o->secs[si].size;
+        const uint8_t *p = o->secs[si].data;
+        fprintf(out, "\nDisassembly of section %s (%u bytes / %u words):\n",
+                o->secs[si].name, (unsigned)len, (unsigned)(len >> 1));
+        for (uint32_t i = 0; i + 1u < len; i += 2u) {
+            for (int y = 0; y < o->nsym; y++) {
+                if (o->syms[y].shndx == (uint16_t)si &&
+                    o->syms[y].value == i && o->syms[y].name && *o->syms[y].name) {
+                    fprintf(out, "%s:\n", o->syms[y].name);
+                }
+            }
+            uint16_t w = (uint16_t)(((uint16_t)p[i] << 8) | p[i + 1u]);
+            char txt[64];
+            el_h10_disasm_w((uint16_t)(i >> 1), w, txt, sizeof txt);
+            fprintf(out, "  %04X: %04X  %-24s", (unsigned)(i >> 1), (unsigned)w, txt);
+            for (int r = 0; r < o->nrel; r++) {
+                if (o->rels[r].sec != si || o->rels[r].off != i) continue;
+                uint32_t sy = o->rels[r].sym;
+                const char *nm = (sy < (uint32_t)o->nsym && o->syms[sy].name)
+                                     ? o->syms[sy].name : "?";
+                if (o->rels[r].addend)
+                    fprintf(out, "  ; %s %s%+d",
+                            el_reloc_name(o->machine, o->rels[r].type), nm, (int)o->rels[r].addend);
+                else
+                    fprintf(out, "  ; %s %s",
+                            el_reloc_name(o->machine, o->rels[r].type), nm);
+            }
+            fprintf(out, "\n");
+        }
+    }
+    return true;
+}
+
 static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                                    uint32_t len, FILE *out, sgcc_diag_t *diag) {
+    if (len >= 10 && img[0] == 'H' && img[1] == '1' && img[2] == '0' && img[3] == 1u) {
+        uint16_t entry_w = (uint16_t)(((uint16_t)img[6] << 8) | img[7]);
+        uint16_t cnt_w   = (uint16_t)(((uint16_t)img[8] << 8) | img[9]);
+        if (10u + (uint32_t)cnt_w * 2u <= len) {
+            fprintf(out, "; sgcc hitac10 linked H10X disassembly: %s (entry=0x%04X, %u words)\n",
+                    path, (unsigned)entry_w, (unsigned)cnt_w);
+            char txt[64];
+            for (uint32_t a = 0; a < cnt_w; a++) {
+                uint16_t w = (uint16_t)(((uint16_t)img[10u + a * 2u] << 8) | img[10u + a * 2u + 1u]);
+                el_h10_disasm_w((uint16_t)a, w, txt, sizeof txt);
+                fprintf(out, "  %04X: %04X  %s\n", (unsigned)a, (unsigned)w, txt);
+            }
+            return true;
+        }
+    }
     if (len >= 84 && img[0] == 'S' && img[1] == 'G' && img[2] == 'X' && img[3] == '1') {
         uint32_t image_size = (uint32_t)img[16] | ((uint32_t)img[17] << 8) |
                               ((uint32_t)img[18] << 16) | ((uint32_t)img[19] << 24);
@@ -5704,6 +6251,23 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                 el_print_insn(out, FDIS_AGC, i, img + i, len - i);
                 fdis_insn_t in;
                 fdis_decode(FDIS_AGC, img + i, len - i, i, &in);
+                uint32_t n = in.len ? in.len : 2u;
+                if (i + n < i) break;
+                i += n;
+            }
+            return true;
+        }
+        if (dot &&
+            ((dot[1] == '3' && dot[2] == '7' && dot[3] == '0' && dot[4] == '\0') ||
+             ((dot[1] == 'i' || dot[1] == 'I') && (dot[2] == 'p' || dot[2] == 'P') &&
+              (dot[3] == 'l' || dot[3] == 'L') && dot[4] == '\0'))) {
+            uint32_t start = fdis_entry_off(FDIS_S370, img, len);
+            fprintf(out, "; sgcc IBM System/370 disassembly: %s (entry=0x%06X)\n",
+                    path, (unsigned)start);
+            for (uint32_t i = start; i < len;) {
+                el_print_insn(out, FDIS_S370, i, img + i, len - i);
+                fdis_insn_t in;
+                fdis_decode(FDIS_S370, img + i, len - i, i, &in);
                 uint32_t n = in.len ? in.len : 2u;
                 if (i + n < i) break;
                 i += n;
@@ -5968,3 +6532,8 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
     free(img);
     return ok;
 }
+        if (o->machine == SGCC_ELF_MACHINE_HITAC10) {
+            bool ok = el_disasm_obj_hitac10(o, out);
+            sgcc_elf_obj_free(o);
+            return ok;
+        }

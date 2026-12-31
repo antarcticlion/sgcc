@@ -3,9 +3,10 @@
 //   初期登録は m33-sgx のみ。将来 riscv32 / x86_64 等を追加する場合は
 //   target_xxx.c を実装し、sgcc_targets_init() から sgcc_target_register() を呼ぶ。
 #include "sgcc.h"
+#include "sgcc_link.h"
 #include <string.h>
 
-#define SGCC_MAX_TARGETS 16
+#define SGCC_MAX_TARGETS 32
 
 static const sgcc_target_t *g_targets[SGCC_MAX_TARGETS];
 static int g_n_targets = 0;
@@ -34,6 +35,9 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_cray1);
     sgcc_target_register(&g_sgcc_target_agc);
     sgcc_target_register(&g_sgcc_target_agc_64k);
+    sgcc_target_register(&g_sgcc_target_s370);
+    sgcc_target_register(&g_sgcc_target_hitac10);
+    sgcc_h10_register_link_hooks(&g_sgcc_h10_link_hooks);
 }
 
 const sgcc_target_t *sgcc_target_find(const char *name) {
@@ -73,6 +77,13 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         return &g_sgcc_target_agc;
     if (strcmp(name, "agc64k") == 0 || strcmp(name, "block2-64k") == 0)
         return &g_sgcc_target_agc_64k;
+    if (strcmp(name, "s370") == 0 || strcmp(name, "s360") == 0 ||
+        strcmp(name, "370") == 0 || strcmp(name, "360") == 0 ||
+        strcmp(name, "m168") == 0 || strcmp(name, "s370m168") == 0)
+        return &g_sgcc_target_s370;
+    if (strcmp(name, "h10") == 0 || strcmp(name, "hitac-10") == 0 ||
+        strcmp(name, "hitac10-ext") == 0)
+        return &g_sgcc_target_hitac10;
     return NULL;
 }
 

@@ -21,6 +21,8 @@ set(SGCC_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_68000.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_cray1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_agc.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/target_s370.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/target_hitac10.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cray1/cray1_asm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/disasm/fdisasm.c
 )

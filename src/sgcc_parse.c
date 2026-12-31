@@ -3600,7 +3600,8 @@ bool sgcc_parse_add_program_source(sgcc_unit_t *u, const char *src, const char *
 
 void sgcc_args_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *diag) {
     if (!u || !u->target || !u->target->name) return;
-    if (strcmp(u->target->name, "m33-sgx") == 0) return;
+    if (strcmp(u->target->name, "m33-sgx") == 0 ||
+        strcmp(u->target->name, "hitac10") == 0) return;
     if (sgcc_target_is_x86_exe(u->target)) return;
     sgcc_obj_t *main_fn = NULL;
     for (sgcc_obj_t *g = u->globals; g; g = g->next) {

@@ -72,6 +72,15 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "extern int agc_time2(void);\n"
             "#endif\n";
     }
+    if (strcmp(name, "s370.h") == 0) {
+        return
+            "#ifndef _SGCC_S370_H\n"
+            "#define _SGCC_S370_H\n"
+            "extern int s370_wto(const char *msg);\n"
+            "extern unsigned int s370_stidp(void *out8);\n"
+            "extern unsigned int s370_stck(void *out8);\n"
+            "#endif\n";
+    }
     if (strcmp(name, "stdio.h") == 0) {
         static const char *const parts[] = {
             "#ifndef _SGCC_STDIO_H\n"
@@ -1839,9 +1848,24 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define INT8_MIN (-128)\n"
             "#define INT8_MAX 127\n"
             "#define UINT8_MAX 255\n"
+            "#ifdef __AGC__\n" /* どの型も 1 語（15 ビットの 1 の補数、符号なしは 14 ビット） */
+            "#undef INT32_MIN\n#undef INT32_MAX\n#define INT32_MIN (-16383)\n#define INT32_MAX 16383\n"
+            "#undef INTPTR_MIN\n#undef INTPTR_MAX\n#define INTPTR_MIN (-16383)\n#define INTPTR_MAX 16383\n"
+            "#undef PTRDIFF_MIN\n#undef PTRDIFF_MAX\n#define PTRDIFF_MIN (-16383)\n#define PTRDIFF_MAX 16383\n"
+            "#undef SIG_ATOMIC_MIN\n#undef SIG_ATOMIC_MAX\n#define SIG_ATOMIC_MIN (-16383)\n#define SIG_ATOMIC_MAX 16383\n"
+            "#undef WCHAR_MIN\n#undef WCHAR_MAX\n#define WCHAR_MIN (-16383)\n#define WCHAR_MAX 16383\n"
+            "#undef WINT_MIN\n#undef WINT_MAX\n#define WINT_MIN (-16383)\n#define WINT_MAX 16383\n"
+            "#undef UINT32_MAX\n#define UINT32_MAX 16383U\n"
+            "#undef UINTPTR_MAX\n#define UINTPTR_MAX 16383U\n"
+            "#undef SIZE_MAX\n#define SIZE_MAX 16383U\n"
+            "#define INT16_MIN (-16383)\n"
+            "#define INT16_MAX 16383\n"
+            "#define UINT16_MAX 16383U\n"
+            "#else\n"
             "#define INT16_MIN (-32767 - 1)\n"
             "#define INT16_MAX 32767\n"
             "#define UINT16_MAX 65535U\n"
+            "#endif\n"
             "#define INT64_MIN (-9223372036854775807LL - 1LL)\n"
             "#define INT64_MAX 9223372036854775807LL\n"
             "#define UINT64_MAX 18446744073709551615ULL\n"
@@ -1926,14 +1950,24 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#ifndef _SGCC_LIMITS_H\n"
             "#define _SGCC_LIMITS_H\n"
             "#define CHAR_BIT 8\n"
+            "#define UCHAR_MAX 255\n"
+            "#ifdef __AGC__\n" /* char も 1 語（15 ビットの 1 の補数）で、切り詰めない */
+            "#define SCHAR_MIN (-16383)\n"
+            "#define SCHAR_MAX 16383\n"
+            "#define CHAR_MIN (-16383)\n"
+            "#define CHAR_MAX 16383\n"
+            "#define SHRT_MIN (-16383)\n"
+            "#define SHRT_MAX 16383\n"
+            "#define USHRT_MAX 16383U\n"
+            "#else\n"
             "#define SCHAR_MIN (-128)\n"
             "#define SCHAR_MAX 127\n"
-            "#define UCHAR_MAX 255\n"
             "#define CHAR_MIN 0\n"
             "#define CHAR_MAX 255\n"
             "#define SHRT_MIN (-32768)\n"
             "#define SHRT_MAX 32767\n"
             "#define USHRT_MAX 65535\n"
+            "#endif\n"
             "#if __SIZEOF_INT__ >= 4\n"
             "#define INT_MIN (-2147483647 - 1)\n"
             "#define INT_MAX 2147483647\n"
@@ -6401,6 +6435,14 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
             const char *eq = strchr(m, '=');
             if (eq) pp_define_obj(ctx, m, (size_t)(eq - m), eq + 1, strlen(eq + 1));
             else    pp_define_obj(ctx, m, strlen(m), "1", 1);
+        }
+    }
+    if (tgt && strcmp(tgt->name, "hitac10") == 0) {
+        const char *cpu = (opts && opts->cpu_name) ? opts->cpu_name : "ext";
+        if (pp_str_eq_ci(cpu, "basic") || pp_str_eq_ci(cpu, "std")) {
+            pp_define_obj(ctx, "__SGCC_CPU_HITAC10_BASIC__", 26, "1", 1);
+        } else {
+            pp_define_obj(ctx, "__SGCC_CPU_HITAC10_EXT__", 24, "1", 1);
         }
     }
     if (tgt && strcmp(tgt->name, "6502") == 0) {

@@ -1573,7 +1573,8 @@ static void soft_x86_small_printf(sgcc_unit_t *u, sgcc_node_t *n) {
 // malloc まで付いてくる。付け替えないプログラムでは、じかに書く版へつなぐ
 void sgcc_stdio_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts) {
     if ((u == NULL) || !u->sys_stdio || (opts == NULL)) return;
-    if ((opts->opt_level == SGCC_O0) && !sgcc_target_is_x86(u->target)) return;
+    if ((opts->opt_level == SGCC_O0) && !sgcc_target_is_x86(u->target) &&
+        (strcmp(u->target->name, "hitac10") != 0)) return;
     if (strcmp(u->target->name, "m33-sgx") == 0) return;
     bool reopen = false;
     for (const sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {

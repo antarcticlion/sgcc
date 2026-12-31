@@ -1,4 +1,4 @@
-// fdisasm.h — バイナリビュアーの逆アセンブラ（M33 Thumb-2 / x86 16-bit / 6502・65C02 / Z80 / 68000 / Cray-1 / AGC）
+// fdisasm.h — バイナリビュアーの逆アセンブラ（M33 Thumb-2 / x86 16-bit / 6502・65C02 / Z80 / 68000 / Cray-1 / AGC / S/370）
 // 2026-12-15 (MIT License)
 #ifndef SGNANO_FILER_FDISASM_H
 #define SGNANO_FILER_FDISASM_H
@@ -14,6 +14,7 @@ typedef enum {
     FDIS_68000,
     FDIS_CRAY1,
     FDIS_AGC,
+    FDIS_S370,
     FDIS_CPU_COUNT
 } fdis_cpu_t;
 

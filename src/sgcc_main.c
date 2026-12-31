@@ -21,6 +21,23 @@ static void sgcc_out(const char *s, size_t n) {
 #endif
 }
 
+// 逆アセンブル（-d）の行き先。SGX の stdout はログへ流れるので、-o が無いときは
+// 端末（シェルのパイプ・リダイレクト）へ書く FILE を作る
+#if defined(SGCC_BUILD_SGX) && !defined(SGCC_HOST_TEST)
+static int term_write_fn(void *cookie, const char *p, int n) {
+    (void)cookie;
+    if (n > 0) sgcc_out(p, (size_t)n);
+    return n;
+}
+static FILE *open_term(void) {
+    return funopen(NULL, NULL, term_write_fn, NULL, NULL);
+}
+#else
+static FILE *open_term(void) {
+    return stdout;
+}
+#endif
+
 static void sgcc_puts(const char *s) {
     if (s) sgcc_out(s, strlen(s));
 }
@@ -381,9 +398,9 @@ static int sgcc_main_impl(int argc, char **argv) {
         if (!a) continue;
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             sgcc_puts("Usage: sgcc [OPTIONS] <file.c> [file.o ...]\n"
-                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc)\n"
+                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
-                      "  --cpu=<name>          x86: 8086/186/286; 6502: 6502/65c02; z80: z80; 68000: 68000\n"
+                      "  --cpu=<name>          x86: 8086/186/286; 6502: 6502/65c02; z80: z80; 68000: 68000; hitac10: ext/basic\n"
                       "  --fpu=<name>          x86 FPU: none (default), 8087, 287\n"
                       "  --model=<name>        x86 memory model: tiny (.COM), small (.EXE); compact/medium/large/huge TBD\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
@@ -511,13 +528,11 @@ static int sgcc_main_impl(int argc, char **argv) {
             return 1;
         }
         sgcc_diag_t dd = {0};
-        FILE *fo = stdout;
-        if (opts.out_path) {
-            fo = fopen(opts.out_path, "wb");
-            if (!fo) {
-                sgcc_errf("sgcc: cannot open '%s' for writing\n", opts.out_path);
-                return 1;
-            }
+        FILE *fo = opts.out_path ? fopen(opts.out_path, "wb") : open_term();
+        if (!fo) {
+            sgcc_errf("sgcc: cannot open '%s' for writing\n",
+                      opts.out_path ? opts.out_path : "stdout");
+            return 1;
         }
         bool dok = sgcc_elf_disasm_file(in_paths[0], fo, &dd);
         if (fo != stdout) fclose(fo);
@@ -552,36 +567,39 @@ static int sgcc_main_impl(int argc, char **argv) {
     const sgcc_target_t *agc_tgt = opts.target_name ? sgcc_target_find(opts.target_name) : NULL;
     const bool is_agc = agc_tgt &&
                         (agc_tgt == &g_sgcc_target_agc || agc_tgt == &g_sgcc_target_agc_64k);
+    const bool is_s370 = agc_tgt == &g_sgcc_target_s370;
     if (opts.agc_rope && agc_tgt != &g_sgcc_target_agc) {
         sgcc_errf("sgcc: --fmt=vagc is only supported for --target=agc\n");
         return 1;
     }
-    if (is_agc) {
+    if (is_agc || is_s370) {
         if (opts.linker_script) {
-            sgcc_errf("sgcc: agc target does not support -T linker script\n");
+            sgcc_errf("sgcc: %s target does not support -T linker script\n", agc_tgt->name);
             return 1;
         }
         if (opts.map_path) {
-            sgcc_errf("sgcc: agc target does not support -Map\n");
+            sgcc_errf("sgcc: %s target does not support -Map\n", agc_tgt->name);
             return 1;
         }
         if (opts.disasm_out) {
-            sgcc_errf("sgcc: agc target does not support --disasm-out (use sgcc --disasm on .agc)\n");
+            sgcc_errf("sgcc: %s target does not support --disasm-out (use sgcc --disasm on %s)\n",
+                      agc_tgt->name, agc_tgt->out_ext ? agc_tgt->out_ext : "binary");
             return 1;
         }
         if (opts.emit_object) {
-            sgcc_errf("sgcc: agc target does not support ELF object output (-c)\n");
+            sgcc_errf("sgcc: %s target does not support ELF object output (-c)\n", agc_tgt->name);
             return 1;
         }
         if (n_in_paths != 1 || sgcc_elf_is_elf_file(in_paths[0])) {
-            sgcc_errf("sgcc: agc target expects a single C source file\n");
+            sgcc_errf("sgcc: %s target expects a single C source file\n", agc_tgt->name);
             return 1;
         }
     }
     if (opts.emit_asm_only &&
         !(opts.target_name &&
-          (is_agc || sgcc_target_find(opts.target_name) == &g_sgcc_target_cray1))) {
-        sgcc_errf("sgcc: -S is only supported for --target=cray1 or --target=agc\n");
+          (is_agc || is_s370 || sgcc_target_find(opts.target_name) == &g_sgcc_target_cray1 ||
+           sgcc_target_find(opts.target_name) == &g_sgcc_target_hitac10))) {
+        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, or --target=hitac10\n");
         return 1;
     }
 
@@ -624,6 +642,8 @@ static int sgcc_main_impl(int argc, char **argv) {
 
     bool object_flow = !is_cray1 && !is_x86_exe_req &&
                        (opts.emit_object || n_in_paths > 1 || opts.map_path || opts.disasm_out);
+    if (!object_flow && opts.linker_script && !opts.emit_asm_only && raw_tgt == &g_sgcc_target_hitac10)
+        object_flow = true;
     for (int k = 0; k < n_in_paths && !object_flow; k++)
         if (sgcc_elf_is_elf_file(in_paths[k])) object_flow = true;
     if (object_flow) {
@@ -669,6 +689,10 @@ static int sgcc_main_impl(int argc, char **argv) {
                     case 3: tn = "68000-os9"; break;
                     default: break;
                     }
+                } else if (pm == SGCC_ELF_MACHINE_HITAC10) {
+                    tn = "hitac10";
+                    if (!opts.cpu_name)
+                        eopts.cpu_name = (pf & SGCC_ELF_H10_CPU_BASIC) ? "basic" : "ext";
                 }
                 if (!tn) {
                     sgcc_errf("sgcc: ELF machine 0x%x (flags 0x%x) is not supported for linking yet\n",
@@ -736,7 +760,9 @@ static int sgcc_main_impl(int argc, char **argv) {
     }
 
     if (!opts.out_path) {
-        const char *ext = opts.emit_asm_only ? ".s" : ((tgt->out_ext != NULL) ? tgt->out_ext : ".sgx");
+        const char *ext = opts.emit_asm_only
+                        ? ((tgt == &g_sgcc_target_hitac10) ? ".asm" : ".s")
+                        : ((tgt->out_ext != NULL) ? tgt->out_ext : ".sgx");
         snprintf(default_out, sizeof(default_out), "a%s", ext);
         opts.out_path = default_out;
     }

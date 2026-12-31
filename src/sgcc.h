@@ -104,9 +104,12 @@ extern const sgcc_target_t g_sgcc_target_68000_cpm;
 extern const sgcc_target_t g_sgcc_target_cray1;
 extern const sgcc_target_t g_sgcc_target_agc;
 extern const sgcc_target_t g_sgcc_target_agc_64k;
+extern const sgcc_target_t g_sgcc_target_s370;
+extern const sgcc_target_t g_sgcc_target_hitac10;
 
 bool sgcc_target_is_x86(const sgcc_target_t *t);
 bool sgcc_target_is_x86_exe(const sgcc_target_t *t);
+bool sgcc_target_is_x86_ne(const sgcc_target_t *t);
 const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt,
                                             const sgcc_opts_t *opts,
                                             sgcc_diag_t *diag);

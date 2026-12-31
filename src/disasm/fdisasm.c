@@ -3508,6 +3508,230 @@ static bool decagc(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *out
     return true;
 }
 
+// ---- IBM System/370 Model 168 逆アセンブラ（2 / 4 / 6 バイト ビッグエンディアン）----
+static const char *s370_op_mnem(uint8_t op) {
+    switch (op) {
+    case 0x04: return "SPM";   case 0x05: return "BALR";  case 0x06: return "BCTR";  case 0x07: return "BCR";
+    case 0x08: return "SSK";   case 0x09: return "ISK";   case 0x0A: return "SVC";   case 0x0E: return "MVCL";  case 0x0F: return "CLCL";
+    case 0x10: return "LPR";   case 0x11: return "LNR";   case 0x12: return "LTR";   case 0x13: return "LCR";
+    case 0x14: return "NR";    case 0x15: return "CLR";   case 0x16: return "OR";    case 0x17: return "XR";
+    case 0x18: return "LR";    case 0x19: return "CR";    case 0x1A: return "AR";    case 0x1B: return "SR";
+    case 0x1C: return "MR";    case 0x1D: return "DR";    case 0x1E: return "ALR";   case 0x1F: return "SLR";
+    case 0x20: return "LPDR";  case 0x21: return "LNDR";  case 0x22: return "LTDR";  case 0x23: return "LCDR";
+    case 0x24: return "HDR";   case 0x28: return "LDR";   case 0x29: return "CDR";   case 0x2A: return "ADR";
+    case 0x2B: return "SDR";   case 0x2C: return "MDR";   case 0x2D: return "DDR";   case 0x2E: return "AWR";
+    case 0x2F: return "SWR";
+    case 0x30: return "LPER";  case 0x31: return "LNER";  case 0x32: return "LTER";  case 0x33: return "LCER";
+    case 0x34: return "HER";   case 0x38: return "LER";   case 0x39: return "CER";   case 0x3A: return "AER";
+    case 0x3B: return "SER";   case 0x3C: return "MER";   case 0x3D: return "DER";   case 0x3E: return "AUR";
+    case 0x3F: return "SUR";
+    case 0x40: return "STH";   case 0x41: return "LA";    case 0x42: return "STC";   case 0x43: return "IC";
+    case 0x44: return "EX";    case 0x45: return "BAL";   case 0x46: return "BCT";   case 0x47: return "BC";
+    case 0x48: return "LH";    case 0x49: return "CH";    case 0x4A: return "AH";    case 0x4B: return "SH";
+    case 0x4C: return "MH";    case 0x4E: return "CVD";   case 0x4F: return "CVB";
+    case 0x50: return "ST";    case 0x54: return "N";     case 0x55: return "CL";    case 0x56: return "O";
+    case 0x57: return "X";     case 0x58: return "L";     case 0x59: return "C";     case 0x5A: return "A";
+    case 0x5B: return "S";     case 0x5C: return "M";     case 0x5D: return "D";     case 0x5E: return "AL";
+    case 0x5F: return "SL";
+    case 0x60: return "STD";   case 0x68: return "LD";    case 0x69: return "CD";    case 0x6A: return "AD";
+    case 0x6B: return "SD";    case 0x6C: return "MD";    case 0x6D: return "DD";    case 0x6E: return "AW";
+    case 0x6F: return "SW";
+    case 0x70: return "STE";   case 0x78: return "LE";    case 0x79: return "CE";    case 0x7A: return "AE";
+    case 0x7B: return "SE";    case 0x7C: return "ME";    case 0x7D: return "DE";    case 0x7E: return "AU";
+    case 0x7F: return "SU";
+    case 0x80: return "SSM";   case 0x82: return "LPSW";  case 0x83: return "DIAG";  case 0x84: return "WRD";
+    case 0x85: return "RDD";   case 0x86: return "BXH";   case 0x87: return "BXLE";  case 0x88: return "SRL";
+    case 0x89: return "SLL";   case 0x8A: return "SRA";   case 0x8B: return "SLA";   case 0x8C: return "SRDL";
+    case 0x8D: return "SLDL";  case 0x8E: return "SRDA";  case 0x8F: return "SLDA";
+    case 0x90: return "STM";   case 0x91: return "TM";    case 0x92: return "MVI";   case 0x93: return "TS";
+    case 0x94: return "NI";    case 0x95: return "CLI";   case 0x96: return "OI";    case 0x97: return "XI";
+    case 0x98: return "LM";    case 0x9C: return "SIO";   case 0x9D: return "TIO";   case 0x9E: return "HIO";
+    case 0x9F: return "TCH";
+    case 0xAC: return "STNSM"; case 0xAD: return "STOSM"; case 0xAE: return "SIGP";  case 0xAF: return "MC";
+    case 0xB1: return "LRA";   case 0xB6: return "STCTL"; case 0xB7: return "LCTL";
+    case 0xBA: return "CS";    case 0xBB: return "CDS";   case 0xBD: return "CLM";   case 0xBE: return "STCM";  case 0xBF: return "ICM";
+    case 0xD1: return "MVN";   case 0xD2: return "MVC";   case 0xD3: return "MVZ";   case 0xD4: return "NC";
+    case 0xD5: return "CLC";   case 0xD6: return "OC";    case 0xD7: return "XC";    case 0xDC: return "TR";
+    case 0xDD: return "TRT";   case 0xDE: return "ED";    case 0xDF: return "EDMK";
+    case 0xF0: return "SRP";   case 0xF1: return "MVO";   case 0xF2: return "PACK";  case 0xF3: return "UNPK";
+    case 0xF8: return "ZAP";   case 0xF9: return "CP";    case 0xFA: return "AP";    case 0xFB: return "SP";
+    case 0xFC: return "MP";    case 0xFD: return "DP";
+    default:   return NULL;
+    }
+}
+
+static const char *s370_b2_mnem(uint8_t sub, bool *no_op) {
+    *no_op = false;
+    switch (sub) {
+    case 0x02: return "STIDP";
+    case 0x03: return "STIDC";
+    case 0x04: return "SCK";
+    case 0x05: return "STCK";
+    case 0x06: return "SCKC";
+    case 0x07: return "STCKC";
+    case 0x08: return "SPT";
+    case 0x09: return "STPT";
+    case 0x0A: return "SPKA";
+    case 0x0B: *no_op = true; return "IPK";
+    case 0x0D: *no_op = true; return "PTLB";
+    case 0x13: return "RRB";
+    default:   return NULL;
+    }
+}
+
+static const char *s370_ext_br(bool is_rr, uint8_t mask, uint8_t r2) {
+    if (is_rr) {
+        if (mask == 0u || r2 == 0u) return "NOPR";
+        switch (mask & 0x0Fu) {
+        case 15: return "BR";   case 8:  return "BER";  case 7:  return "BNER";
+        case 2:  return "BHR";  case 4:  return "BLR";  case 1:  return "BOR";
+        case 14: return "BNOR"; case 13: return "BNHR"; case 11: return "BNLR";
+        default: return NULL;
+        }
+    }
+    switch (mask & 0x0Fu) {
+    case 0:  return "NOP";  case 15: return "B";    case 8:  return "BE";
+    case 7:  return "BNE";  case 2:  return "BH";   case 4:  return "BL";
+    case 1:  return "BO";   case 14: return "BNO";  case 13: return "BNH";
+    case 11: return "BNL";
+    default: return NULL;
+    }
+}
+
+static void s370_fmt_dxb(char *buf, size_t cap, uint16_t d, uint8_t x, uint8_t b) {
+    if (x == 0u && b == 0u) snprintf(buf, cap, "%u", (unsigned)d);
+    else if (x == 0u)       snprintf(buf, cap, "%u(,%u)", (unsigned)d, (unsigned)b);
+    else if (b == 0u)       snprintf(buf, cap, "%u(%u)", (unsigned)d, (unsigned)x);
+    else                    snprintf(buf, cap, "%u(%u,%u)", (unsigned)d, (unsigned)x, (unsigned)b);
+}
+
+static void s370_fmt_db(char *buf, size_t cap, uint16_t d, uint8_t b) {
+    if (b == 0u) snprintf(buf, cap, "%u", (unsigned)d);
+    else         snprintf(buf, cap, "%u(%u)", (unsigned)d, (unsigned)b);
+}
+
+static bool decs370(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *out) {
+    (void)addr;
+    if (n < 2u) {
+        out->len = 1u;
+        snprintf(out->text, sizeof out->text, "DC X'%02X'", (unsigned)p[0]);
+        return true;
+    }
+    uint8_t op = p[0];
+    uint8_t b1 = p[1];
+    uint8_t r1 = (uint8_t)((b1 >> 4) & 0x0Fu);
+    uint8_t r2 = (uint8_t)(b1 & 0x0Fu);
+    uint8_t top2 = (uint8_t)(op >> 6);
+    uint8_t ilen = (top2 == 0u) ? 2u : ((top2 == 3u) ? 6u : 4u);
+
+    if (n < ilen) {
+        out->len = 2u;
+        snprintf(out->text, sizeof out->text, "DC X'%02X%02X'", (unsigned)p[0], (unsigned)p[1]);
+        return true;
+    }
+    out->len = ilen;
+
+    if (op == 0xB2u) {
+        bool no_op = false;
+        const char *bm = s370_b2_mnem(b1, &no_op);
+        uint16_t hw1 = (uint16_t)(((uint16_t)p[2] << 8) | p[3]);
+        uint8_t b2 = (uint8_t)((hw1 >> 12) & 0x0Fu);
+        uint16_t d2 = (uint16_t)(hw1 & 0x0FFFu);
+        if (!bm) {
+            snprintf(out->text, sizeof out->text, "DC X'%02X%02X%04X'",
+                     (unsigned)p[0], (unsigned)p[1], (unsigned)hw1);
+        } else if (no_op) {
+            snprintf(out->text, sizeof out->text, "%s", bm);
+        } else {
+            char a1[20];
+            s370_fmt_db(a1, sizeof a1, d2, b2);
+            snprintf(out->text, sizeof out->text, "%s %s", bm, a1);
+        }
+        return true;
+    }
+
+    const char *mn = s370_op_mnem(op);
+    if (!mn) {
+        if (ilen == 2u) {
+            snprintf(out->text, sizeof out->text, "DC X'%02X%02X'", (unsigned)p[0], (unsigned)p[1]);
+        } else if (ilen == 4u) {
+            snprintf(out->text, sizeof out->text, "DC X'%02X%02X%02X%02X'",
+                     (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3]);
+        } else {
+            snprintf(out->text, sizeof out->text, "DC X'%02X%02X%02X%02X%02X%02X'",
+                     (unsigned)p[0], (unsigned)p[1], (unsigned)p[2],
+                     (unsigned)p[3], (unsigned)p[4], (unsigned)p[5]);
+        }
+        return true;
+    }
+
+    if (ilen == 2u) {
+        if (op == 0x0Au) {
+            snprintf(out->text, sizeof out->text, "SVC %u", (unsigned)b1);
+        } else if (op == 0x04u) {
+            snprintf(out->text, sizeof out->text, "SPM %u", (unsigned)r1);
+        } else if (op == 0x07u) {
+            const char *eb = s370_ext_br(true, r1, r2);
+            if (eb) snprintf(out->text, sizeof out->text, "%s %u", eb, (unsigned)r2);
+            else    snprintf(out->text, sizeof out->text, "BCR %u,%u", (unsigned)r1, (unsigned)r2);
+        } else {
+            snprintf(out->text, sizeof out->text, "%s %u,%u", mn, (unsigned)r1, (unsigned)r2);
+        }
+        return true;
+    }
+
+    uint16_t hw1 = (uint16_t)(((uint16_t)p[2] << 8) | p[3]);
+    uint8_t b2 = (uint8_t)((hw1 >> 12) & 0x0Fu);
+    uint16_t d2 = (uint16_t)(hw1 & 0x0FFFu);
+
+    if (ilen == 4u) {
+        char a1[20];
+        if (op == 0x47u) {
+            const char *eb = s370_ext_br(false, r1, r2);
+            s370_fmt_dxb(a1, sizeof a1, d2, r2, b2);
+            if (eb) snprintf(out->text, sizeof out->text, "%s %s", eb, a1);
+            else    snprintf(out->text, sizeof out->text, "BC %u,%s", (unsigned)r1, a1);
+        } else if (op < 0x80u || op == 0xB1u) {
+            s370_fmt_dxb(a1, sizeof a1, d2, r2, b2);
+            snprintf(out->text, sizeof out->text, "%s %u,%s", mn, (unsigned)r1, a1);
+        } else if (op == 0x84u || op == 0x85u || op == 0x91u || op == 0x92u ||
+                   (op >= 0x94u && op <= 0x97u) || op == 0xACu || op == 0xADu || op == 0xAFu) {
+            s370_fmt_db(a1, sizeof a1, d2, b2);
+            snprintf(out->text, sizeof out->text, "%s %s,X'%02X'", mn, a1, (unsigned)b1);
+        } else if (op == 0x80u || op == 0x82u || op == 0x93u || (op >= 0x9Cu && op <= 0x9Fu)) {
+            s370_fmt_db(a1, sizeof a1, d2, b2);
+            snprintf(out->text, sizeof out->text, "%s %s", mn, a1);
+        } else if (op >= 0x88u && op <= 0x8Fu) {
+            s370_fmt_db(a1, sizeof a1, d2, b2);
+            snprintf(out->text, sizeof out->text, "%s %u,%s", mn, (unsigned)r1, a1);
+        } else {
+            s370_fmt_db(a1, sizeof a1, d2, b2);
+            snprintf(out->text, sizeof out->text, "%s %u,%u,%s", mn, (unsigned)r1, (unsigned)r2, a1);
+        }
+        return true;
+    }
+
+    uint16_t hw2 = (uint16_t)(((uint16_t)p[4] << 8) | p[5]);
+    uint8_t bb2 = (uint8_t)((hw2 >> 12) & 0x0Fu);
+    uint16_t dd2 = (uint16_t)(hw2 & 0x0FFFu);
+    if (op == 0xF0u) {
+        char a2[20];
+        s370_fmt_db(a2, sizeof a2, dd2, bb2);
+        snprintf(out->text, sizeof out->text, "SRP %u(%u,%u),%s,%u",
+                 (unsigned)d2, (unsigned)r1 + 1u, (unsigned)b2, a2, (unsigned)r2);
+    } else if (op >= 0xF0u) {
+        snprintf(out->text, sizeof out->text, "%s %u(%u,%u),%u(%u,%u)",
+                 mn, (unsigned)d2, (unsigned)r1 + 1u, (unsigned)b2,
+                 (unsigned)dd2, (unsigned)r2 + 1u, (unsigned)bb2);
+    } else {
+        char a2[20];
+        s370_fmt_db(a2, sizeof a2, dd2, bb2);
+        snprintf(out->text, sizeof out->text, "%s %u(%u,%u),%s",
+                 mn, (unsigned)d2, (unsigned)b1 + 1u, (unsigned)b2, a2);
+    }
+    return true;
+}
+
 // ---- 入口 ----
 const char *fdis_cpu_label(fdis_cpu_t cpu) {
     switch (cpu) {
@@ -3518,6 +3742,7 @@ const char *fdis_cpu_label(fdis_cpu_t cpu) {
     case FDIS_68000: return "68000";
     case FDIS_CRAY1: return "Cray-1";
     case FDIS_AGC: return "AGC";
+    case FDIS_S370: return "S/370";
     default: return "?";
     }
 }
@@ -3530,6 +3755,8 @@ fdis_cpu_t fdis_cpu_detect(const char *name, const uint8_t *p, uint32_t n) {
         return FDIS_CRAY1;
     if (ci_eq_str(ext, "agc"))
         return FDIS_AGC;
+    if (ci_eq_str(ext, "370") || ci_eq_str(ext, "s370") || ci_eq_str(ext, "ipl"))
+        return FDIS_S370;
     if (ci_eq_str(ext, "68k") || ci_eq_str(ext, "m68k") ||
         ci_eq_str(ext, "68000"))
         return FDIS_68000;
@@ -3555,6 +3782,15 @@ fdis_cpu_t fdis_cpu_detect(const char *name, const uint8_t *p, uint32_t n) {
     return FDIS_M33;
 }
 uint32_t fdis_entry_off(fdis_cpu_t cpu, const uint8_t *p, uint32_t n) {
+    // AGC の 64K 語の像（sgcc / sgas の --target=agc-64k）は 16 バイトの頭のあとが語の並び
+    if (cpu == FDIS_AGC && n > 16u && p[0] == 0x89u && p[1] == 'A' &&
+        p[2] == 'G' && p[3] == 'X')
+        return 16u;
+    if (cpu == FDIS_S370 && n >= 24u && p[0] == 0u &&
+        (p[1] == 0x08u || p[1] == 0x00u) && p[2] == 0u && p[3] == 0u && p[4] == 0u) {
+        uint32_t ia = ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | p[7];
+        if (ia >= 0x100u && ia < n && (ia & 1u) == 0u) return ia;
+    }
     if (cpu == FDIS_68000 && n >= 8u) {
         uint32_t pc = ((uint32_t)p[4] << 24) | ((uint32_t)p[5] << 16) |
                       ((uint32_t)p[6] << 8) | (uint32_t)p[7];
@@ -3588,6 +3824,7 @@ bool fdis_decode(fdis_cpu_t cpu, const uint8_t *p, uint32_t n, uint32_t addr,
     if (cpu == FDIS_68000) return dec68(p, n, addr, out);
     if (cpu == FDIS_CRAY1) return deccray1(p, n, addr, out);
     if (cpu == FDIS_AGC) return decagc(p, n, addr, out);
+    if (cpu == FDIS_S370) return decs370(p, n, addr, out);
     if (cpu == FDIS_X86) {
         if (!decx86(p, n, addr, out)) {
             out->len = 1;
