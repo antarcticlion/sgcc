@@ -14,6 +14,9 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 - `x86`: Intel 8086 / 186 / 286 (optional 8087/287 FPU) -> DOS `.com` (tiny model) / ELF `.o`
 - `x86-exe`: Intel 8086 / 186 / 286 -> DOS MZ `.exe` (all 16-bit memory models: `--model=small|compact|medium|large|huge` / `-ms|-mc|-mm|-ml|-mh`; `--model=tiny` / `-mt` selects `.com`)
 - `x86-ne`: Intel 8086 / 186 / 286 -> 16-bit Windows 3.x NE `.exe` / `.dll` (aliases: `ne`, `win16`, `win31`; `--model=large|compact|medium|small`, built-in `<windows.h>`, `WINAPI`/`FAR PASCAL`, `CALLBACK` DGROUP prologue, ordinal imports, `GlobalAlloc`/`LocalAlloc` heap)
+- `i386`: Intel 80386 + 80387 FPU (32-bit ILP32, `--fpu=387` default or `--fpu=none`) -> Linux static ELF32 executable / ELF32 `.o` (`-c`) / flat binary (`--fmt=flat` / `-T`) (aliases: `386`, `80386`, `x86-32`, `ia32`, `i386-elf`, `i386-linux`)
+- `i386-pe`: Intel 80386 + 80387 FPU -> 32-bit Windows PE32 `.exe` / `.dll` (aliases: `pe`, `pe32`, `win32`, `i386-win32`; built-in Win32 `<windows.h>`, `stdcall`/`WINAPI`/`CALLBACK`, `EXPORT`/`dllexport`, `.idata` IAT, `.edata`, `.reloc` base relocations)
+- `i386-dos32`: Intel 80386 + 80387 FPU -> DOS/4GW & DOS/32A Linear Executable `LE` `.exe` (aliases: `dos32`, `dos4gw`, `dos32a`, `i386-le`, `le`; 4KB pages, LE Fixup Table, `INT 21h` runtime & 32-bit heap)
 - `6502`: MOS 6502 / WDC 65C02 -> flat binary / CP/M-65 `.com` / ELF `.o`
 - `z80`: Zilog Z80 -> CP/M-80 `.com` / ELF `.o`
 - `68000`: Motorola 68000 -> flat / Human68k / CP/M-68K / OS-9 / ELF `.o`
@@ -88,6 +91,9 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 ./build/sgcc --target=x86 --model=large hello.c -o hello_l.exe
 ./build/sgcc --target=x86 --model=huge hello.c -o hello_h.exe
 ./build/sgcc --target=x86-ne winapp.c -o winapp.exe
+./build/sgcc --target=i386 hello.c -o hello
+./build/sgcc --target=i386-pe win32app.c -o win32app.exe
+./build/sgcc --target=i386-dos32 dosapp.c -o dosapp.exe
 ./build/sgcc --target=z80 hello.c -o hello.com
 ./build/sgcc --target=6502 -c module.c -o module.o
 ./build/sgcc --target=cray1 hello.c -o hello.cry
@@ -102,7 +108,7 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 - `sdk/sgx/` — Minimal sgnano SGX ABI headers and SGX cross-build SDK
 - `cmake/` — Cross-compilation toolchain file (`arm-none-eabi-sgx.cmake`)
 - `tools/` — Code generators (`gen_sgcc_soft_rt.py`, `gen_sgcc_iconv.py`, `gen_cray1_libc.py`)
-- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ and `hwtest/run_ne.c` Win16 NE test runners)
+- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ, `hwtest/run_ne.c` Win16 NE, and `hwtest/run_pe32.c` Win32 PE32 / DOS32 LE test runners)
 - `docs/` — Specification (`SPEC_sgcc.md`), manual (`sgcc_manual.md`), man pages (`man/`), and design notes (`notes/`)
 - `.github/workflows/ci.yml` — CI matrix for Linux, Windows (MSVC & MinGW-w64), and sgnano SGX
 

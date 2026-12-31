@@ -43,7 +43,7 @@ sgcc hello.c -o A:/hello.sgx
 | `--target=<name>` / `-target <name>` | ターゲットを指定（既定 `m33-sgx`） |
 | `-O0` / `-O1` / `-Os` | 最適化の段（既定 `-Os` = 大きさを小さく。`-O0` は愚直、`-O1` は軽微な最適化） |
 | `--cpu=<name>` / `--cpu <name>` | ターゲットの CPU を指定（下の表） |
-| `--fpu=<name>` / `--fpu <name>` | x86 の FPU（`none`・`8087`・`287`。`on`/`yes`/`1`/`87` は CPU に合わせる） |
+| `--fpu=<name>` / `--fpu <name>` | FPU 指定（x86: `none` 既定・`8087`・`287`、`on`/`yes`/`1`/`87` は CPU に合わせる。i386: `387` 既定・`none`） |
 | `-T <script>` / `-T<script>` | GNU ld 風のリンカースクリプト（フラット形式専用。オブジェクトリンクでも使用可） |
 | `--linker-script=<file>` / `--linker-script <file>` | 同上 |
 | `-c` | 1 つのソースから ELF32 オブジェクト（`.o`）を出力（全ターゲット。`-o` 省略時は入力名 `.o`） |
@@ -65,6 +65,9 @@ sgcc hello.c -o A:/hello.sgx
 |---|---|---|---|---|
 | `m33-sgx` | `arm` | SGX 実行ファイル（`.sgx`、再配置表付き） | `.sgx` | （なし） |
 | `x86` | （なし） | 16 ビット MS-DOS `.COM` | `.com` | `8086`（既定）、`186`、`286` |
+| `i386` | `386`、`80386`、`x86-32`、`ia32`、`i386-elf`、`i386-linux` | 32 ビット Linux 静的 ELF32 / `--fmt=flat` / ELF32 `.o` | `.out` | `386`（80387 既定有効） |
+| `i386-pe` | `pe`、`pe32`、`win32`、`i386-win32` | 32 ビット Windows PE32 `.EXE` / `.DLL` | `.exe` | `386`（80387 既定有効） |
+| `i386-dos32` | `dos32`、`dos4gw`、`dos32a`、`i386-le`、`le` | DOS/4GW・DOS/32A Linear Executable（`LE` `.EXE`） | `.exe` | `386`（80387 既定有効） |
 | `6502` | `cpm65`、`cpm65-6502`、`6502-cpm65` | CP/M-65 再配置可能 `.COM` | `.com` | `6502`（既定）、`65c02` |
 | `z80` | `cpm80`、`cpm-z80`、`cpm80-z80` | CP/M-80 `.COM` | `.com` | `z80`（既定） |
 | `68000` | `m68k`、`mc68000`、`68k`、`m68000` | 固定ベクタ表付きフラット画像 | `.bin` | `68000` |
@@ -82,6 +85,7 @@ sgcc hello.c -o A:/hello.sgx
 |---|---|---|---|---|---|---|---|---|
 | `m33-sgx` | 8（符号なし） | 16 | 32 | 32 | 64 | 32 | リトル | `double`・`long long` 8、その他 4 |
 | `x86` | 8（符号なし） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | リトル | 2 |
+| `i386` 各形式 | 8（符号あり） | 16 | 32 | 32 | 64（ソフト実行時） | 32 | リトル | 4（80387 FPU 既定有効） |
 | `6502` / `z80` | 8（符号なし） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | リトル | 2 |
 | `68000` 各形式 | 8（符号なし） | 16 | 32 | 32 | 64（ソフト実行時） | 32 | ビッグ | 2（`char` は 1） |
 
@@ -329,7 +333,7 @@ sgcc --target=68000 -T layout.ld hello.c -o hello.bin
 
 ## 10. 制限・未確認・将来の課題
 
-- **x86**: `.COM`（`--model=tiny` / `-mt`）、DOS MZ `.EXE`（`--model=small|compact|medium|large|huge` / `-ms|-mc|-mm|-ml|-mh` の全 6 メモリモデル）、および 16 ビット Windows 3.x NE `.EXE`/`.DLL`（`--target=x86-ne`、別名 `ne`/`win16`/`win31`、`--model=large|compact|medium|small`、内蔵 `<windows.h>`・`FAR PASCAL`・`CALLBACK`・序数インポート・`WinMain`/`LibMain`+`WEP`・`--disasm` 対応；PE なし）、8086/186/286 まで。386 以降と実物の 8086/80287・実機 Windows 3.x 上での実行は未確認（pcemu / `run_mz` / `run_ne` で確認）。`medium`/`large`/`huge` は複数コードセグメント（>64KB コード）、`compact`/`large`/`huge` は 4 バイト far ポインタと複数データセグメント・far ヒープ、`huge`（DOS MZ）は単一 >64KB オブジェクトと正規化ポインタ演算に対応します。
+- **x86**: `.COM`（`--model=tiny` / `-mt`）、DOS MZ `.EXE`（`--model=small|compact|medium|large|huge` / `-ms|-mc|-mm|-ml|-mh` の全 6 メモリモデル）、および 16 ビット Windows 3.x NE `.EXE`/`.DLL`（`--target=x86-ne`、別名 `ne`/`win16`/`win31`、`--model=large|compact|medium|small`、内蔵 `<windows.h>`・`FAR PASCAL`・`CALLBACK`・序数インポート・`WinMain`/`LibMain`+`WEP`・`--disasm` 対応；PE なし）、8086/186/286 およびハードウェア 8087/80287 FPU（`--fpu=8087|287`、`--fpu=none` はソフト浮動小数点）まで対応。386 以降と実物の 8086/80287・実機 Windows 3.x 上での実行は未確認（pcemu / `run_mz` / `run_ne` + `x87_emu.h` で確認）。`medium`/`large`/`huge` は複数コードセグメント（>64KB コード）、`compact`/`large`/`huge` は 4 バイト far ポインタと複数データセグメント・far ヒープ、`huge`（DOS MZ）は単一 >64KB オブジェクトと正規化ポインタ演算に対応します。
 - **6502/Z80/68000**: 標準ヘッダ 24 本の全項目を用意し、浮動小数点・`long long`・複素数・可変長引数・`printf`・構造体の値渡しはソフト実行時／各ターゲットの実装で扱えます（6502/Z80 はサイズ上限に注意）。`argc`/`argv`、`malloc` の実体、ファイル I/O は未実装（スタブまたは制限）です。実物の CP/M-65、CP/M-80、OS-9/68K、CP/M-68K、X68000（Human68k）での実行は未確認で、ホストのランナーと comrun で確認しています。
 - **M33**: 通常の C プログラムは動きますが、`va_arg(ap, 構造体)` は未対応、`a += b` は左辺を 2 回評価するため副作用のある左辺では結果が異なることがあります。Firmware の `vsnprintf` は小数の表示桁が約 10 桁に制限されます。ホスト版 sgcc を実機用の `.sgx` 生成に使うときは、`sgx_api_t` のオフセット計算のため 32 ビット版で組んでください（実機の `A:/bin/sgcc.sgx` は正しく動作します）。`<iconv.h>` の実装は M33 だけで使え、対応する文字コードは UTF-8・ASCII・Shift_JIS・ISO-2022-JP・EUC-JP・UTF-16LE・UTF-16BE に限ります。
 - **AGC**: 実機の ROM 全体（36 バンク、36,864 語）まで。収まらない関数・文字列は自動でバンクに分けます。RAM は大域変数 448 語とスタック 256 語です。`--fmt=vagc` で実機サイズ（73,728 バイト）の像を出します。`--target=agc-64k` は ROM・RAM とも 64K 語に広げた形で、comrun の拡張のエミュレータ用です（実機にはありません。ポインタは 2 語、大域変数と `malloc` は 64K 語の RAM を使います）。1 の補数の機械なので、`int` は -16383〜16383、`unsigned int` は 14 ビット（`UINT_MAX` は 16383）、負の数の `&` などのビット演算は PC と答えが違います（`-2 & 7` は 5）。`float`・`double`・`long long` は使えません。引数は 16 語までです。詳細は `docs/notes/sgcc_agc.md`。

@@ -16,6 +16,7 @@ set(SGCC_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_link.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_m33.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_x86.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/target_i386.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_6502.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_z80.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_68000.c
@@ -110,6 +111,16 @@ else()
             add_test(
                 NAME test_sgcc_x86_ne
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_x86_ne.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_x86_fpu
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_x86_fpu.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_i386
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_i386.py
                         --sgcc $<TARGET_FILE:sgcc>
             )
             if(NOT WIN32)

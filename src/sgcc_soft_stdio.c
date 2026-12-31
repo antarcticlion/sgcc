@@ -116,7 +116,7 @@ static void __sgcc_io_arg64(va_list *app, u32 *hi, u32 *lo) {
 }
 #if SGCC_IO & 1
 static void __sgcc_io_argdouble(va_list *app, double *dst) {
-#ifdef SGCC_HOST_VA
+#if defined(SGCC_HOST_VA) || ((defined(__SGCC_X86__) || defined(__SGCC_I386__)) && defined(__SGCC_FPU__) && __SGCC_FPU__)
     *dst = va_arg(*app, double);
 #else
     const unsigned char *p = (const unsigned char *)(*app);

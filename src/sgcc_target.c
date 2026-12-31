@@ -27,6 +27,9 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_x86);
     sgcc_target_register(&g_sgcc_target_x86_exe);
     sgcc_target_register(&g_sgcc_target_x86_ne);
+    sgcc_target_register(&g_sgcc_target_i386);
+    sgcc_target_register(&g_sgcc_target_i386_pe);
+    sgcc_target_register(&g_sgcc_target_i386_dos32);
     sgcc_target_register(&g_sgcc_target_6502);
     sgcc_target_register(&g_sgcc_target_z80);
     sgcc_target_register(&g_sgcc_target_68000);
@@ -39,6 +42,7 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_s370);
     sgcc_target_register(&g_sgcc_target_hitac10);
     sgcc_h10_register_link_hooks(&g_sgcc_h10_link_hooks);
+    sgcc_i386_register_rt_hook(sgcc_i386_get_rt_hook());
 }
 
 const sgcc_target_t *sgcc_target_find(const char *name) {
@@ -55,6 +59,21 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         strcmp(name, "win16") == 0 || strcmp(name, "x86-win16") == 0 ||
         strcmp(name, "win31") == 0 || strcmp(name, "win3") == 0)
         return &g_sgcc_target_x86_ne;
+    if (strcmp(name, "i386") == 0 || strcmp(name, "386") == 0 ||
+        strcmp(name, "80386") == 0 || strcmp(name, "x86-32") == 0 ||
+        strcmp(name, "x86_32") == 0 || strcmp(name, "ia32") == 0 ||
+        strcmp(name, "i386-elf") == 0 || strcmp(name, "i386-linux") == 0 ||
+        strcmp(name, "i386-flat") == 0)
+        return &g_sgcc_target_i386;
+    if (strcmp(name, "i386-pe") == 0 || strcmp(name, "pe") == 0 ||
+        strcmp(name, "pe32") == 0 || strcmp(name, "win32") == 0 ||
+        strcmp(name, "i386-win32") == 0 || strcmp(name, "x86-pe") == 0 ||
+        strcmp(name, "x86-win32") == 0)
+        return &g_sgcc_target_i386_pe;
+    if (strcmp(name, "i386-dos32") == 0 || strcmp(name, "dos32") == 0 ||
+        strcmp(name, "dos4gw") == 0 || strcmp(name, "dos32a") == 0 ||
+        strcmp(name, "i386-le") == 0 || strcmp(name, "le") == 0)
+        return &g_sgcc_target_i386_dos32;
     if (strcmp(name, "cpm65") == 0 || strcmp(name, "cpm65-6502") == 0 ||
         strcmp(name, "6502-cpm65") == 0)
         return &g_sgcc_target_6502;

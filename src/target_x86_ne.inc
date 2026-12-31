@@ -145,6 +145,9 @@ static bool x86_emit_ne_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char *o
         ne_emit_import_call(c, "USER", 5);
         xb_alu_rr(&c->code, 0x09u, R_AX, R_AX);
         uint32_t jz_fail2 = xb_jcc_placeholder(&c->code, 4);
+        if (x86_fpu_on(c)) {
+            xb8(&c->code, 0xDBu); xb8(&c->code, 0xE3u); // FNINIT
+        }
 
         if (fn_winmain) {
             bool wm_pas = (fn_winmain->win16_flags & SGCC_W16_PASCAL) ||

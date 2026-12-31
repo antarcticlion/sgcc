@@ -26,16 +26,22 @@ typedef struct {
     const sgcc_type_t *cur_ret;
     sgcc_obj_t *sret_var;
     int id;
+    bool hw_fp; // x86 --fpu=8087|287: float/double はハードウェア x87 で扱う
 } soft_ctx_t;
 
-static bool soft_is_mem(const sgcc_type_t *t) {
-    return t && (t->kind == TY_FLOAT || t->kind == TY_DOUBLE ||
-                 t->kind == TY_LLONG || t->kind == TY_COMPLEX);
+static bool soft_is_mem_c(const soft_ctx_t *c, const sgcc_type_t *t) {
+    if (!t) return false;
+    if (c && c->hw_fp) return (t->kind == TY_LLONG || t->kind == TY_COMPLEX);
+    return (t->kind == TY_FLOAT || t->kind == TY_DOUBLE ||
+            t->kind == TY_LLONG || t->kind == TY_COMPLEX);
 }
 /* 値渡しの構造体・共用体も、M33 以外では隠しポインタ（番地渡し）へ下ろす。 */
-static bool soft_is_byval_mem(const sgcc_type_t *t) {
-    return soft_is_mem(t) ||
+static bool soft_is_byval_mem_c(const soft_ctx_t *c, const sgcc_type_t *t) {
+    return soft_is_mem_c(c, t) ||
            (t && (t->kind == TY_STRUCT || t->kind == TY_UNION));
+}
+static bool soft_is_fp_sw(const soft_ctx_t *c, const sgcc_type_t *t) {
+    return !(c && c->hw_fp) && t && (t->kind == TY_FLOAT || t->kind == TY_DOUBLE);
 }
 static bool soft_ty_has_struct_sig(const sgcc_type_t *t) {
     if (!t || t->kind != TY_FUNC) return false;
@@ -346,7 +352,13 @@ static sgcc_node_t *soft_conv_complex_to(soft_ctx_t *c, sgcc_node_t *e,
             im_in = soft_convert_to(c, im, ety, line);
         } else {
             re_in = soft_convert_to(c, e, ety, line);
-            im_in = soft_float_const(c, ety, 0.0, line);
+            if (c->hw_fp) {
+                im_in = soft_node(c, ND_NUM, line);
+                im_in->ty = ety;
+                im_in->fval = 0.0;
+            } else {
+                im_in = soft_float_const(c, ety, 0.0, line);
+            }
         }
         sgcc_node_t *tmp = soft_new_tmp(c, to, line);
         sgcc_obj_t *tv = tmp->var;
@@ -379,15 +391,60 @@ static sgcc_node_t *soft_convert_to(soft_ctx_t *c, sgcc_node_t *e, sgcc_type_t *
     const sgcc_type_t *from = e->ty;
     if (!from) return e;
     if (to->kind == TY_VOID) {
-        if (soft_is_mem(from)) return e; /* 値は使わない。番地のまま捨てる */
+        if (soft_is_mem_c(c, from)) return e; /* 値は使わない。番地のまま捨てる */
         return soft_cast_node(c, e, to, line);
     }
     if (soft_same_type(from, to)) return e;
     /* メモリ型 -> ポインタ（内部の番地渡し）は変換しない */
-    if (soft_is_mem(from) && to->kind == TY_PTR)
+    if (soft_is_mem_c(c, from) && to->kind == TY_PTR)
         return soft_cast_node(c, e, to, line);
     if (from->kind == TY_COMPLEX || to->kind == TY_COMPLEX)
         return soft_conv_complex_to(c, e, to, line);
+
+    if (c->hw_fp) {
+        if (soft_is_fp(from) && soft_is_ll(to)) {
+            sgcc_type_t *dty = sgcc_ty_double(c->u);
+            sgcc_node_t *ed = (from->kind == TY_FLOAT) ? soft_cast_node(c, e, dty, line) : e;
+            sgcc_node_t *ftmp = soft_new_tmp(c, dty, line);
+            sgcc_obj_t *fv = ftmp->var;
+            sgcc_node_t *asg = soft_node(c, ND_ASSIGN, line);
+            asg->lhs = soft_var_node(c, fv, line);
+            asg->rhs = ed;
+            asg->ty = dty;
+            sgcc_node_t *lltmp = soft_new_tmp(c, to, line);
+            sgcc_obj_t *lv = lltmp->var;
+            sgcc_node_t *outp = soft_addr_node(c, soft_var_node(c, lv, line), line);
+            sgcc_node_t *inp  = soft_addr_node(c, soft_var_node(c, fv, line), line);
+            const char *h = to->is_unsigned ? "__sgcc_f64_to_u64" : "__sgcc_f64_to_s64";
+            sgcc_node_t *call = soft_call_node(c, h, soft_args2(c, outp, inp), sgcc_ty_void(c->u), line);
+            sgcc_node_t head = {0}; sgcc_node_t *tail = &head;
+            soft_list_add(&tail, soft_expr_stmt_node(c, asg, line));
+            soft_list_add(&tail, soft_expr_stmt_node(c, call, line));
+            soft_list_add(&tail, soft_expr_stmt_node(c, soft_var_node(c, lv, line), line));
+            sgcc_node_t *se = soft_node(c, ND_STMT_EXPR, line);
+            se->body = head.next; se->ty = to;
+            return se;
+        }
+        if (soft_is_ll(from) && soft_is_fp(to)) {
+            sgcc_type_t *dty = sgcc_ty_double(c->u);
+            sgcc_node_t *ftmp = soft_new_tmp(c, dty, line);
+            sgcc_obj_t *fv = ftmp->var;
+            sgcc_node_t *outp = soft_addr_node(c, soft_var_node(c, fv, line), line);
+            sgcc_node_t *inp  = soft_addr_cast(c, e, line);
+            const char *h = from->is_unsigned ? "__sgcc_u64_to_f64" : "__sgcc_s64_to_f64";
+            sgcc_node_t *call = soft_call_node(c, h, soft_args2(c, outp, inp), sgcc_ty_void(c->u), line);
+            sgcc_node_t head = {0}; sgcc_node_t *tail = &head;
+            soft_list_add(&tail, soft_expr_stmt_node(c, call, line));
+            sgcc_node_t *res = soft_var_node(c, fv, line);
+            if (to->kind == TY_FLOAT) res = soft_cast_node(c, res, to, line);
+            soft_list_add(&tail, soft_expr_stmt_node(c, res, line));
+            sgcc_node_t *se = soft_node(c, ND_STMT_EXPR, line);
+            se->body = head.next; se->ty = to;
+            return se;
+        }
+        if (soft_is_fp(from) || soft_is_fp(to))
+            return soft_cast_node(c, e, to, line);
+    }
 
     if (soft_is_fp(from) && soft_is_fp(to)) {
         if (from->kind == to->kind) return e;
@@ -479,6 +536,7 @@ static sgcc_node_t *soft_truth_call(soft_ctx_t *c, sgcc_node_t *e, int line) {
         se->ty = sgcc_ty_int(c->u, false);
         return se;
     }
+    if (c->hw_fp && soft_is_fp(e->ty)) return e;
     const char *h = soft_neq_helper(e->ty);
     if (!h) return e;
     return soft_call_node(c, h, soft_addr_cast(c, e, line),
@@ -487,7 +545,7 @@ static sgcc_node_t *soft_truth_call(soft_ctx_t *c, sgcc_node_t *e, int line) {
 static sgcc_node_t *soft_cond(soft_ctx_t *c, sgcc_node_t *e, int line) {
     e = soft_expr(c, e);
     if (!e || !e->ty) return e;
-    if (soft_is_mem(e->ty)) return soft_truth_call(c, e, line);
+    if (soft_is_mem_c(c, e->ty)) return soft_truth_call(c, e, line);
     return e;
 }
 
@@ -537,7 +595,7 @@ static sgcc_node_t *soft_finish_out(soft_ctx_t *c, sgcc_node_t *call,
 static sgcc_node_t *soft_lower_into(soft_ctx_t *c, sgcc_node_t *rhs,
                                     sgcc_obj_t *lhs_var, sgcc_type_t *target,
                                     int line) {
-    if (!rhs || !target || !soft_is_mem(target)) return NULL;
+    if (!rhs || !target || !soft_is_mem_c(c, target)) return NULL;
     if (!rhs->ty) sgcc_add_type(c->u, rhs);
     sgcc_type_t *rty = rhs->ty;
     if (!rty) return NULL;
@@ -547,7 +605,7 @@ static sgcc_node_t *soft_lower_into(soft_ctx_t *c, sgcc_node_t *rhs,
     if (rhs->kind == ND_ADD || rhs->kind == ND_SUB || rhs->kind == ND_MUL ||
         rhs->kind == ND_DIV || rhs->kind == ND_MOD || rhs->kind == ND_BITAND ||
         rhs->kind == ND_BITOR || rhs->kind == ND_BITXOR) {
-        bool fp = soft_is_fp(rty);
+        bool fp = soft_is_fp_sw(c, rty);
         bool ll = soft_is_ll(rty);
         if (!fp && !ll) return NULL;
         if (!soft_same_type(rty, target)) return NULL;
@@ -579,11 +637,11 @@ static sgcc_node_t *soft_lower_into(soft_ctx_t *c, sgcc_node_t *rhs,
                                            sgcc_ty_void(c->u), line);
         return soft_finish_out(c, call, lhs_var, line);
     }
-    if (rhs->kind == ND_NEG && (soft_is_fp(rty) || soft_is_ll(rty))) {
+    if (rhs->kind == ND_NEG && (soft_is_fp_sw(c, rty) || soft_is_ll(rty))) {
         if (!soft_same_type(rty, target)) return NULL;
         sgcc_node_t *e = soft_expr(c, rhs->lhs);
         e = soft_convert_to(c, e, target, line);
-        const char *hn = soft_is_fp(rty) ? soft_fp_helper(rty, "neg") : soft_ll_helper("neg");
+        const char *hn = soft_is_fp_sw(c, rty) ? soft_fp_helper(rty, "neg") : soft_ll_helper("neg");
         sgcc_node_t *a = soft_addr_cast(c, e, line);
         sgcc_node_t *call = soft_call_node(c, hn, soft_args2(c, outp, a),
                                            sgcc_ty_void(c->u), line);
@@ -599,14 +657,14 @@ static sgcc_node_t *soft_lower_into(soft_ctx_t *c, sgcc_node_t *rhs,
         if (!ity) return NULL;
         sgcc_node_t *e = soft_expr(c, in);
         /* float<->double */
-        if (soft_is_fp(ity) && soft_is_fp(target) && ity->kind != target->kind) {
+        if (soft_is_fp_sw(c, ity) && soft_is_fp_sw(c, target) && ity->kind != target->kind) {
             const char *hn = ity->kind == TY_FLOAT ? "__sgcc_f32_to_f64" : "__sgcc_f64_to_f32";
             sgcc_node_t *a = soft_addr_cast(c, e, line);
             sgcc_node_t *call = soft_call_node(c, hn, soft_args2(c, outp, a),
                                                sgcc_ty_void(c->u), line);
             return soft_finish_out(c, call, lhs_var, line);
         }
-        if (soft_is_fp(ity) && soft_is_ll(target)) {
+        if (soft_is_fp_sw(c, ity) && soft_is_ll(target)) {
             if (ity->kind == TY_FLOAT) return NULL; /* 中間の double が要る */
             const char *hn = target->is_unsigned ? "__sgcc_f64_to_u64" : "__sgcc_f64_to_s64";
             sgcc_node_t *a = soft_addr_cast(c, e, line);
@@ -614,7 +672,7 @@ static sgcc_node_t *soft_lower_into(soft_ctx_t *c, sgcc_node_t *rhs,
                                                sgcc_ty_void(c->u), line);
             return soft_finish_out(c, call, lhs_var, line);
         }
-        if (soft_is_ll(ity) && soft_is_fp(target)) {
+        if (soft_is_ll(ity) && soft_is_fp_sw(c, target)) {
             if (target->kind == TY_FLOAT) return NULL;
             const char *hn = ity->is_unsigned ? "__sgcc_u64_to_f64" : "__sgcc_s64_to_f64";
             sgcc_node_t *a = soft_addr_cast(c, e, line);
@@ -687,9 +745,20 @@ static sgcc_node_t *soft_binary(soft_ctx_t *c, sgcc_node_t *n) {
     const sgcc_type_t *rty = rhs ? rhs->ty : NULL;
     int line = n->line;
 
-    bool fp = soft_is_fp(lty) || soft_is_fp(rty);
+    bool fp = soft_is_fp_sw(c, lty) || soft_is_fp_sw(c, rty);
     bool ll = soft_is_ll(lty) || soft_is_ll(rty);
     bool cmp = (k == ND_EQ || k == ND_NE || k == ND_LT || k == ND_LE);
+
+    if (c->hw_fp && (soft_is_fp(lty) || soft_is_fp(rty))) {
+        if (ll) {
+            sgcc_type_t *cty = soft_fp_common(c, lty, rty);
+            if (soft_is_ll(lty)) lhs = soft_convert_to(c, lhs, cty, line);
+            if (soft_is_ll(rty)) rhs = soft_convert_to(c, rhs, cty, line);
+        }
+        n->lhs = lhs;
+        n->rhs = rhs;
+        return n;
+    }
 
     if (fp) {
         sgcc_type_t *cty = soft_fp_common(c, lty, rty);
@@ -781,7 +850,7 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
     if (!n->ty) sgcc_add_type(c->u, n);
     switch (n->kind) {
     case ND_NUM:
-        if (soft_is_mem(n->ty)) {
+        if (soft_is_mem_c(c, n->ty)) {
             if (n->ty->kind == TY_FLOAT || n->ty->kind == TY_DOUBLE) {
                 if (n->ty->kind == TY_FLOAT)
                     return soft_const_obj_expr(c, n->ty,
@@ -815,7 +884,7 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
     }
     case ND_NEG: {
         sgcc_node_t *e = soft_expr(c, n->lhs);
-        if (soft_is_fp(e->ty)) {
+        if (soft_is_fp_sw(c, e->ty)) {
             sgcc_node_t *tmp = e;
             (void)tmp;
             return soft_out_call1_ptr(c, soft_fp_helper(e->ty, "neg"),
@@ -836,7 +905,7 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
     }
     case ND_LOGNOT: {
         sgcc_node_t *e = soft_expr(c, n->lhs);
-        if (soft_is_mem(e->ty)) {
+        if (soft_is_mem_c(c, e->ty)) {
             sgcc_node_t *tr = soft_truth_call(c, e, n->line);
             sgcc_node_t *out = soft_node(c, ND_LOGNOT, n->line);
             out->lhs = tr;
@@ -861,7 +930,7 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
         n->then_br = soft_expr(c, n->then_br);
         n->else_br = soft_expr(c, n->else_br);
         if (!n->ty) sgcc_add_type(c->u, n);
-        if (soft_is_mem(n->ty) || soft_is_mem(n->then_br->ty) || soft_is_mem(n->else_br->ty)) {
+        if (soft_is_mem_c(c, n->ty) || soft_is_mem_c(c, n->then_br->ty) || soft_is_mem_c(c, n->else_br->ty)) {
             n->then_br = soft_convert_to(c, n->then_br, n->ty, n->line);
             n->else_br = soft_convert_to(c, n->else_br, n->ty, n->line);
         }
@@ -870,19 +939,19 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
     case ND_ASSIGN: {
         n->lhs = soft_expr(c, n->lhs);
         if (n->lhs && n->lhs->kind == ND_VAR && n->lhs->var &&
-            n->lhs->ty && soft_is_mem(n->lhs->ty) && n->rhs) {
+            n->lhs->ty && soft_is_mem_c(c, n->lhs->ty) && n->rhs) {
             sgcc_node_t *opt = soft_lower_into(c, n->rhs, n->lhs->var,
                                                (sgcc_type_t *)n->lhs->ty, n->line);
             if (opt) return opt;
         }
         n->rhs = soft_expr(c, n->rhs);
         const sgcc_type_t *lty2 = n->lhs ? n->lhs->ty : NULL;
-        if (lty2 && n->rhs && n->rhs->ty && soft_is_mem(lty2)) {
+        if (lty2 && n->rhs && n->rhs->ty && soft_is_mem_c(c, lty2)) {
             n->rhs = soft_convert_to(c, n->rhs, (sgcc_type_t *)lty2, n->line);
             n->ty = (sgcc_type_t *)lty2;
             return n;
         }
-        if (lty2 && n->rhs && n->rhs->ty && soft_is_mem(n->rhs->ty)) {
+        if (lty2 && n->rhs && n->rhs->ty && soft_is_mem_c(c, n->rhs->ty)) {
             n->rhs = soft_convert_to(c, n->rhs, (sgcc_type_t *)lty2, n->line);
             n->ty = (sgcc_type_t *)lty2;
             return n;
@@ -935,12 +1004,13 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
                 }
             }
             if (target) {
-                if (soft_is_mem(target) || soft_is_mem(ta->ty))
+                if (soft_is_mem_c(c, target) || soft_is_mem_c(c, ta->ty))
                     ta = soft_convert_to(c, ta, target, n->line);
                 else if (target->kind == TY_BOOL ||
                          target->kind == TY_INT || target->kind == TY_CHAR ||
                          target->kind == TY_SHORT || target->kind == TY_LONG ||
-                         target->kind == TY_ENUM)
+                         target->kind == TY_ENUM ||
+                         (c->hw_fp && soft_is_fp(target)))
                     ta = soft_cast_node(c, ta, target, n->line);
             }
             if (!new_args) new_args = ta; else new_tail->next = ta;
@@ -951,7 +1021,7 @@ static sgcc_node_t *soft_expr(soft_ctx_t *c, sgcc_node_t *n) {
         }
         n->args = new_args;
         if (!n->ty) sgcc_add_type(c->u, n);
-        if (n->ty && soft_is_byval_mem(n->ty)) {
+        if (n->ty && soft_is_byval_mem_c(c, n->ty)) {
             sgcc_obj_t *rv = soft_new_local(c, n->ty, "ret", n->line);
             n->ret_var = rv;
         }
@@ -1012,7 +1082,7 @@ static sgcc_node_t *soft_stmt(soft_ctx_t *c, sgcc_node_t *n) {
             n->lhs = e;
             return n;
         }
-        if (soft_is_byval_mem(ret)) {
+        if (soft_is_byval_mem_c(c, ret)) {
             sgcc_node_t *conv = soft_convert_to(c, e, (sgcc_type_t *)ret, n->line);
             sgcc_obj_t *hv = c->sret_var;
             if (!hv) { n->lhs = conv; return n; }
@@ -1031,7 +1101,7 @@ static sgcc_node_t *soft_stmt(soft_ctx_t *c, sgcc_node_t *n) {
             blk->body = es;
             return blk;
         }
-        if (e && e->ty && soft_is_mem(e->ty)) {
+        if (e && e->ty && soft_is_mem_c(c, e->ty)) {
             /* 実数・整数への戻り値: スカラへ変換する */
             n->lhs = soft_convert_to(c, e, (sgcc_type_t *)ret, n->line);
             return n;
@@ -1078,53 +1148,53 @@ static sgcc_node_t *soft_stmt(soft_ctx_t *c, sgcc_node_t *n) {
 
 /* ---- 型にメモリ型が含まれるか ---- */
 /* 構造体は自分を指せる（連結リストなど）ので、1 回の調べで同じ型を 2 度たどらない */
-static bool soft_find_mem(sgcc_type_t *t, uint32_t turn) {
+static bool soft_find_mem(const soft_ctx_t *c, sgcc_type_t *t, uint32_t turn) {
     if (!t) return false;
-    if (soft_is_mem(t) || t->has_mem == 2u) return true;
+    if (soft_is_mem_c(c, t) || t->has_mem == 2u) return true;
     if (t->has_mem == 1u || t->mem_seen == turn) return false;
     t->mem_seen = turn;
-    if (t->kind == TY_ARRAY || t->kind == TY_PTR) return soft_find_mem(t->base, turn);
+    if (t->kind == TY_ARRAY || t->kind == TY_PTR) return soft_find_mem(c, t->base, turn);
     if (t->kind == TY_STRUCT || t->kind == TY_UNION) {
         for (sgcc_member_t *m = t->members; m; m = m->next)
-            if (soft_find_mem(m->ty, turn)) return true;
+            if (soft_find_mem(c, m->ty, turn)) return true;
     }
     if (t->kind == TY_FUNC) {
-        if (soft_find_mem(t->ret_ty, turn)) return true;
+        if (soft_find_mem(c, t->ret_ty, turn)) return true;
         for (int i = 0; i < t->n_params; i++)
-            if (t->param_tys && soft_find_mem(t->param_tys[i], turn)) return true;
+            if (t->param_tys && soft_find_mem(c, t->param_tys[i], turn)) return true;
     }
     return false;
 }
-static bool soft_type_has_mem(sgcc_type_t *t) {
+static bool soft_type_has_mem(const soft_ctx_t *c, sgcc_type_t *t) {
     if (!t) return false;
     if (t->has_mem == 0u) {
         static uint32_t turn;
         turn++;
-        const bool found = soft_find_mem(t, turn);
+        const bool found = soft_find_mem(c, t, turn);
         /* 途中の型の答えは、輪の途中で打ち切ったものかもしれないので控えない */
         t->has_mem = found ? 2u : 1u;
     }
     return t->has_mem == 2u;
 }
-static bool soft_node_uses_mem(const sgcc_node_t *n) {
+static bool soft_node_uses_mem(const soft_ctx_t *c, const sgcc_node_t *n) {
     if (!n) return false;
-    if (n->ty && soft_type_has_mem(n->ty)) return true;
-    if (n->kind == ND_VAR && n->var && n->var->ty && soft_type_has_mem(n->var->ty)) return true;
+    if (n->ty && soft_type_has_mem(c, n->ty)) return true;
+    if (n->kind == ND_VAR && n->var && n->var->ty && soft_type_has_mem(c, n->var->ty)) return true;
     if (n->kind == ND_CALL) {
         sgcc_type_t *ft = NULL;
         if (n->var && n->var->ty) ft = n->var->ty;
         else if (n->lhs && n->lhs->ty) ft = n->lhs->ty;
         if (ft && ft->kind == TY_PTR) ft = ft->base;
-        if (ft && ft->kind == TY_FUNC && soft_type_has_mem(ft)) return true;
+        if (ft && ft->kind == TY_FUNC && soft_type_has_mem(c, ft)) return true;
     }
-    if (soft_node_uses_mem(n->lhs) || soft_node_uses_mem(n->rhs) ||
-        soft_node_uses_mem(n->cond) || soft_node_uses_mem(n->then_br) ||
-        soft_node_uses_mem(n->else_br) || soft_node_uses_mem(n->init) ||
-        soft_node_uses_mem(n->inc)) return true;
+    if (soft_node_uses_mem(c, n->lhs) || soft_node_uses_mem(c, n->rhs) ||
+        soft_node_uses_mem(c, n->cond) || soft_node_uses_mem(c, n->then_br) ||
+        soft_node_uses_mem(c, n->else_br) || soft_node_uses_mem(c, n->init) ||
+        soft_node_uses_mem(c, n->inc)) return true;
     for (const sgcc_node_t *s = n->body; s; s = s->next)
-        if (soft_node_uses_mem(s)) return true;
+        if (soft_node_uses_mem(c, s)) return true;
     for (const sgcc_node_t *a = n->args; a; a = a->next)
-        if (soft_node_uses_mem(a)) return true;
+        if (soft_node_uses_mem(c, a)) return true;
     return false;
 }
 
@@ -1273,9 +1343,9 @@ static void soft_scan_calls(sgcc_node_t *n, const sgcc_unit_t *u, soft_needs_t *
             !soft_user_defines(u, n->func_name)) ne->math = true;
         if (soft_name_in(n->func_name, k_soft_stdio_names) &&
             !soft_user_defines(u, n->func_name)) {
-            if (u->target && sgcc_target_is_x86(u->target) &&
+            if (u->target && (sgcc_target_is_x86(u->target) || sgcc_target_is_i386(u->target)) &&
                 strcmp(n->func_name, "printf") == 0 && soft_x86_printf_ok(n)) {
-                /* x86 の実行時 printf で足りる */
+                /* x86 / i386 の実行時 printf で足りる */
             } else {
                 ne->stdio = true;
             }
@@ -1357,7 +1427,7 @@ static void soft_rename_calls(sgcc_node_t *n, const sgcc_unit_t *u,
             ne->math = true;
         } else if (soft_name_in(n->func_name, k_soft_stdio_names) &&
                    !soft_user_defines(u, n->func_name)) {
-            bool is_x86 = u->target && sgcc_target_is_x86(u->target);
+            bool is_x86 = u->target && (sgcc_target_is_x86(u->target) || sgcc_target_is_i386(u->target));
             if (!is_x86 || ne->stdio ||
                 !(strcmp(n->func_name, "printf") == 0 && soft_x86_printf_ok(n))) {
                 char nb[64];
@@ -1387,7 +1457,7 @@ static void soft_rename_std(soft_ctx_t *c, soft_needs_t *ne) {
         if (soft_user_defines(c->u, g->name)) continue;
         if (soft_name_in(g->name, k_soft_math_names)) ne->math = true;
         if (soft_name_in(g->name, k_soft_stdio_names)) {
-            bool is_x86 = c->u->target && sgcc_target_is_x86(c->u->target);
+            bool is_x86 = c->u->target && (sgcc_target_is_x86(c->u->target) || sgcc_target_is_i386(c->u->target));
             if (!is_x86 || ne->stdio) ne->stdio = true;
             else continue;
         }
@@ -1400,7 +1470,7 @@ static void soft_rename_std(soft_ctx_t *c, soft_needs_t *ne) {
         if (g->is_func) continue;
         for (sgcc_greloc_t *gr = g->init_relocs; gr; gr = gr->next) {
             if (!gr->sym_name) continue;
-            bool is_x86 = c->u->target && sgcc_target_is_x86(c->u->target);
+            bool is_x86 = c->u->target && (sgcc_target_is_x86(c->u->target) || sgcc_target_is_i386(c->u->target));
             if ((soft_name_in(gr->sym_name, k_soft_math_names) ||
                  (soft_name_in(gr->sym_name, k_soft_stdio_names) &&
                   (!is_x86 || ne->stdio))) &&
@@ -1421,15 +1491,15 @@ static void soft_rename_std(soft_ctx_t *c, soft_needs_t *ne) {
 static bool soft_unit_needs(soft_ctx_t *c) {
     for (sgcc_obj_t *g = c->u->globals; g; g = g->next) {
         if (g->ty && soft_ty_has_struct_sig(g->ty)) return true;
-        if (g->ty && soft_type_has_mem(g->ty)) {
+        if (g->ty && soft_type_has_mem(c, g->ty)) {
             if (!g->is_func) return true;
         }
         if (g->is_func && g->is_defined) {
             sgcc_add_type(c->u, g->body);
-            if (soft_type_has_mem(g->ty)) return true;
-            if (soft_node_uses_mem(g->body)) return true;
+            if (soft_type_has_mem(c, g->ty)) return true;
+            if (soft_node_uses_mem(c, g->body)) return true;
             for (sgcc_obj_t *l = g->locals; l; l = l->next)
-                if (l->ty && soft_type_has_mem(l->ty)) return true;
+                if (l->ty && soft_type_has_mem(c, l->ty)) return true;
         }
     }
     return false;
@@ -1456,7 +1526,7 @@ static void soft_prepare_function(soft_ctx_t *c, sgcc_obj_t *fn) {
         for (sgcc_obj_t *p = fn->params; p && np < 256; p = p->next) plist[np++] = p;
         for (int i = 0; i < np; i++) {
             sgcc_obj_t *po = plist[i];
-            if (!po || !po->ty || !soft_is_byval_mem(po->ty)) continue;
+            if (!po || !po->ty || !soft_is_byval_mem_c(c, po->ty)) continue;
             sgcc_type_t *orig = po->ty;
             sgcc_obj_t *lv = soft_new_local(c, orig, "arg", 0);
             soft_replace_var(fn->body, po, lv);
@@ -1474,7 +1544,7 @@ static void soft_prepare_function(soft_ctx_t *c, sgcc_obj_t *fn) {
         }
     }
     /* メモリ型の戻り値: 先頭に隠しポインタ引数 H を足す */
-    if (c->cur_ret && soft_is_byval_mem(c->cur_ret)) {
+    if (c->cur_ret && soft_is_byval_mem_c(c, c->cur_ret)) {
         sgcc_obj_t *h = (sgcc_obj_t *)calloc(1, sizeof(*h));
         char nm[64];
         snprintf(nm, sizeof nm, ".Lsoft_sret_%d", c->id++);
@@ -1574,6 +1644,7 @@ static void soft_x86_small_printf(sgcc_unit_t *u, sgcc_node_t *n) {
 void sgcc_stdio_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts) {
     if ((u == NULL) || !u->sys_stdio || (opts == NULL)) return;
     if ((opts->opt_level == SGCC_O0) && !sgcc_target_is_x86(u->target) &&
+        !sgcc_target_is_i386(u->target) &&
         (strcmp(u->target->name, "hitac10") != 0)) return;
     if (strcmp(u->target->name, "m33-sgx") == 0) return;
     bool reopen = false;
@@ -1583,7 +1654,7 @@ void sgcc_stdio_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts) {
             if ((r->sym_name != NULL) && (strcmp(r->sym_name, "freopen") == 0)) reopen = true;
         }
     }
-    if (!reopen && sgcc_target_is_x86(u->target)) {
+    if (!reopen && (sgcc_target_is_x86(u->target) || sgcc_target_is_i386(u->target))) {
         for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next) {
             if (g->is_func && g->is_defined) soft_x86_small_printf(u, g->body);
         }
@@ -1690,6 +1761,7 @@ void sgcc_soft_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     c.diag = diag;
     c.tgt = u->target;
     c.id = 0;
+    c.hw_fp = sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
     bool mem_need = soft_unit_needs(&c);
     soft_needs_t needs;
     memset(&needs, 0, sizeof needs);
@@ -1721,6 +1793,7 @@ bool sgcc_soft_build_runtime(sgcc_unit_t *u, const sgcc_opts_t *opts,
     c.diag = diag;
     c.tgt = u->target;
     c.id = 0;
+    c.hw_fp = sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
     if (!soft_add_runtime(&c, true, need_math, need_stdio, opts)) return false;
     return !diag->has_error;
 }

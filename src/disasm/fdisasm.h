@@ -9,6 +9,7 @@
 typedef enum {
     FDIS_M33 = 0,
     FDIS_X86,
+    FDIS_I386,
     FDIS_6502,
     FDIS_Z80,
     FDIS_68000,

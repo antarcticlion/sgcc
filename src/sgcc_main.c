@@ -226,6 +226,7 @@ static bool compile_c_object(const char *in_path, const sgcc_target_t *tgt,
     sgcc_fold_ucn(pp);
     sgcc_tok_t *tok = sgcc_tokenize(pp, in_path, diag);
     if (!tok) { free(pp); return false; }
+    sgcc_parse_set_hw_fp(sgcc_x86_has_fpu(tgt, &co) || sgcc_i386_has_fpu(tgt, &co));
     sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, diag);
     sgcc_free_tokens(tok);
     free(pp);
@@ -343,6 +344,9 @@ static int run_object_flow(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
         rt->n_reach_roots = nunds;
         sgcc_opts_t ropts = eff;
         ropts.emit_object = true;
+        bool r_hw_fp = sgcc_x86_has_fpu(tgt, &ropts) || sgcc_i386_has_fpu(tgt, &ropts);
+        rt->x86_hw_fp = r_hw_fp;
+        sgcc_parse_set_hw_fp(r_hw_fp);
         if (!sgcc_soft_build_runtime(rt, &ropts, need_math, need_stdio, &diag)) {
             sgcc_errf("sgcc: %s\n", diag.msg[0] ? diag.msg : "runtime build failed");
             sgcc_free_unit(rt);
@@ -401,10 +405,10 @@ static int sgcc_main_impl(int argc, char **argv) {
                       "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
                       "  --cpu=<name>          x86: 8086/186/286; 6502: 6502/65c02; z80: z80; 68000: 68000; hitac10: ext/basic\n"
-                      "  --fpu=<name>          x86 FPU: none (default), 8087, 287\n"
+                      "  --fpu=<name>          x86: none (default), 8087, 287; i386: 387 (default), none\n"
                       "  --model=<name>        x86 memory model: tiny (.COM), small/compact/medium/large/huge (MZ .EXE), small/compact/medium/large (Win16 NE)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
-                      "  --fmt=flat|vagc       agc: used words only (default) or the full 36-bank rope image\n"
+                      "  --fmt=flat|vagc       i386: flat binary (--fmt=flat); agc: used words only or full 36-bank rope\n"
                       "  --list-targets        List available target backends\n"
                       "  -I<dir>               Add include search directory\n"
                       "  -D<NAME>[=<VAL>]      Define preprocessor macro\n"
@@ -504,6 +508,7 @@ static int sgcc_main_impl(int argc, char **argv) {
                 sgcc_errf("sgcc: --fmt must be flat or vagc\n");
                 return 1;
             }
+            opts.fmt_name = a + 6;
             opts.agc_rope = strcmp(a + 6, "vagc") == 0;
         } else if (strcmp(a, "-S") == 0) {
             opts.emit_asm_only = true;
@@ -640,9 +645,36 @@ static int sgcc_main_impl(int argc, char **argv) {
         }
     }
 
-    bool object_flow = !is_cray1 && !is_x86_exe_req &&
+    bool is_i386_direct = (raw_tgt && (sgcc_target_is_i386_pe(raw_tgt) || sgcc_target_is_i386_dos32(raw_tgt)));
+    if (is_i386_direct) {
+        if (opts.linker_script) {
+            sgcc_errf("sgcc: %s target does not support -T linker script\n", raw_tgt->name);
+            return 1;
+        }
+        if (opts.map_path) {
+            sgcc_errf("sgcc: %s target does not support -Map\n", raw_tgt->name);
+            return 1;
+        }
+        if (opts.disasm_out) {
+            sgcc_errf("sgcc: %s target does not support --disasm-out (use sgcc --disasm on output)\n", raw_tgt->name);
+            return 1;
+        }
+        if (opts.emit_object) {
+            sgcc_errf("sgcc: %s target does not support -c ELF object output\n", raw_tgt->name);
+            return 1;
+        }
+        for (int k = 0; k < n_in_paths; k++) {
+            if (sgcc_elf_is_elf_file(in_paths[k])) {
+                sgcc_errf("sgcc: %s target does not support ELF object input '%s'\n", raw_tgt->name, in_paths[k]);
+                return 1;
+            }
+        }
+    }
+
+    bool object_flow = !is_cray1 && !is_x86_exe_req && !is_i386_direct &&
                        (opts.emit_object || n_in_paths > 1 || opts.map_path || opts.disasm_out);
-    if (!object_flow && opts.linker_script && !opts.emit_asm_only && raw_tgt == &g_sgcc_target_hitac10)
+    if (!object_flow && opts.linker_script && !opts.emit_asm_only &&
+        (raw_tgt == &g_sgcc_target_hitac10 || raw_tgt == &g_sgcc_target_i386))
         object_flow = true;
     for (int k = 0; k < n_in_paths && !object_flow; k++)
         if (sgcc_elf_is_elf_file(in_paths[k])) object_flow = true;
@@ -670,14 +702,22 @@ static int sgcc_main_impl(int argc, char **argv) {
                 } else if (pm == SGCC_ELF_MACHINE_M33) {
                     tn = "m33-sgx";
                 } else if (pm == SGCC_ELF_MACHINE_X86) {
-                    tn = "x86";
-                    if (!opts.cpu_name) {
-                        unsigned c = pf & 0xFFu;
-                        eopts.cpu_name = c == 0 ? "8086" : (c == 1 ? "186" : (c == 2 ? "286" : NULL));
-                    }
-                    if (!opts.fpu_name) {
-                        unsigned f = (pf >> 8) & 0xFFu;
-                        eopts.fpu_name = f == 0 ? "none" : (f == 1 ? "8087" : (f == 2 ? "287" : NULL));
+                    if (pf & SGCC_ELF_I386_32BIT) {
+                        tn = "i386";
+                        if (!opts.fpu_name) {
+                            unsigned f = (pf >> 8) & 0xFFu;
+                            eopts.fpu_name = (f == 0) ? "none" : "387";
+                        }
+                    } else {
+                        tn = "x86";
+                        if (!opts.cpu_name) {
+                            unsigned c = pf & 0xFFu;
+                            eopts.cpu_name = c == 0 ? "8086" : (c == 1 ? "186" : (c == 2 ? "286" : NULL));
+                        }
+                        if (!opts.fpu_name) {
+                            unsigned f = (pf >> 8) & 0xFFu;
+                            eopts.fpu_name = f == 0 ? "none" : (f == 1 ? "8087" : (f == 2 ? "287" : NULL));
+                        }
                     }
                 } else if (pm == SGCC_ELF_MACHINE_Z80) {
                     tn = "z80";
@@ -794,6 +834,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 1;
     }
 
+    sgcc_parse_set_hw_fp(sgcc_x86_has_fpu(tgt, &opts) || sgcc_i386_has_fpu(tgt, &opts));
     sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, &diag);
     sgcc_free_tokens(tok);
     free(pp_src);
@@ -802,7 +843,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 1;
     }
 
-    if (sgcc_target_is_x86_exe(tgt) && n_in_paths > 1) {
+    if ((sgcc_target_is_x86_exe(tgt) || sgcc_target_is_i386_pe(tgt) || sgcc_target_is_i386_dos32(tgt)) && n_in_paths > 1) {
         for (int k = 1; k < n_in_paths && !diag.has_error; k++) {
             char *extra_pp = sgcc_preprocess_file(in_paths[k], &opts, tgt, &diag);
             if (!extra_pp) break;

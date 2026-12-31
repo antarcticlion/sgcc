@@ -1171,6 +1171,49 @@ static bool iax_emit_insn(iax_t *x, const char *mnem, const char *rest, int line
         }
         iax_err(x, line, "bad shift count for %s", mnem); return false;
     }
+    if (np == 0) {
+        static const struct { const char *m; uint8_t b0, b1; bool wait; } k_x87_0[] = {
+            {"fwait",  0x9B, 0x00, false}, {"wait",   0x9B, 0x00, false},
+            {"fninit", 0xDB, 0xE3, false}, {"finit",  0xDB, 0xE3, true},
+            {"fnclex", 0xDB, 0xE2, false}, {"fclex",  0xDB, 0xE2, true},
+            {"fnop",   0xD9, 0xD0, false},
+            {"fld1",   0xD9, 0xE8, false}, {"fldl2t", 0xD9, 0xE9, false},
+            {"fldl2e", 0xD9, 0xEA, false}, {"fldpi",  0xD9, 0xEB, false},
+            {"fldlg2", 0xD9, 0xEC, false}, {"fldln2", 0xD9, 0xED, false},
+            {"fldz",   0xD9, 0xEE, false},
+            {"fchs",   0xD9, 0xE0, false}, {"fabs",   0xD9, 0xE1, false},
+            {"ftst",   0xD9, 0xE4, false}, {"fxam",   0xD9, 0xE5, false},
+            {"f2xm1",  0xD9, 0xF0, false}, {"fyl2x",  0xD9, 0xF1, false},
+            {"fptan",  0xD9, 0xF2, false}, {"fpatan", 0xD9, 0xF3, false},
+            {"fprem",  0xD9, 0xF8, false}, {"fsqrt",  0xD9, 0xFA, false},
+            {"frndint",0xD9, 0xFC, false}, {"fscale", 0xD9, 0xFD, false},
+            {"fxch",   0xD9, 0xC9, false}, {"fcompp", 0xDE, 0xD9, false},
+            {"faddp",  0xDE, 0xC1, false}, {"fmulp",  0xDE, 0xC9, false},
+            {"fsubrp", 0xDE, 0xE1, false}, {"fsubp",  0xDE, 0xE9, false},
+            {"fdivrp", 0xDE, 0xF1, false}, {"fdivp",  0xDE, 0xF9, false},
+            {NULL, 0, 0, false}
+        };
+        for (int i = 0; k_x87_0[i].m; i++) {
+            if (iax_ci_eq(mnem, k_x87_0[i].m)) {
+                if (k_x87_0[i].wait) xb8(&x->c->code, 0x9B);
+                xb8(&x->c->code, k_x87_0[i].b0);
+                if (k_x87_0[i].b1) xb8(&x->c->code, k_x87_0[i].b1);
+                return true;
+            }
+        }
+    }
+    if ((iax_ci_eq(mnem, "fnstsw") || iax_ci_eq(mnem, "fstsw")) && np == 1) {
+        if (op[0].kind == IAO_REG16 && op[0].reg == 0) {
+            if (iax_ci_eq(mnem, "fstsw")) xb8(&x->c->code, 0x9B);
+            xb8(&x->c->code, 0xDF); xb8(&x->c->code, 0xE0);
+            return true;
+        }
+        if (op[0].kind == IAO_MEM) {
+            if (iax_ci_eq(mnem, "fstsw")) xb8(&x->c->code, 0x9B);
+            xb8(&x->c->code, 0xDD); iax_emit_rm(x, 7, &op[0], line);
+            return true;
+        }
+    }
     iax_err(x, line, "unknown instruction '%s'", mnem);
     return false;
 }

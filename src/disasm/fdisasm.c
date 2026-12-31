@@ -328,6 +328,9 @@ static const char *const xr8n[8] = {
 static const char *const xr16n[8] = {
     "ax", "cx", "dx", "bx", "sp", "bp", "si", "di"
 };
+static const char *const xr32n[8] = {
+    "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"
+};
 static const char *const xsregn[4] = {"es", "cs", "ss", "ds"};
 static const char *const xalu[8] = {
     "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"
@@ -339,6 +342,10 @@ static const char *const xjcc[16] = {
     "jo", "jno", "jb", "jae", "je", "jne", "jbe", "ja",
     "js", "jns", "jp", "jnp", "jl", "jge", "jle", "jg"
 };
+static const char *const xsetcc[16] = {
+    "seto", "setno", "setb", "setae", "sete", "setne", "setbe", "seta",
+    "sets", "setns", "setp", "setnp", "setl", "setge", "setle", "setg"
+};
 static const char *const xrm_base[8] = {
     "bx+si", "bx+di", "bp+si", "bp+di", "si", "di", "", "bx"
 };
@@ -349,6 +356,8 @@ typedef struct {
     uint32_t addr;
     uint32_t pos;
     bool err;
+    bool is32;
+    bool op16;
     char seg[4];
     char prefix[16];
 } xc_t;
@@ -356,7 +365,7 @@ typedef struct {
 typedef struct {
     uint8_t mod, reg, rm;
     bool is_mem;
-    char mem[32];
+    char mem[40];
 } xmr_t;
 
 static uint8_t xr8(xc_t *x) {
@@ -370,6 +379,24 @@ static uint16_t xr16(xc_t *x) {
     uint16_t lo = xr8(x);
     uint16_t hi = xr8(x);
     return (uint16_t)(lo | (hi << 8));
+}
+static uint32_t xr32(xc_t *x) {
+    uint32_t lo = xr16(x);
+    uint32_t hi = xr16(x);
+    return lo | (hi << 16);
+}
+static bool x_w32(const xc_t *x) { return x->is32 && !x->op16; }
+static const char *xrn(const xc_t *x, uint8_t r) {
+    return x_w32(x) ? xr32n[r & 7u] : xr16n[r & 7u];
+}
+static const char *xtag(const xc_t *x, bool byte) {
+    if (byte) return "byte ptr ";
+    return x_w32(x) ? "dword ptr " : "word ptr ";
+}
+static uint32_t xrimm(xc_t *x) { return x_w32(x) ? xr32(x) : (uint32_t)xr16(x); }
+static void xfmt_imm(const xc_t *x, uint32_t v, char *out, size_t cap) {
+    if (x_w32(x)) snprintf(out, cap, "%08Xh", (unsigned)v);
+    else          snprintf(out, cap, "%04Xh", (unsigned)(v & 0xFFFFu));
 }
 static void xpre(xc_t *x, const char *s) {
     size_t l = strlen(x->prefix);
@@ -395,6 +422,54 @@ static void xmr_read(xc_t *x, xmr_t *m) {
     m->is_mem = (m->mod != 3);
     m->mem[0] = '\0';
     if (!m->is_mem) return;
+    if (x->is32) {
+        char base[28];
+        base[0] = '\0';
+        bool force_disp32 = false;
+        if (m->mod == 0 && m->rm == 5) {
+            uint32_t d = xr32(x);
+            snprintf(m->mem, sizeof m->mem, "[%08Xh]", (unsigned)d);
+            return;
+        }
+        if (m->rm == 4) {
+            uint8_t sib = xr8(x);
+            uint8_t sc = (uint8_t)(1u << (sib >> 6));
+            uint8_t idx = (uint8_t)((sib >> 3) & 7u);
+            uint8_t bs = (uint8_t)(sib & 7u);
+            bool has_b = !(bs == 5 && m->mod == 0);
+            if (bs == 5 && m->mod == 0) force_disp32 = true;
+            if (has_b && idx != 4) {
+                if (sc > 1) snprintf(base, sizeof base, "%s+%s*%u", xr32n[bs], xr32n[idx], (unsigned)sc);
+                else        snprintf(base, sizeof base, "%s+%s", xr32n[bs], xr32n[idx]);
+            } else if (has_b) {
+                snprintf(base, sizeof base, "%s", xr32n[bs]);
+            } else if (idx != 4) {
+                if (sc > 1) snprintf(base, sizeof base, "%s*%u", xr32n[idx], (unsigned)sc);
+                else        snprintf(base, sizeof base, "%s", xr32n[idx]);
+            }
+        } else {
+            snprintf(base, sizeof base, "%s", xr32n[m->rm]);
+        }
+        int32_t disp = 0;
+        bool has = false;
+        if (force_disp32 || m->mod == 2) {
+            disp = (int32_t)xr32(x);
+            has = true;
+        } else if (m->mod == 1) {
+            disp = (int8_t)xr8(x);
+            has = true;
+        }
+        if (!base[0]) {
+            snprintf(m->mem, sizeof m->mem, "[%08Xh]", (unsigned)(uint32_t)disp);
+        } else if (!has || disp == 0) {
+            snprintf(m->mem, sizeof m->mem, "[%s]", base);
+        } else if (disp > 0) {
+            snprintf(m->mem, sizeof m->mem, "[%s+%Xh]", base, (unsigned)disp);
+        } else {
+            snprintf(m->mem, sizeof m->mem, "[%s-%Xh]", base, (unsigned)(-(int64_t)disp));
+        }
+        return;
+    }
     if (m->mod == 0 && m->rm == 6) {
         uint16_t d = xr16(x);
         snprintf(m->mem, sizeof m->mem, "[%04Xh]", d);
@@ -426,14 +501,15 @@ static void xmr_str(xc_t *x, const xmr_t *m, bool byte, bool force_mem,
         if (!m->is_mem) x->err = true;
         snprintf(out, cap, "%s%s%s", tag ? tag : "", x->seg, m->mem);
     } else {
-        snprintf(out, cap, "%s", byte ? xr8n[m->rm] : xr16n[m->rm]);
+        snprintf(out, cap, "%s", byte ? xr8n[m->rm] : xrn(x, m->rm));
     }
 }
-static const char *xreg(uint8_t n, bool byte) {
-    return byte ? xr8n[n & 7u] : xr16n[n & 7u];
+static const char *xreg_c(const xc_t *x, uint8_t n, bool byte) {
+    return byte ? xr8n[n & 7u] : xrn(x, n);
 }
 static uint32_t xrel(const xc_t *x, int32_t rel) {
-    return (x->addr + x->pos + (uint32_t)rel) & 0xFFFFu;
+    uint32_t t = x->addr + x->pos + (uint32_t)rel;
+    return x->is32 ? t : (t & 0xFFFFu);
 }
 
 static bool dec_x87(xc_t *x, fdis_insn_t *o, uint8_t op) {
@@ -514,6 +590,10 @@ static bool dec_x87(xc_t *x, fdis_insn_t *o, uint8_t op) {
             set_text(o->text, sizeof o->text, "fnstsw ax");
             return true;
         }
+        if (op == 0xDA && m.reg == 5 && m.rm == 1) {
+            set_text(o->text, sizeof o->text, "fucompp");
+            return true;
+        }
         if (op == 0xDD) {
             const char *s = NULL;
             if (m.reg == 0) s = "ffree";
@@ -591,13 +671,14 @@ static bool dec_x87(xc_t *x, fdis_insn_t *o, uint8_t op) {
     return true;
 }
 
-static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
-                   fdis_insn_t *o) {
+static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
+                      fdis_insn_t *o, bool is32) {
     xc_t x;
     memset(&x, 0, sizeof x);
     x.p = p;
     x.n = n;
     x.addr = addr;
+    x.is32 = is32;
 
     for (int i = 0; i < 4; i++) {
         if (x.pos >= n) return false;
@@ -605,6 +686,9 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
         if (c == 0x26 || c == 0x2E || c == 0x36 || c == 0x3E) {
             snprintf(x.seg, sizeof x.seg, "%s:",
                      c == 0x26 ? "es" : c == 0x2E ? "cs" : c == 0x36 ? "ss" : "ds");
+            x.pos++;
+        } else if (c == 0x66 && is32) {
+            x.op16 = true;
             x.pos++;
         } else if (c == 0xF0) {
             xpre(&x, "lock ");
@@ -622,21 +706,21 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
     if (x.pos >= n) return false;
     uint8_t op = xr8(&x);
     xmr_t m;
-    char a[48], b[48];
+    char a[64], b[64], im[16];
 
     if (op <= 0x3D && (op & 7u) <= 5u) {
         unsigned grp = (op >> 3) & 7u;
         unsigned lo = op & 7u;
         bool byte = (lo == 0 || lo == 2 || lo == 4);
         const char *mn = xalu[grp];
-        const char *tag = byte ? "byte ptr " : "word ptr ";
+        const char *tag = xtag(&x, byte);
         if (lo <= 3) {
             xmr_read(&x, &m);
             if (lo == 0 || lo == 1) {
                 xmr_str(&x, &m, byte, false, tag, a, sizeof a);
-                snprintf(b, sizeof b, "%s", xreg(m.reg, byte));
+                snprintf(b, sizeof b, "%s", xreg_c(&x, m.reg, byte));
             } else {
-                snprintf(a, sizeof a, "%s", xreg(m.reg, byte));
+                snprintf(a, sizeof a, "%s", xreg_c(&x, m.reg, byte));
                 xmr_str(&x, &m, byte, false, tag, b, sizeof b);
             }
             xout(o, &x, "%s %s, %s", mn, a, b);
@@ -644,36 +728,40 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             unsigned v = xr8(&x);
             xout(o, &x, "%s al, %02Xh", mn, v);
         } else {
-            unsigned v = xr16(&x);
-            xout(o, &x, "%s ax, %04Xh", mn, v);
+            xfmt_imm(&x, xrimm(&x), im, sizeof im);
+            xout(o, &x, "%s %s, %s", mn, xrn(&x, 0), im);
         }
     } else if (op >= 0x40 && op <= 0x47) {
-        xout(o, &x, "inc %s", xr16n[op & 7u]);
+        xout(o, &x, "inc %s", xrn(&x, op & 7u));
     } else if (op >= 0x48 && op <= 0x4F) {
-        xout(o, &x, "dec %s", xr16n[op & 7u]);
+        xout(o, &x, "dec %s", xrn(&x, op & 7u));
     } else if (op >= 0x50 && op <= 0x57) {
-        xout(o, &x, "push %s", xr16n[op & 7u]);
+        xout(o, &x, "push %s", xrn(&x, op & 7u));
     } else if (op >= 0x58 && op <= 0x5F) {
-        xout(o, &x, "pop %s", xr16n[op & 7u]);
+        xout(o, &x, "pop %s", xrn(&x, op & 7u));
     } else if (op >= 0x70 && op <= 0x7F) {
         int8_t r = (int8_t)xr8(&x);
-        xout(o, &x, "%s %04Xh", xjcc[op & 15u], (unsigned)xrel(&x, r));
+        if (x.is32) xout(o, &x, "%s %08Xh", xjcc[op & 15u], (unsigned)xrel(&x, r));
+        else        xout(o, &x, "%s %04Xh", xjcc[op & 15u], (unsigned)xrel(&x, r));
     } else if (op >= 0x90 && op <= 0x97) {
         if (op == 0x90) xout(o, &x, "nop");
-        else xout(o, &x, "xchg ax, %s", xr16n[op & 7u]);
+        else xout(o, &x, "xchg %s, %s", xrn(&x, 0), xrn(&x, op & 7u));
     } else if (op >= 0xA0 && op <= 0xA3) {
-        unsigned v = xr16(&x);
-        const char *tag = (op == 0xA0 || op == 0xA2) ? "byte ptr " : "word ptr ";
-        if (op == 0xA0) xout(o, &x, "mov al, %s%s[%04Xh]", tag, x.seg, v);
-        else if (op == 0xA1) xout(o, &x, "mov ax, %s%s[%04Xh]", tag, x.seg, v);
-        else if (op == 0xA2) xout(o, &x, "mov %s%s[%04Xh], al", tag, x.seg, v);
-        else xout(o, &x, "mov %s%s[%04Xh], ax", tag, x.seg, v);
+        uint32_t v = x.is32 ? xr32(&x) : (uint32_t)xr16(&x);
+        const char *tag = xtag(&x, (op == 0xA0 || op == 0xA2));
+        const char *af = x.is32 ? "%08Xh" : "%04Xh";
+        char abuf[24];
+        snprintf(abuf, sizeof abuf, af, (unsigned)v);
+        if (op == 0xA0) xout(o, &x, "mov al, %s%s[%s]", tag, x.seg, abuf);
+        else if (op == 0xA1) xout(o, &x, "mov %s, %s%s[%s]", xrn(&x, 0), tag, x.seg, abuf);
+        else if (op == 0xA2) xout(o, &x, "mov %s%s[%s], al", tag, x.seg, abuf);
+        else xout(o, &x, "mov %s%s[%s], %s", tag, x.seg, abuf, xrn(&x, 0));
     } else if (op >= 0xB0 && op <= 0xB7) {
         unsigned v = xr8(&x);
         xout(o, &x, "mov %s, %02Xh", xr8n[op & 7u], v);
     } else if (op >= 0xB8 && op <= 0xBF) {
-        unsigned v = xr16(&x);
-        xout(o, &x, "mov %s, %04Xh", xr16n[op & 7u], v);
+        xfmt_imm(&x, xrimm(&x), im, sizeof im);
+        xout(o, &x, "mov %s, %s", xrn(&x, op & 7u), im);
     } else if (op >= 0xD8 && op <= 0xDF) {
         if (!dec_x87(&x, o, op)) return false;
         o->len = (uint8_t)x.pos;
@@ -681,7 +769,9 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
     } else if (op >= 0xE0 && op <= 0xE3) {
         int8_t r = (int8_t)xr8(&x);
         static const char *const lp[4] = {"loopne", "loope", "loop", "jcxz"};
-        xout(o, &x, "%s %04Xh", lp[op & 3u], (unsigned)xrel(&x, r));
+        const char *mn = (op == 0xE3 && x.is32) ? "jecxz" : lp[op & 3u];
+        if (x.is32) xout(o, &x, "%s %08Xh", mn, (unsigned)xrel(&x, r));
+        else        xout(o, &x, "%s %04Xh", mn, (unsigned)xrel(&x, r));
     } else {
         switch (op) {
         case 0x06: xout(o, &x, "push es"); break;
@@ -705,12 +795,31 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
                 xmr_read(&x, &m);
                 xmr_str(&x, &m, false, false, "word ptr ", b, sizeof b);
                 xout(o, &x, "%s %s, %s", (op2 == 0x02) ? "lar" : "lsl",
-                     xr16n[m.reg], b);
+                     xrn(&x, m.reg), b);
             } else if (op2 == 0x06) {
                 xout(o, &x, "clts");
             } else if (op2 >= 0x80 && op2 <= 0x8F) {
-                uint16_t r = xr16(&x);
-                xout(o, &x, "%s %04Xh", xjcc[op2 & 15u], (unsigned)xrel(&x, (int16_t)r));
+                int32_t r = x.is32 ? (int32_t)xr32(&x) : (int32_t)(int16_t)xr16(&x);
+                if (x.is32) xout(o, &x, "%s %08Xh", xjcc[op2 & 15u], (unsigned)xrel(&x, r));
+                else        xout(o, &x, "%s %04Xh", xjcc[op2 & 15u], (unsigned)xrel(&x, r));
+            } else if (op2 >= 0x90 && op2 <= 0x9F) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, true, false, "byte ptr ", a, sizeof a);
+                xout(o, &x, "%s %s", xsetcc[op2 & 15u], a);
+            } else if (op2 == 0xAF) {
+                xmr_read(&x, &m);
+                xmr_str(&x, &m, false, false, xtag(&x, false), b, sizeof b);
+                xout(o, &x, "imul %s, %s", xrn(&x, m.reg), b);
+            } else if (op2 == 0xB6 || op2 == 0xB7 || op2 == 0xBE || op2 == 0xBF) {
+                bool is_byte = (op2 == 0xB6 || op2 == 0xBE);
+                bool is_sx = (op2 == 0xBE || op2 == 0xBF);
+                xmr_read(&x, &m);
+                if (m.is_mem) {
+                    snprintf(b, sizeof b, "%s%s%s", is_byte ? "byte ptr " : "word ptr ", x.seg, m.mem);
+                } else {
+                    snprintf(b, sizeof b, "%s", is_byte ? xr8n[m.rm] : xr16n[m.rm]);
+                }
+                xout(o, &x, "%s %s, %s", is_sx ? "movsx" : "movzx", xrn(&x, m.reg), b);
             } else {
                 return false;
             }
@@ -737,14 +846,15 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             xout(o, &x, "arpl %s, %s", a, xr16n[m.reg]);
             break;
         case 0x68: {
-            unsigned v = xr16(&x);
-            xout(o, &x, "push %04Xh", v);
+            xfmt_imm(&x, xrimm(&x), im, sizeof im);
+            xout(o, &x, "push %s", im);
             break;
         }
         case 0x69:
             xmr_read(&x, &m);
-            xmr_str(&x, &m, false, false, "word ptr ", b, sizeof b);
-            xout(o, &x, "imul %s, %s, %04Xh", xr16n[m.reg], b, xr16(&x));
+            xmr_str(&x, &m, false, false, xtag(&x, false), b, sizeof b);
+            xfmt_imm(&x, xrimm(&x), im, sizeof im);
+            xout(o, &x, "imul %s, %s, %s", xrn(&x, m.reg), b, im);
             break;
         case 0x6A: {
             unsigned v = xr8(&x);
@@ -753,25 +863,26 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
         }
         case 0x6B:
             xmr_read(&x, &m);
-            xmr_str(&x, &m, false, false, "word ptr ", b, sizeof b);
-            xout(o, &x, "imul %s, %s, %02Xh", xr16n[m.reg], b, xr8(&x));
+            xmr_str(&x, &m, false, false, xtag(&x, false), b, sizeof b);
+            xout(o, &x, "imul %s, %s, %02Xh", xrn(&x, m.reg), b, xr8(&x));
             break;
         case 0x6C: xout(o, &x, "insb"); break;
-        case 0x6D: xout(o, &x, "insw"); break;
+        case 0x6D: xout(o, &x, x_w32(&x) ? "insd" : "insw"); break;
         case 0x6E: xout(o, &x, "outsb"); break;
-        case 0x6F: xout(o, &x, "outsw"); break;
+        case 0x6F: xout(o, &x, x_w32(&x) ? "outsd" : "outsw"); break;
         case 0x80:
         case 0x81:
         case 0x82:
         case 0x83: {
             xmr_read(&x, &m);
             bool byte = (op == 0x80 || op == 0x82);
-            const char *tag = byte ? "byte ptr " : "word ptr ";
+            const char *tag = xtag(&x, byte);
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
-            unsigned v = byte ? xr8(&x) : (op == 0x81 ? xr16(&x) : xr8(&x));
-            if (byte) xout(o, &x, "%s %s, %02Xh", xalu[m.reg], a, v);
-            else if (op == 0x81) xout(o, &x, "%s %s, %04Xh", xalu[m.reg], a, v);
-            else xout(o, &x, "%s %s, %02Xh", xalu[m.reg], a, v);
+            if (byte) xout(o, &x, "%s %s, %02Xh", xalu[m.reg], a, xr8(&x));
+            else if (op == 0x81) {
+                xfmt_imm(&x, xrimm(&x), im, sizeof im);
+                xout(o, &x, "%s %s, %s", xalu[m.reg], a, im);
+            } else xout(o, &x, "%s %s, %02Xh", xalu[m.reg], a, xr8(&x));
             break;
         }
         case 0x84:
@@ -783,17 +894,17 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
         case 0x8A:
         case 0x8B: {
             bool byte = ((op & 1u) == 0);
-            const char *tag = byte ? "byte ptr " : "word ptr ";
+            const char *tag = xtag(&x, byte);
             xmr_read(&x, &m);
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
             if (op == 0x84 || op == 0x85)
-                xout(o, &x, "test %s, %s", a, xreg(m.reg, byte));
+                xout(o, &x, "test %s, %s", a, xreg_c(&x, m.reg, byte));
             else if (op == 0x86 || op == 0x87)
-                xout(o, &x, "xchg %s, %s", a, xreg(m.reg, byte));
+                xout(o, &x, "xchg %s, %s", a, xreg_c(&x, m.reg, byte));
             else if (op == 0x88 || op == 0x89)
-                xout(o, &x, "mov %s, %s", a, xreg(m.reg, byte));
+                xout(o, &x, "mov %s, %s", a, xreg_c(&x, m.reg, byte));
             else
-                xout(o, &x, "mov %s, %s", xreg(m.reg, byte), a);
+                xout(o, &x, "mov %s, %s", xreg_c(&x, m.reg, byte), a);
             break;
         }
         case 0x8C:
@@ -804,8 +915,8 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             break;
         case 0x8D:
             xmr_read(&x, &m);
-            xmr_str(&x, &m, false, true, "word ptr ", a, sizeof a);
-            xout(o, &x, "lea %s, %s", xr16n[m.reg], a);
+            xmr_str(&x, &m, false, true, xtag(&x, false), a, sizeof a);
+            xout(o, &x, "lea %s, %s", xrn(&x, m.reg), a);
             break;
         case 0x8E:
             xmr_read(&x, &m);
@@ -816,11 +927,11 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
         case 0x8F:
             xmr_read(&x, &m);
             if (m.reg != 0u) return false;
-            xmr_str(&x, &m, false, false, "word ptr ", a, sizeof a);
+            xmr_str(&x, &m, false, false, xtag(&x, false), a, sizeof a);
             xout(o, &x, "pop %s", a);
             break;
-        case 0x98: xout(o, &x, "cbw"); break;
-        case 0x99: xout(o, &x, "cwd"); break;
+        case 0x98: xout(o, &x, x_w32(&x) ? "cwde" : "cbw"); break;
+        case 0x99: xout(o, &x, x_w32(&x) ? "cdq" : "cwd"); break;
         case 0x9A: {
             unsigned off = xr16(&x), seg = xr16(&x);
             xout(o, &x, "call %04Xh:%04Xh", seg, off);
@@ -856,7 +967,7 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             xmr_read(&x, &m);
             if (m.reg == 6u) return false;
             bool byte = (op == 0xC0);
-            const char *tag = byte ? "byte ptr " : "word ptr ";
+            const char *tag = xtag(&x, byte);
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
             unsigned v = xr8(&x);
             xout(o, &x, "%s %s, %02Xh", xsh[m.reg], a, v);
@@ -873,18 +984,20 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             xmr_read(&x, &m);
             xmr_str(&x, &m, false, true, "dword ptr ", a, sizeof a);
             xout(o, &x, "%s %s, %s", (op == 0xC4) ? "les" : "lds",
-                 xr16n[m.reg], a);
+                 xrn(&x, m.reg), a);
             break;
         case 0xC6:
         case 0xC7: {
             xmr_read(&x, &m);
             if (m.reg != 0u) return false;
             bool byte = (op == 0xC6);
-            const char *tag = byte ? "byte ptr " : "word ptr ";
+            const char *tag = xtag(&x, byte);
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
-            unsigned v = byte ? xr8(&x) : xr16(&x);
-            if (byte) xout(o, &x, "mov %s, %02Xh", a, v);
-            else xout(o, &x, "mov %s, %04Xh", a, v);
+            if (byte) xout(o, &x, "mov %s, %02Xh", a, xr8(&x));
+            else {
+                xfmt_imm(&x, xrimm(&x), im, sizeof im);
+                xout(o, &x, "mov %s, %s", a, im);
+            }
             break;
         }
         case 0xC8: {
@@ -914,7 +1027,7 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             xmr_read(&x, &m);
             if (m.reg == 6u) return false;
             bool byte = ((op & 1u) == 0);
-            const char *tag = byte ? "byte ptr " : "word ptr ";
+            const char *tag = xtag(&x, byte);
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
             if (op == 0xD0 || op == 0xD1)
                 xout(o, &x, "%s %s, 1", xsh[m.reg], a);
@@ -956,13 +1069,15 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             break;
         }
         case 0xE8: {
-            uint16_t r = xr16(&x);
-            xout(o, &x, "call %04Xh", (unsigned)xrel(&x, (int16_t)r));
+            int32_t r = x.is32 ? (int32_t)xr32(&x) : (int32_t)(int16_t)xr16(&x);
+            if (x.is32) xout(o, &x, "call %08Xh", (unsigned)xrel(&x, r));
+            else        xout(o, &x, "call %04Xh", (unsigned)xrel(&x, r));
             break;
         }
         case 0xE9: {
-            uint16_t r = xr16(&x);
-            xout(o, &x, "jmp %04Xh", (unsigned)xrel(&x, (int16_t)r));
+            int32_t r = x.is32 ? (int32_t)xr32(&x) : (int32_t)(int16_t)xr16(&x);
+            if (x.is32) xout(o, &x, "jmp %08Xh", (unsigned)xrel(&x, r));
+            else        xout(o, &x, "jmp %04Xh", (unsigned)xrel(&x, r));
             break;
         }
         case 0xEA: {
@@ -972,26 +1087,29 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
         }
         case 0xEB: {
             int8_t r = (int8_t)xr8(&x);
-            xout(o, &x, "jmp %04Xh", (unsigned)xrel(&x, r));
+            if (x.is32) xout(o, &x, "jmp %08Xh", (unsigned)xrel(&x, r));
+            else        xout(o, &x, "jmp %04Xh", (unsigned)xrel(&x, r));
             break;
         }
         case 0xEC: xout(o, &x, "in al, dx"); break;
-        case 0xED: xout(o, &x, "in ax, dx"); break;
+        case 0xED: xout(o, &x, "in %s, dx", xrn(&x, 0)); break;
         case 0xEE: xout(o, &x, "out dx, al"); break;
-        case 0xEF: xout(o, &x, "out dx, ax"); break;
+        case 0xEF: xout(o, &x, "out dx, %s", xrn(&x, 0)); break;
         case 0xF4: xout(o, &x, "hlt"); break;
         case 0xF5: xout(o, &x, "cmc"); break;
         case 0xF6:
         case 0xF7: {
             bool byte = (op == 0xF6);
             xmr_read(&x, &m);
-            const char *tag = byte ? "byte ptr " : "word ptr ";
+            const char *tag = xtag(&x, byte);
             if (m.reg == 1u) return false;
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
             if (m.reg == 0u) {
-                unsigned v = byte ? xr8(&x) : xr16(&x);
-                if (byte) xout(o, &x, "test %s, %02Xh", a, v);
-                else xout(o, &x, "test %s, %04Xh", a, v);
+                if (byte) xout(o, &x, "test %s, %02Xh", a, xr8(&x));
+                else {
+                    xfmt_imm(&x, xrimm(&x), im, sizeof im);
+                    xout(o, &x, "test %s, %s", a, im);
+                }
             } else {
                 static const char *const g3[8] = {
                     "test", "test", "not", "neg", "mul", "imul", "div", "idiv"
@@ -1012,7 +1130,7 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
             xmr_read(&x, &m);
             const char *tag =
                 byte ? "byte ptr "
-                     : ((m.reg == 3u || m.reg == 5u) ? "dword ptr " : "word ptr ");
+                     : ((m.reg == 3u || m.reg == 5u) ? "dword ptr " : xtag(&x, false));
             xmr_str(&x, &m, byte, false, tag, a, sizeof a);
             if (m.reg == 0) xout(o, &x, "inc %s", a);
             else if (m.reg == 1) xout(o, &x, "dec %s", a);
@@ -1034,6 +1152,12 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr,
     if (x.err) return false;
     o->len = (uint8_t)x.pos;
     return true;
+}
+static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o) {
+    return decx86_ex(p, n, addr, o, false);
+}
+static bool deci386(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o) {
+    return decx86_ex(p, n, addr, o, true);
 }
 
 // ---- ARMv8-M / Cortex-M33（Thumb / Thumb-2 の整数命令）----
@@ -3737,6 +3861,7 @@ const char *fdis_cpu_label(fdis_cpu_t cpu) {
     switch (cpu) {
     case FDIS_M33: return "M33";
     case FDIS_X86: return "x86";
+    case FDIS_I386: return "i386";
     case FDIS_6502: return "6502";
     case FDIS_Z80: return "Z80";
     case FDIS_68000: return "68000";
@@ -3827,6 +3952,13 @@ bool fdis_decode(fdis_cpu_t cpu, const uint8_t *p, uint32_t n, uint32_t addr,
     if (cpu == FDIS_S370) return decs370(p, n, addr, out);
     if (cpu == FDIS_X86) {
         if (!decx86(p, n, addr, out)) {
+            out->len = 1;
+            snprintf(out->text, sizeof out->text, ".byte $%02X", p[0]);
+        }
+        return true;
+    }
+    if (cpu == FDIS_I386) {
+        if (!deci386(p, n, addr, out)) {
             out->len = 1;
             snprintf(out->text, sizeof out->text, ".byte $%02X", p[0]);
         }

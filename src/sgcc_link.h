@@ -58,7 +58,8 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 // システムの <elf.h> に頼らず、必要な ELF32 の形だけを自前で書く/読む。
 #define SGCC_ELF_MACHINE_6502 0x6502u
 #define SGCC_ELF_MACHINE_M33 40u    // EM_ARM (ELF の ARM は Thumb 混在)
-#define SGCC_ELF_MACHINE_X86 3u     // EM_386（16 ビット DOS コードを e_flags で区別）
+#define SGCC_ELF_MACHINE_X86 3u     // EM_386（16 ビット DOS と 32 ビット i386 を e_flags で区別）
+#define SGCC_ELF_I386_32BIT 0x10000u // EM_386 の e_flags: 1 なら 32 ビット i386（0 は 16 ビット x86）
 #define SGCC_ELF_MACHINE_Z80 220u   // EM_Z80
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
 #define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
@@ -169,5 +170,13 @@ typedef struct {
 } sgcc_h10_link_hooks_t;
 extern const sgcc_h10_link_hooks_t g_sgcc_h10_link_hooks;
 void sgcc_h10_register_link_hooks(const sgcc_h10_link_hooks_t *hooks);
+
+// i386 リンカ実行時オブジェクト生成フック（target_i386.c が提供）
+typedef bool (*sgcc_i386_rt_hook_fn)(bool has_fpu, bool flat_mode,
+                                     const char *const *need_syms, int n_need,
+                                     uint8_t **out, uint32_t *out_len,
+                                     sgcc_diag_t *diag);
+sgcc_i386_rt_hook_fn sgcc_i386_get_rt_hook(void);
+void sgcc_i386_register_rt_hook(sgcc_i386_rt_hook_fn fn);
 
 #endif

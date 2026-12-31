@@ -38,8 +38,9 @@ typedef struct {
     const char *out_path;
     const char *app_name;
     const char *cpu_name;   // x86 の世代（8086 / 186 / 286）
-    const char *fpu_name;   // x86 の FPU（none / 8087 / 287）
+    const char *fpu_name;   // x86 / i386 の FPU（none / 8087 / 287 / 387）
     const char *model_name; // x86 メモリモデル（tiny / small / compact / medium / large / huge）
+    const char *fmt_name;   // --fmt=<name>（flat / vagc 等）
     const char *inc_dirs[SGCC_MAX_INCS];
     int n_incs;
     const char *defines[SGCC_MAX_DEFS];
@@ -96,6 +97,9 @@ extern const sgcc_target_t g_sgcc_target_m33;
 extern const sgcc_target_t g_sgcc_target_x86;
 extern const sgcc_target_t g_sgcc_target_x86_exe;
 extern const sgcc_target_t g_sgcc_target_x86_ne;
+extern const sgcc_target_t g_sgcc_target_i386;
+extern const sgcc_target_t g_sgcc_target_i386_pe;
+extern const sgcc_target_t g_sgcc_target_i386_dos32;
 extern const sgcc_target_t g_sgcc_target_6502;
 extern const sgcc_target_t g_sgcc_target_z80;
 extern const sgcc_target_t g_sgcc_target_68000;
@@ -111,6 +115,11 @@ extern const sgcc_target_t g_sgcc_target_hitac10;
 bool sgcc_target_is_x86(const sgcc_target_t *t);
 bool sgcc_target_is_x86_exe(const sgcc_target_t *t);
 bool sgcc_target_is_x86_ne(const sgcc_target_t *t);
+bool sgcc_x86_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts);
+bool sgcc_target_is_i386(const sgcc_target_t *t);
+bool sgcc_target_is_i386_pe(const sgcc_target_t *t);
+bool sgcc_target_is_i386_dos32(const sgcc_target_t *t);
+bool sgcc_i386_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts);
 const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt,
                                             const sgcc_opts_t *opts,
                                             sgcc_diag_t *diag);
@@ -167,7 +176,8 @@ struct sgcc_type {
     sgcc_type_t **param_tys;
     int n_params;
     bool is_variadic;
-    bool is_pascal; // Win16 FAR PASCAL 呼び出し規約（左→右積み、callee 掃除）
+    bool is_pascal;  // Win16 FAR PASCAL 呼び出し規約（左→右積み、callee 掃除）
+    bool is_stdcall; // Win32 __stdcall 呼び出し規約（右→左積み、callee 掃除）
     bool has_proto; // 仮引数の並びを読んだ（`()` だけの古い形は false）
     bool is_incomplete;
     bool is_vla;              // 可変長配列（C99 6.7.5.2）
@@ -327,15 +337,18 @@ struct sgcc_obj {
     bool cg_skip;
     int cg_uses, cg_w, cg_lo, cg_hi;
     char *section; // __attribute__((section("..."))) の入力セクション名（NULL なら既定）
-    uint8_t win16_flags; // SGCC_W16_* (x86-ne Win16 FAR PASCAL / CALLBACK / EXPORT / IMPORT)
+    uint8_t win16_flags; // SGCC_W16_* / SGCC_W32_* (Win16 NE / Win32 PE 属性)
     uint16_t import_ord; // Win16 NE import ordinal
-    char *import_mod;    // Win16 NE import module name (e.g. "KERNEL", "USER", "GDI")
+    char *import_mod;    // Win16 NE / Win32 PE import module name (e.g. "KERNEL", "KERNEL32.dll")
+    char *import_sym;    // Win32 PE import symbol name (e.g. "ExitProcess")
 };
 
 #define SGCC_W16_PASCAL   0x01u
 #define SGCC_W16_CALLBACK 0x02u
 #define SGCC_W16_EXPORT   0x04u
 #define SGCC_W16_IMPORT   0x08u
+#define SGCC_W32_STDCALL  0x10u
+#define SGCC_W32_IMPORT   0x20u
 
 // 1 万個を越えるので、並びを詰めてある（32 ビットで 104 バイト）
 struct sgcc_node {
@@ -389,6 +402,7 @@ struct sgcc_unit {
     bool to_object;            // -c の出力
     unsigned libc_want;        // -c で使う libc の組（sgcc_libc_ref。bit0 ヒープ、bit1 ファイル）
     bool sys_stdio;            // 標準ヘッダの FILE つき <stdio.h> を読んだ
+    bool x86_hw_fp;            // x86 --fpu=8087|287: float/double はハードウェア x87 で扱う
 };
 
 // ---- 型ヘルパ (sgcc_type.c) ----
@@ -487,6 +501,7 @@ bool sgcc_fits8(const sgcc_node_t *n);
 int sgcc_nparams(const sgcc_obj_t *fn);
 
 // ---- パーサ (sgcc_parse.c) ----
+void sgcc_parse_set_hw_fp(bool on);
 sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *tgt,
                         sgcc_diag_t *diag);
 // src は free する

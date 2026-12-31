@@ -19,7 +19,7 @@ INC_DIR = os.path.join(REPO, "sdk", "sgx", "include")
 SRCS = [
     os.path.join(SGCC_DIR, f) for f in (
         "sgcc_main.c", "sgcc_pp.c", "sgcc_lex.c", "sgcc_type.c",
-        "sgcc_parse.c", "sgcc_soft.c", "sgcc_target.c", "sgcc_link.c", "target_m33.c", "target_x86.c", "target_6502.c", "target_z80.c", "target_68000.c", "target_cray1.c", "target_agc.c", "target_s370.c", "target_hitac10.c", "cray1/cray1_asm.c",
+        "sgcc_parse.c", "sgcc_soft.c", "sgcc_target.c", "sgcc_link.c", "target_m33.c", "target_x86.c", "target_i386.c", "target_6502.c", "target_z80.c", "target_68000.c", "target_cray1.c", "target_agc.c", "target_s370.c", "target_hitac10.c", "cray1/cray1_asm.c",
         "disasm/fdisasm.c",
     )
 ]

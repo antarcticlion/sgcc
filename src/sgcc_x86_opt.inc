@@ -1664,8 +1664,31 @@ static void ox_relax(x86_ctx_t *c, uint32_t start) {
     free(old);
 }
 
+static bool ox_node_has_fp(const sgcc_node_t *n) {
+    if (!n) return false;
+    if (ty_is_fp(n->ty)) return true;
+    if (n->var && ty_is_fp(n->var->ty)) return true;
+    if (ox_node_has_fp(n->lhs) || ox_node_has_fp(n->rhs) ||
+        ox_node_has_fp(n->cond) || ox_node_has_fp(n->then_br) ||
+        ox_node_has_fp(n->else_br) || ox_node_has_fp(n->init) ||
+        ox_node_has_fp(n->inc)) return true;
+    for (const sgcc_node_t *s = n->body; s; s = s->next)
+        if (ox_node_has_fp(s)) return true;
+    for (const sgcc_node_t *a = n->args; a; a = a->next)
+        if (ox_node_has_fp(a)) return true;
+    return false;
+}
+
 static bool ox_function(x86_ctx_t *c, sgcc_obj_t *fn) {
     xbuf_t *b = &c->code;
+    if (x86_fpu_on(c)) {
+        if (fn->ty && ty_is_fp(fn->ty->ret_ty)) return false;
+        for (const sgcc_obj_t *p = fn->params; p; p = p->next)
+            if (ty_is_fp(p->ty)) return false;
+        for (const sgcc_obj_t *l = fn->locals; l; l = l->next)
+            if (ty_is_fp(l->ty)) return false;
+        if (ox_node_has_fp(fn->body)) return false;
+    }
     ox_scan_t s = {false, false};
     for (sgcc_obj_t *l = fn->locals; l != NULL; l = l->next) l->cg_uses = 0;
     ox_scan(fn->body, &s);

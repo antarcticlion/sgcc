@@ -2,6 +2,7 @@
 // Build: gcc -O1 -I../sgnano/apps/lib/cpu tests/hwtest/run_ne.c ../sgnano/apps/lib/cpu/cpu8086.c -o run_ne
 // Usage: run_ne <file.exe|file.dll> [--call <EXPORT_NAME> [arg16 ...]]
 #include "cpu8086.h"
+#include "x87_emu.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,6 +20,12 @@ static void wr(void *ctx, uint32_t a, uint8_t v) { (void)ctx; ram[a & 0xFFFFFu] 
 #define CB_RET_IP 0xFFF0u
 #define DLL_RET_IP 0xFFE0u
 #define LIN(seg, off) ((((uint32_t)(seg) << 4) + (uint32_t)(off)) & 0xFFFFFu)
+
+static inline void set_sreg(cpu8086_t *c, int sr, uint16_t v) {
+    c->sregs[sr] = v;
+    c->seg_base[sr] = (uint32_t)v << 4;
+    c->seg_limit[sr] = 0xFFFFu;
+}
 
 static uint16_t mem_r16(uint16_t seg, uint16_t off) {
     uint32_t a = LIN(seg, off);
@@ -179,7 +186,7 @@ static void api_retf(cpu8086_t *c, uint16_t arg_bytes) {
     uint16_t rcs = mem_r16(c->sregs[CPU8086_SS], (uint16_t)(c->regs[CPU8086_SP] + 2u));
     c->regs[CPU8086_SP] = (uint16_t)(c->regs[CPU8086_SP] + 4u + arg_bytes);
     c->ip = rip;
-    c->sregs[CPU8086_CS] = rcs;
+    set_sreg(c, CPU8086_CS, rcs);
 }
 
 static bool dispatch_api(cpu8086_t *c, const api_stub_t *st, uint16_t ne_stack) {
@@ -323,7 +330,7 @@ static bool dispatch_api(cpu8086_t *c, const api_stub_t *st, uint16_t ne_stack) 
             c->regs[CPU8086_DX] = 1u; // SW_SHOWNORMAL
             c->regs[CPU8086_DI] = 0x0001u; // hInstance
             c->regs[CPU8086_SI] = 0x0000u; // hPrevInstance
-            c->sregs[CPU8086_ES] = g_dgroup_para;
+            set_sreg(c, CPU8086_ES, g_dgroup_para);
             c->regs[CPU8086_BX] = g_cmdline_off;
             api_retf(c, 0);
             return true;
@@ -460,7 +467,7 @@ static bool dispatch_api(cpu8086_t *c, const api_stub_t *st, uint16_t ne_stack) 
             g_cb_saved_ds = c->sregs[CPU8086_DS];
             g_in_cb = true;
             // Scramble DS to verify CALLBACK prologue loads DGROUP and epilogue restores DS!
-            c->sregs[CPU8086_DS] = 0x0500u;
+            set_sreg(c, CPU8086_DS, 0x0500u);
             // Push WndProc(hwnd, msg, wp, lp) in Win16 FAR PASCAL order (left-to-right)
             push16(c, hwnd);
             push16(c, msg);
@@ -470,7 +477,7 @@ static bool dispatch_api(cpu8086_t *c, const api_stub_t *st, uint16_t ne_stack) 
             // Return trampoline at API_SEG:CB_RET_IP
             push16(c, API_SEG);
             push16(c, CB_RET_IP);
-            c->sregs[CPU8086_CS] = g_wndproc_seg;
+            set_sreg(c, CPU8086_CS, g_wndproc_seg);
             c->ip = g_wndproc_off;
             return true;
         }
@@ -591,17 +598,26 @@ static bool lookup_ne_export(const uint8_t *img, size_t len, uint32_t lfanew,
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: run_ne <file.exe|file.dll> [--call NAME [args...]]\n"); return 2; }
     const char *call_export = NULL;
+    x87_mode_t fpu_mode = X87_MODE_287;
+    const char *path = NULL;
     uint16_t call_args[8];
     int n_call_args = 0;
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--call") == 0 && i + 1 < argc) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--8087") == 0 || strcmp(argv[i], "--fpu=8087") == 0) {
+            fpu_mode = X87_MODE_8087;
+        } else if (strcmp(argv[i], "--287") == 0 || strcmp(argv[i], "--fpu=287") == 0) {
+            fpu_mode = X87_MODE_287;
+        } else if (strcmp(argv[i], "--call") == 0 && i + 1 < argc) {
             call_export = argv[++i];
+        } else if (!path) {
+            path = argv[i];
         } else if (call_export && n_call_args < 8) {
             call_args[n_call_args++] = (uint16_t)strtol(argv[i], NULL, 0);
         }
     }
+    if (!path) { fprintf(stderr, "usage: run_ne [--8087|--287] <file.exe|file.dll> [--call NAME [args...]]\n"); return 2; }
 
-    FILE *fp = fopen(argv[1], "rb");
+    FILE *fp = fopen(path, "rb");
     if (!fp) { perror("fopen"); return 2; }
     static uint8_t img[1024 * 1024];
     size_t n = fread(img, 1, sizeof img, fp);
@@ -755,9 +771,12 @@ int main(int argc, char **argv) {
         }
     }
 
-    // Initialize CPU
+    // Initialize CPU & x87 FPU
     cpu8086_t c;
-    cpu8086_init(&c, rd, wr, NULL);
+    x87_t fpu;
+    if (fpu_mode == X87_MODE_8087) cpu8086_init(&c, rd, wr, NULL);
+    else cpu80286_init(&c, rd, wr, NULL);
+    x87_init(&fpu, fpu_mode);
     ram[0x21 * 4 + 0] = 0; ram[0x21 * 4 + 1] = 0;
     ram[0x21 * 4 + 2] = (uint8_t)(INT21_SEG & 0xFF);
     ram[0x21 * 4 + 3] = (uint8_t)(INT21_SEG >> 8);
@@ -769,9 +788,9 @@ int main(int argc, char **argv) {
     }
     uint16_t init_ss = (ne_ss >= 1 && ne_ss <= ne_cseg) ? seg_para[ne_ss] : g_dgroup_para;
     uint16_t init_sp = ne_sp ? ne_sp : dgroup_sp;
-    c.sregs[CPU8086_DS] = g_dgroup_para;
-    c.sregs[CPU8086_ES] = g_dgroup_para;
-    c.sregs[CPU8086_SS] = init_ss;
+    set_sreg(&c, CPU8086_DS, g_dgroup_para);
+    set_sreg(&c, CPU8086_ES, g_dgroup_para);
+    set_sreg(&c, CPU8086_SS, init_ss);
     c.regs[CPU8086_SP]  = init_sp;
 
     bool dll_stage_export = false;
@@ -792,10 +811,10 @@ int main(int argc, char **argv) {
         c.regs[CPU8086_SI] = g_cmdline_off;
         push16(&c, API_SEG);
         push16(&c, DLL_RET_IP);
-        c.sregs[CPU8086_CS] = seg_para[ne_cs];
+        set_sreg(&c, CPU8086_CS, seg_para[ne_cs]);
         c.ip = ne_ip;
     } else {
-        c.sregs[CPU8086_CS] = seg_para[ne_cs];
+        set_sreg(&c, CPU8086_CS, seg_para[ne_cs]);
         c.ip = ne_ip;
     }
 
@@ -808,8 +827,8 @@ int main(int argc, char **argv) {
                             (unsigned)c.sregs[CPU8086_DS]);
                     return 3;
                 }
-                c.sregs[CPU8086_DS] = g_cb_saved_ds;
-                c.sregs[CPU8086_CS] = g_cb_ret_cs;
+                set_sreg(&c, CPU8086_DS, g_cb_saved_ds);
+                set_sreg(&c, CPU8086_CS, g_cb_ret_cs);
                 c.ip = g_cb_ret_ip;
                 continue;
             }
@@ -824,7 +843,7 @@ int main(int argc, char **argv) {
                     for (int i = 0; i < n_call_args; i++) push16(&c, call_args[i]);
                     push16(&c, API_SEG);
                     push16(&c, DLL_RET_IP);
-                    c.sregs[CPU8086_CS] = seg_para[exp_seg];
+                    set_sreg(&c, CPU8086_CS, seg_para[exp_seg]);
                     c.ip = exp_off;
                     continue;
                 }
@@ -855,6 +874,14 @@ int main(int argc, char **argv) {
             }
             default: break;
             }
+        }
+        if (x87_try_step(&fpu, &c, ram)) {
+            if (fpu.fault) {
+                fprintf(stderr, "run_ne: x87 fault at %04X:%04X: %s\n",
+                        (unsigned)c.sregs[CPU8086_CS], (unsigned)c.ip, fpu.fault_msg);
+                return 125;
+            }
+            continue;
         }
         (void)cpu8086_step(&c);
         if (c.halted) break;

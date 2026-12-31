@@ -2,6 +2,7 @@
 // ビルド: gcc -O1 run_mz.c cpu8086.c -o run_mz   （cpu8086.{c,h} は sgnano の apps/lib/cpu）
 // 使い方: run_mz file.exe|file.com  → 標準出力へ出力し、終了コードで終わる
 #include "cpu8086.h"
+#include "x87_emu.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,9 +16,25 @@ static void wr(void *ctx, uint32_t a, uint8_t v) { (void)ctx; ram[a & 0xFFFFFu] 
 #define STUB_SEG 0xF000u
 #define LIN(seg, off) ((((uint32_t)(seg) << 4) + (uint32_t)(off)) & 0xFFFFFu)
 
+static inline void set_sreg(cpu8086_t *c, int sr, uint16_t v) {
+    c->sregs[sr] = v;
+    c->seg_base[sr] = (uint32_t)v << 4;
+    c->seg_limit[sr] = 0xFFFFu;
+}
+
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: run_mz <file.exe|file.com>\n"); return 2; }
-    FILE *fp = fopen(argv[1], "rb");
+    x87_mode_t fpu_mode = X87_MODE_287;
+    const char *path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--8087") == 0 || strcmp(argv[i], "--fpu=8087") == 0)
+            fpu_mode = X87_MODE_8087;
+        else if (strcmp(argv[i], "--287") == 0 || strcmp(argv[i], "--fpu=287") == 0)
+            fpu_mode = X87_MODE_287;
+        else if (!path)
+            path = argv[i];
+    }
+    if (!path) { fprintf(stderr, "usage: run_mz [--8087|--287] <file.exe|file.com>\n"); return 2; }
+    FILE *fp = fopen(path, "rb");
     if (!fp) { perror("fopen"); return 2; }
     static uint8_t img[1024 * 1024];
     size_t n = fread(img, 1, sizeof img, fp);
@@ -25,7 +42,10 @@ int main(int argc, char **argv) {
 
     const uint16_t psp = 0x0800;
     cpu8086_t c;
-    cpu8086_init(&c, rd, wr, NULL);
+    x87_t fpu;
+    if (fpu_mode == X87_MODE_8087) cpu8086_init(&c, rd, wr, NULL);
+    else cpu80286_init(&c, rd, wr, NULL);
+    x87_init(&fpu, fpu_mode);
     // INT 21h ベクタ → F000:0000（IRET）
     ram[0x21 * 4 + 0] = 0; ram[0x21 * 4 + 1] = 0;
     ram[0x21 * 4 + 2] = (uint8_t)(STUB_SEG & 0xFF); ram[0x21 * 4 + 3] = (uint8_t)(STUB_SEG >> 8);
@@ -51,19 +71,19 @@ int main(int argc, char **argv) {
             uint16_t v = (uint16_t)(ram[a] | (ram[a + 1] << 8)) + load;
             ram[a] = (uint8_t)v; ram[a + 1] = (uint8_t)(v >> 8);
         }
-        c.sregs[CPU8086_CS] = (uint16_t)(cs + load);
+        set_sreg(&c, CPU8086_CS, (uint16_t)(cs + load));
         c.ip = ip;
-        c.sregs[CPU8086_SS] = (uint16_t)(ss + load);
+        set_sreg(&c, CPU8086_SS, (uint16_t)(ss + load));
         c.regs[CPU8086_SP] = sp;
     } else { // .COM
         memcpy(&ram[LIN(psp, 0x100)], img, n);
-        c.sregs[CPU8086_CS] = psp;
+        set_sreg(&c, CPU8086_CS, psp);
         c.ip = 0x100;
-        c.sregs[CPU8086_SS] = psp;
+        set_sreg(&c, CPU8086_SS, psp);
         c.regs[CPU8086_SP] = 0xFFFE;
     }
-    c.sregs[CPU8086_DS] = psp;
-    c.sregs[CPU8086_ES] = psp;
+    set_sreg(&c, CPU8086_DS, psp);
+    set_sreg(&c, CPU8086_ES, psp);
 
     for (unsigned long step = 0; step < 200000000UL; step++) {
         if (c.sregs[CPU8086_CS] == psp && c.ip == 0 && ram[LIN(psp, 0)] == 0xCD) {
@@ -97,6 +117,14 @@ int main(int argc, char **argv) {
             }
             default: break;
             }
+        }
+        if (x87_try_step(&fpu, &c, ram)) {
+            if (fpu.fault) {
+                fprintf(stderr, "run_mz: x87 fault at %04X:%04X: %s\n",
+                        (unsigned)c.sregs[CPU8086_CS], (unsigned)c.ip, fpu.fault_msg);
+                return 125;
+            }
+            continue;
         }
         (void)cpu8086_step(&c);
         if (c.halted) break;

@@ -43,6 +43,7 @@ typedef struct {
     uint8_t pending_w16_flags;
     uint16_t pending_imp_ord;
     char *pending_imp_mod;
+    char *pending_imp_sym;
     const char *cur_func_name; // __func__（C99 6.4.2.2）
     const char *file; // 知らせに出す名前
 } parser_t;
@@ -67,6 +68,8 @@ static void attrs_clear(parser_t *p) {
     p->pending_section = NULL;
     free(p->pending_imp_mod);
     p->pending_imp_mod = NULL;
+    free(p->pending_imp_sym);
+    p->pending_imp_sym = NULL;
     p->pending_w16_flags = 0;
     p->pending_imp_ord = 0;
 }
@@ -81,6 +84,22 @@ static void attrs_collect(parser_t *p) {
                 p->pending_w16_flags |= SGCC_W16_EXPORT;
             } else if (strcmp(s, "@w16pas") == 0) {
                 p->pending_w16_flags |= SGCC_W16_PASCAL;
+            } else if (strcmp(s, "@w32std") == 0) {
+                p->pending_w16_flags |= SGCC_W32_STDCALL;
+            } else if (strncmp(s, "@w32imp:", 8) == 0) {
+                const char *col = strchr(s + 8, ':');
+                if (col && col > s + 8 && col[1] != '\0') {
+                    size_t ml = (size_t)(col - (s + 8));
+                    free(p->pending_imp_mod);
+                    p->pending_imp_mod = (char *)malloc(ml + 1);
+                    if (p->pending_imp_mod) {
+                        memcpy(p->pending_imp_mod, s + 8, ml);
+                        p->pending_imp_mod[ml] = '\0';
+                    }
+                    free(p->pending_imp_sym);
+                    p->pending_imp_sym = xstrdup_p(col + 1);
+                    p->pending_w16_flags |= (SGCC_W32_STDCALL | SGCC_W32_IMPORT);
+                }
             } else if (strncmp(s, "@w16imp:", 8) == 0) {
                 const char *col = strchr(s + 8, ':');
                 if (col && col > s + 8) {
@@ -115,10 +134,19 @@ static void attrs_apply_obj(parser_t *p, sgcc_obj_t *o) {
                 o->import_mod = xstrdup_p(p->pending_imp_mod);
                 o->import_ord = p->pending_imp_ord;
             }
+            if (p->pending_imp_sym && *p->pending_imp_sym) {
+                free(o->import_sym);
+                o->import_sym = xstrdup_p(p->pending_imp_sym);
+            }
             if ((o->win16_flags & SGCC_W16_PASCAL) && o->ty) {
                 if (o->ty->kind == TY_FUNC) o->ty->is_pascal = true;
                 else if (o->ty->kind == TY_PTR && o->ty->base && o->ty->base->kind == TY_FUNC)
                     o->ty->base->is_pascal = true;
+            }
+            if ((o->win16_flags & SGCC_W32_STDCALL) && o->ty) {
+                if (o->ty->kind == TY_FUNC) o->ty->is_stdcall = true;
+                else if (o->ty->kind == TY_PTR && o->ty->base && o->ty->base->kind == TY_FUNC)
+                    o->ty->base->is_stdcall = true;
             }
         }
     }
@@ -1778,12 +1806,17 @@ static sgcc_node_t *parse_builtin_va_arg(parser_t *p, int line) {
         align = 1u;
         step = 8u;
     } else if (mem_abi) {
+        bool hw_fp = (p->unit && p->unit->x86_hw_fp);
         aggr = ty->kind == TY_STRUCT || ty->kind == TY_UNION ||
-               ty->kind == TY_LLONG || ty->kind == TY_FLOAT ||
-               ty->kind == TY_DOUBLE || ty->kind == TY_COMPLEX;
+               ty->kind == TY_LLONG || ty->kind == TY_COMPLEX ||
+               (!hw_fp && (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE));
         align = 1u;
-        step = aggr ? (unsigned int)(p->unit->target ? p->unit->target->ptr_size : 2)
-                    : (unsigned int)(ty->size > 0 ? ty->size : 2);
+        if (p->unit && sgcc_target_is_i386(p->unit->target)) {
+            step = aggr ? 4u : (((ty->size > 0 ? (unsigned int)ty->size : 4u) + 3u) & ~3u);
+        } else {
+            step = aggr ? (unsigned int)(p->unit->target ? p->unit->target->ptr_size : 2)
+                        : (unsigned int)(ty->size > 0 ? ty->size : 2);
+        }
     } else {
         aggr = ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_COMPLEX;
         align = aggr ? 4u : ((ty->size > 4) ? 8u : 4u);
@@ -3266,6 +3299,11 @@ static void parse_toplevel(parser_t *p) {
                 else if (ty->kind == TY_PTR && ty->base && ty->base->kind == TY_FUNC)
                     ty->base->is_pascal = true;
             }
+            if ((p->pending_w16_flags & SGCC_W32_STDCALL) && ty) {
+                if (ty->kind == TY_FUNC) ty->is_stdcall = true;
+                else if (ty->kind == TY_PTR && ty->base && ty->base->kind == TY_FUNC)
+                    ty->base->is_stdcall = true;
+            }
             attrs_clear(p);
             if (name) {
                 var_scope_t *vs = push_scope(p, name);
@@ -3585,11 +3623,16 @@ static void parse_toplevel(parser_t *p) {
     }
 }
 
+static bool s_parse_hw_fp = false;
+
+void sgcc_parse_set_hw_fp(bool on) { s_parse_hw_fp = on; }
+
 sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *tgt,
                         sgcc_diag_t *diag) {
     sgcc_unit_t *u = (sgcc_unit_t *)calloc(1, sizeof(sgcc_unit_t));
     if (!u) return NULL;
     u->target = tgt;
+    u->x86_hw_fp = s_parse_hw_fp;
 
     parser_t p = {0};
     p.unit = u;
@@ -3662,7 +3705,7 @@ void sgcc_args_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     if (!u || !u->target || !u->target->name) return;
     if (strcmp(u->target->name, "m33-sgx") == 0 ||
         strcmp(u->target->name, "hitac10") == 0) return;
-    if (sgcc_target_is_x86_exe(u->target)) return;
+    if (sgcc_target_is_x86_exe(u->target) || sgcc_target_is_i386(u->target)) return;
     sgcc_obj_t *main_fn = NULL;
     for (sgcc_obj_t *g = u->globals; g; g = g->next) {
         if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0) {
@@ -3780,6 +3823,7 @@ static int lc_index(const char *name, size_t len) {
 // CP/M の 3 つは FCB、ほかは番号で開く口（2026-12-19）
 static const char *lc_file_src(const char *tn) {
     const bool num = ((strncmp(tn, "x86", 3) == 0) ||
+                      (strncmp(tn, "i386", 4) == 0) ||
                       (strcmp(tn, "s370") == 0) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
@@ -3790,20 +3834,23 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     const char *const tn = u->target->name;
     const bool is68 = (strncmp(tn, "68000", 5) == 0);
     const bool isx86 = (strncmp(tn, "x86", 3) == 0);
-    if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 &&
+    const bool isi386 = (strncmp(tn, "i386", 4) == 0);
+    if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 && !isi386 &&
         (strcmp(tn, "s370") != 0) && !is68)
         return;
     const char *const file_src = lc_file_src(tn);
     // オブジェクト（-c）には足さず、要る組だけを覚える（リンクのときに 1 回だけ足す。
     // それまでは main の無いオブジェクトの malloc・ファイルがいつも失敗した。2026-12-19）
     const bool to_obj = ((opts != NULL) && opts->emit_object);
-    if (!to_obj && !lc_defined(u, "main") && !lc_defined(u, "WinMain") && !lc_defined(u, "LibMain")) return;
+    if (!to_obj && !lc_defined(u, "main") && !lc_defined(u, "WinMain") &&
+        !lc_defined(u, "LibMain") && !lc_defined(u, "DllMain")) return;
     lc_reach_t r;
     memset(&r, 0, sizeof r);
     r.u = u;
     lc_mark(&r, u->args_wrapper ? "__sgcc_start_main" : "main");
     lc_mark(&r, "WinMain");
     lc_mark(&r, "LibMain");
+    lc_mark(&r, "DllMain");
     for (sgcc_obj_t *g = u->globals; g; g = g->next) {
         if (g->is_func && g->is_defined && !g->is_static) lc_mark(&r, g->name);
         if (!g->is_func)
@@ -3821,8 +3868,8 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
         if (lc_defined(u, lc_names[i])) r.want &= ~1u;
         if (lc_defined(u, lc_names[4u + i])) r.want &= ~2u;
     }
-    if (isx86 && (u->target->ptr_size == 4 || sgcc_target_is_x86_ne(u->target))) {
-        /* Far-data x86 models and Win16 NE provide native malloc/free in runtime */
+    if ((isx86 && (u->target->ptr_size == 4 || sgcc_target_is_x86_ne(u->target))) || isi386) {
+        /* Far-data x86 models, Win16 NE, and 32-bit i386 provide native malloc/free in runtime */
         r.want &= ~1u;
     }
     if (to_obj) {
@@ -3860,6 +3907,11 @@ bool sgcc_libc_build(sgcc_unit_t *u, const char *const *names, int n,
     }
     for (int k = 0; k < LC_NAMES; k++) { // 自分で書いた組には足さない
         if (user_def(ctx, lc_names[k])) want &= ~((k < 4) ? 1u : 2u);
+    }
+    const bool native_heap = (u->target && sgcc_target_is_i386(u->target));
+    if (native_heap) {
+        want &= ~1u;
+        for (int k = 0; k < 4; k++) ref[k] = false;
     }
     bool ok = true;
     if ((want & 1u) != 0u) {
@@ -3953,6 +4005,7 @@ void sgcc_free_unit(sgcc_unit_t *u) {
         free(g->name);
         free(g->section);
         free(g->import_mod);
+        free(g->import_sym);
         free(g->init_data);
         sgcc_greloc_t *r = g->init_relocs;
         while (r) { sgcc_greloc_t *rn = r->next; free(r->sym_name); free(r); r = rn; }

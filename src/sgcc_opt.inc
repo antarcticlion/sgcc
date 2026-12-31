@@ -1067,6 +1067,7 @@ static void opt_free_obj(sgcc_obj_t *g) {
     free(g->name);
     free(g->section);
     free(g->import_mod);
+    free(g->import_sym);
     free(g->init_data);
     for (sgcc_greloc_t *r = g->init_relocs; r != NULL;) {
         sgcc_greloc_t *rn = r->next;
@@ -1087,7 +1088,7 @@ static void opt_free_obj(sgcc_obj_t *g) {
 
 // コード生成と起動コードが名前で引くもの
 static bool opt_is_root_name(const char *nm) {
-    static const char *const k_roots[] = {"main", "WinMain", "LibMain", "WEP",
+    static const char *const k_roots[] = {"main", "WinMain", "LibMain", "DllMain", "WEP",
                                           "memcpy", "memset", "memmove",
                                           "errno", NULL};
     for (int i = 0; k_roots[i] != NULL; i++) {

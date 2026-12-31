@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32) && !defined(SGCC_BUILD_SGX)
+#include <sys/stat.h>
+#endif
 
 // ---- 小道具 ----
 static char *ln_strdup_n(const char *s, size_t n) {
@@ -5917,9 +5920,232 @@ static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
     return ok;
 }
 
+static sgcc_i386_rt_hook_fn g_i386_rt_hook = NULL;
+void sgcc_i386_register_rt_hook(sgcc_i386_rt_hook_fn fn) { g_i386_rt_hook = fn; }
+
+static void wr32le_i386(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+// ---- i386 32-bit ELF32 / flat オブジェクトリンク ----
+static bool el_link_i386(elink_ctx_t *L, const char *out_path) {
+    const bool is_flat = (L->script != NULL) ||
+                         (L->opts && L->opts->fmt_name && strcmp(L->opts->fmt_name, "flat") == 0);
+    const uint32_t base_vma = is_flat ? 0u : 0x08048000u;
+    const uint32_t hdr_end = is_flat ? 0u : 0x80u;
+
+    uint32_t rx_filesz = 0, data_file_off = 0, data_vma = 0, rw_filesz = 0, rw_memsz = 0;
+    uint32_t min_vma = 0xFFFFFFFFu, max_file_vma = 0, max_mem_vma = 0;
+
+    if (L->script) {
+        if (!el_layout_script(L)) return false;
+        for (int i = 0; i < L->nsec; i++) {
+            const elink_sec_t *s = &L->secs[i];
+            if (!L->chunks[i].placed) continue;
+            if (!s->is_bss && s->size > 0) {
+                if (s->vma < min_vma) min_vma = s->vma;
+                if (s->vma + s->size > max_file_vma) max_file_vma = s->vma + s->size;
+            }
+            if (s->vma + s->size > max_mem_vma) max_mem_vma = s->vma + s->size;
+        }
+        if (min_vma == 0xFFFFFFFFu) min_vma = 0;
+    } else if (is_flat) {
+        uint64_t cur_at = 0;
+        if (!el_layout_default(L, 0u, 0x40000000u, 4, &cur_at, "i386: flat image too large"))
+            return false;
+        min_vma = 0;
+        for (int i = 0; i < L->nsec; i++) {
+            const elink_sec_t *s = &L->secs[i];
+            if (!L->chunks[i].placed) continue;
+            if (!s->is_bss && s->vma + s->size > max_file_vma) max_file_vma = s->vma + s->size;
+            if (s->vma + s->size > max_mem_vma) max_mem_vma = s->vma + s->size;
+        }
+    } else {
+        // ELF32 two-segment layout: RX (.text/.rodata) then page-aligned RW (.data/.bss)
+        uint32_t cur = base_vma + hdr_end;
+        // Pass 1: code (.text*)
+        for (int i = 0; i < L->nsec; i++) {
+            elink_sec_t *s = &L->secs[i];
+            if (s->is_bss || !s->is_exec) continue;
+            uint32_t al = s->align > 4u ? s->align : 4u;
+            cur = (cur + al - 1u) & ~(al - 1u);
+            s->vma = s->lma = cur;
+            L->chunks[i].placed = true;
+            L->chunks[i].vma = L->chunks[i].lma = cur;
+            cur += s->size;
+        }
+        // Pass 2: rodata (non-code, non-bss, non-writable: .rodata*)
+        for (int i = 0; i < L->nsec; i++) {
+            elink_sec_t *s = &L->secs[i];
+            if (L->chunks[i].placed || s->is_bss || s->is_exec || s->is_write) continue;
+            uint32_t al = s->align > 8u ? s->align : 8u;
+            cur = (cur + al - 1u) & ~(al - 1u);
+            s->vma = s->lma = cur;
+            L->chunks[i].placed = true;
+            L->chunks[i].vma = L->chunks[i].lma = cur;
+            cur += s->size;
+        }
+        rx_filesz = cur - base_vma;
+        data_file_off = (rx_filesz + 0xFFFu) & ~0xFFFu;
+        data_vma = base_vma + data_file_off;
+        cur = data_vma;
+        // Pass 3: .data (non-bss remaining)
+        for (int i = 0; i < L->nsec; i++) {
+            elink_sec_t *s = &L->secs[i];
+            if (L->chunks[i].placed || s->is_bss) continue;
+            uint32_t al = s->align > 4u ? s->align : 4u;
+            cur = (cur + al - 1u) & ~(al - 1u);
+            s->vma = s->lma = cur;
+            L->chunks[i].placed = true;
+            L->chunks[i].vma = L->chunks[i].lma = cur;
+            cur += s->size;
+        }
+        rw_filesz = cur - data_vma;
+        // Pass 4: .bss
+        for (int i = 0; i < L->nsec; i++) {
+            elink_sec_t *s = &L->secs[i];
+            if (L->chunks[i].placed || !s->is_bss) continue;
+            uint32_t al = s->align > 4u ? s->align : 4u;
+            cur = (cur + al - 1u) & ~(al - 1u);
+            s->vma = s->lma = cur;
+            L->chunks[i].placed = true;
+            L->chunks[i].vma = L->chunks[i].lma = cur;
+            cur += s->size;
+        }
+        rw_memsz = cur - data_vma;
+        min_vma = base_vma;
+        max_file_vma = (rw_filesz > 0 || rw_memsz > 0) ? (data_vma + rw_filesz) : (base_vma + rx_filesz);
+        max_mem_vma = (rw_memsz > 0) ? (data_vma + rw_memsz) : (base_vma + rx_filesz);
+    }
+
+    if (!el_collect_globals(L)) return false;
+
+    uint32_t entry_vma = is_flat ? min_vma : (base_vma + hdr_end);
+    const elink_sym_t *es = el_find_sym(L->gsyms, L->ngsyms, "_start");
+    if (!es || !es->defined) es = el_find_sym(L->gsyms, L->ngsyms, "main");
+    if (es && es->defined) entry_vma = es->value;
+
+    uint32_t file_len = (max_file_vma > min_vma) ? (max_file_vma - min_vma) : 1u;
+    uint8_t *buf = (uint8_t *)calloc(1, file_len);
+    if (!buf) { el_err(L, "i386: out of memory"); return false; }
+
+    for (int i = 0; i < L->nsec; i++) {
+        const elink_sec_t *s = &L->secs[i];
+        if (!L->chunks[i].placed || s->is_bss || s->size == 0 || !s->data) continue;
+        if (s->vma < min_vma || s->vma + s->size > min_vma + file_len) {
+            el_err(L, "i386: internal section placement error");
+            free(buf); return false;
+        }
+        memcpy(buf + (s->vma - min_vma), s->data, s->size);
+    }
+
+    // Apply R_386_32 (1) and R_386_PC32 (2) relocations
+    for (int oi = 0; oi < L->nobjs; oi++) {
+        sgcc_elf_obj_t *o = L->objs[oi];
+        if (!o) continue;
+        for (int ri = 0; ri < o->nrel; ri++) {
+            int rsec = o->rels[ri].sec;
+            if (rsec < 0 || rsec >= o->nsec) {
+                el_err(L, "i386: bad relocation section");
+                free(buf); return false;
+            }
+            int li = L->secmap[oi][rsec];
+            if (li < 0 || !L->chunks[li].placed) continue;
+            const elink_sec_t *ts = &L->secs[li];
+            uint32_t P = ts->vma + o->rels[ri].off;
+            uint32_t type = o->rels[ri].type;
+            uint32_t sval = 0;
+            bool is_code = false, is_func = false;
+            const char *en = "?";
+            if (!el_resolve_sym(L, oi, o->rels[ri].sym, &sval, &is_code, &is_func, &en)) {
+                el_err(L, "i386: undefined reference to '%s'", en);
+                free(buf); return false;
+            }
+            if (P < min_vma || P + 4u > min_vma + file_len) {
+                el_err(L, "i386: relocation out of range");
+                free(buf); return false;
+            }
+            uint8_t *p = buf + (P - min_vma);
+            if (type == 1u) { // R_386_32: S + A
+                wr32le_i386(p, (uint32_t)((int64_t)sval + (int64_t)o->rels[ri].addend));
+            } else if (type == 2u) { // R_386_PC32: S + A - P
+                wr32le_i386(p, (uint32_t)((int64_t)sval + (int64_t)o->rels[ri].addend - (int64_t)P));
+            } else {
+                el_err(L, "i386: unsupported relocation type %u", (unsigned)type);
+                free(buf); return false;
+            }
+        }
+    }
+
+    if (!is_flat) {
+        // Fill ELF32 Header + Program Headers at buf[0..115]
+        buf[0] = 0x7F; buf[1] = 'E'; buf[2] = 'L'; buf[3] = 'F';
+        buf[4] = 1; buf[5] = 1; buf[6] = 1; buf[7] = 0;
+        wr16le_at(buf + 16, 2);        // ET_EXEC
+        wr16le_at(buf + 18, 3);        // EM_386
+        wr32le_i386(buf + 20, 1);
+        wr32le_i386(buf + 24, entry_vma);
+        wr32le_i386(buf + 28, 52);
+        wr16le_at(buf + 40, 52);
+        wr16le_at(buf + 42, 32);
+        wr16le_at(buf + 44, (rw_memsz > 0 || rw_filesz > 0) ? 2 : 1);
+        wr16le_at(buf + 46, 40);
+        // Phdr 0 (RX)
+        uint8_t *ph0 = buf + 52;
+        wr32le_i386(ph0 + 0, 1);
+        wr32le_i386(ph0 + 4, 0);
+        wr32le_i386(ph0 + 8, base_vma);
+        wr32le_i386(ph0 + 12, base_vma);
+        wr32le_i386(ph0 + 16, rx_filesz);
+        wr32le_i386(ph0 + 20, rx_filesz);
+        wr32le_i386(ph0 + 24, 5);
+        wr32le_i386(ph0 + 28, 0x1000u);
+        if (rw_memsz > 0 || rw_filesz > 0) {
+            uint8_t *ph1 = buf + 84;
+            wr32le_i386(ph1 + 0, 1);
+            wr32le_i386(ph1 + 4, data_file_off);
+            wr32le_i386(ph1 + 8, data_vma);
+            wr32le_i386(ph1 + 12, data_vma);
+            wr32le_i386(ph1 + 16, rw_filesz);
+            wr32le_i386(ph1 + 20, rw_memsz);
+            wr32le_i386(ph1 + 24, 6);
+            wr32le_i386(ph1 + 28, 0x1000u);
+        }
+    }
+
+    bool ok = true;
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        el_err(L, "i386: cannot open '%s' for writing", out_path);
+        ok = false;
+    } else {
+        if (fwrite(buf, 1, file_len, fp) != file_len) {
+            el_err(L, "i386: write failed for '%s'", out_path);
+            ok = false;
+        }
+        fclose(fp);
+#if !defined(_WIN32) && !defined(SGCC_BUILD_SGX)
+        if (ok && !is_flat) (void)chmod(out_path, 0755);
+#endif
+    }
+    if (ok && L->opts && L->opts->map_path) {
+        ok = el_write_map(L, L->opts->map_path, "i386", max_mem_vma, file_len, entry_vma);
+    }
+    if (ok && L->opts && L->opts->disasm_out) {
+        ok = el_write_linked_disasm(L, L->opts->disasm_out, "i386", FDIS_I386,
+                                    buf, min_vma, file_len, entry_vma);
+    }
+    free(buf);
+    return ok;
+}
+
 static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
     if (strcmp(L->target_name, "x86") == 0) return el_link_x86(L, out_path);
+    if (strcmp(L->target_name, "i386") == 0) return el_link_i386(L, out_path);
     if (strcmp(L->target_name, "m33-sgx") == 0) return el_link_m33(L, out_path);
     if (strncmp(L->target_name, "68000", 5) == 0)
         return el_link_68000(L, out_path);
@@ -5953,10 +6179,47 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
             return false;
         }
     }
+    // i386: synthesize startup + needed runtime object before layout
+    sgcc_elf_obj_t *i386_rt = NULL;
+    sgcc_elf_obj_t **all_objs = NULL;
+    sgcc_elf_obj_t *const *use_objs = objs;
+    int use_nobjs = nobjs;
+    if (tgt->name && strcmp(tgt->name, "i386") == 0 && g_i386_rt_hook &&
+        !sgcc_elf_defines(objs, nobjs, "_start")) {
+        char **und = NULL;
+        int nund = 0;
+        if (!sgcc_elf_collect_undefined(objs, nobjs, &und, &nund)) {
+            if (diag) sgcc_error(diag, NULL, 0, "out of memory");
+            return false;
+        }
+        bool has_fpu = ((flags >> 8) & 0xFFu) != 0;
+        bool flat_m = (opts && opts->fmt_name && strcmp(opts->fmt_name, "flat") == 0);
+        uint8_t *rt_b = NULL;
+        uint32_t rt_l = 0;
+        bool rok = g_i386_rt_hook(has_fpu, flat_m, (const char *const *)und, nund,
+                                  &rt_b, &rt_l, diag);
+        sgcc_elf_free_names(und, nund);
+        if (!rok) { free(rt_b); return false; }
+        i386_rt = sgcc_elf_parse_memory(rt_b, rt_l, "<i386-rt>", diag);
+        free(rt_b);
+        if (!i386_rt) return false;
+        all_objs = (sgcc_elf_obj_t **)malloc((size_t)(nobjs + 1) * sizeof(*all_objs));
+        all_objs[0] = i386_rt; // put _start first!
+        for (int i = 0; i < nobjs; i++) all_objs[i + 1] = objs[i];
+        use_objs = all_objs;
+        use_nobjs = nobjs + 1;
+    }
+
     elink_ctx_t L;
-    if (!el_ctx_init(&L, objs, nobjs, tgt, opts, diag)) return false;
+    if (!el_ctx_init(&L, use_objs, use_nobjs, tgt, opts, diag)) {
+        sgcc_elf_obj_free(i386_rt);
+        free(all_objs);
+        return false;
+    }
     bool ok = el_link_dispatch(&L, out_path);
     el_ctx_free(&L);
+    sgcc_elf_obj_free(i386_rt);
+    free(all_objs);
     return ok;
 }
 
@@ -5970,6 +6233,8 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
         if (type == 30) return "R_ARM_THM_JUMP24";
         if (type == 51) return "R_ARM_THM_JUMP19";
     } else if (machine == SGCC_ELF_MACHINE_X86) {
+        if (type == 1) return "R_386_32";
+        if (type == 2) return "R_386_PC32";
         if (type == 20) return "R_386_16";
         if (type == 21) return "R_386_PC16";
     } else if (machine == SGCC_ELF_MACHINE_Z80) {
@@ -5990,9 +6255,12 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
     return tmp;
 }
 
-static bool el_cpu_for_machine(uint16_t machine, fdis_cpu_t *cpu) {
+static bool el_cpu_for_machine(uint16_t machine, uint32_t flags, fdis_cpu_t *cpu) {
     if (machine == SGCC_ELF_MACHINE_M33) { *cpu = FDIS_M33; return true; }
-    if (machine == SGCC_ELF_MACHINE_X86) { *cpu = FDIS_X86; return true; }
+    if (machine == SGCC_ELF_MACHINE_X86) {
+        *cpu = (flags & SGCC_ELF_I386_32BIT) ? FDIS_I386 : FDIS_X86;
+        return true;
+    }
     if (machine == SGCC_ELF_MACHINE_Z80) { *cpu = FDIS_Z80; return true; }
     if (machine == SGCC_ELF_MACHINE_68000) { *cpu = FDIS_68000; return true; }
     return false;
@@ -6279,6 +6547,106 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
         uint16_t e_lfarlc = (uint16_t)(img[24] | ((uint16_t)img[25] << 8));
         if (len >= 64 && e_lfarlc >= 0x40u) {
             uint32_t lfanew = se_rd32(img + 60);
+            // Windows 32-bit PE32 (.EXE / .DLL)
+            if (lfanew <= len && len - lfanew >= 24u + 96u &&
+                img[lfanew] == 'P' && img[lfanew + 1] == 'E' &&
+                img[lfanew + 2] == 0 && img[lfanew + 3] == 0) {
+                const uint8_t *cf = img + lfanew + 4u;
+                uint16_t mach = se_rd16(cf + 0);
+                uint16_t nsec = se_rd16(cf + 2);
+                uint16_t optsz = se_rd16(cf + 16);
+                uint16_t chars = se_rd16(cf + 18);
+                bool is_dll = (chars & 0x2000u) != 0;
+                const uint8_t *oh = cf + 20u;
+                uint32_t entry_rva = (optsz >= 20u) ? se_rd32(oh + 16) : 0u;
+                uint32_t img_base  = (optsz >= 32u) ? se_rd32(oh + 28) : 0x00400000u;
+                uint16_t subsys    = (optsz >= 70u) ? se_rd16(oh + 68) : 0u;
+                fprintf(out, "; sgcc i386 Win32 PE32 %s disassembly: %s\n",
+                        is_dll ? ".DLL" : ".EXE", path);
+                fprintf(out, ";   Machine=0x%04X  ImageBase=0x%08X  EntryPoint=0x%08X  Subsystem=%u  Sections=%u\n",
+                        (unsigned)mach, (unsigned)img_base, (unsigned)(img_base + entry_rva),
+                        (unsigned)subsys, (unsigned)nsec);
+                uint32_t sh_off = lfanew + 24u + (uint32_t)optsz;
+                for (uint16_t s = 0; s < nsec; s++) {
+                    uint32_t sp = sh_off + (uint32_t)s * 40u;
+                    if (sp + 40u > len) break;
+                    char sname[9];
+                    memcpy(sname, img + sp, 8);
+                    sname[8] = 0;
+                    uint32_t vsize = se_rd32(img + sp + 8);
+                    uint32_t rva   = se_rd32(img + sp + 12);
+                    uint32_t rsz   = se_rd32(img + sp + 16);
+                    uint32_t rptr  = se_rd32(img + sp + 20);
+                    uint32_t sch   = se_rd32(img + sp + 36);
+                    fprintf(out, "\n; Section %-8s VMA=0x%08X vsize=%u raw=%u file=0x%X chars=0x%08X\n",
+                            sname, (unsigned)(img_base + rva), (unsigned)vsize,
+                            (unsigned)rsz, (unsigned)rptr, (unsigned)sch);
+                    if ((sch & 0x20000000u) && rsz > 0 && rptr < len) {
+                        uint32_t code_len = (vsize > 0 && vsize < rsz) ? vsize : rsz;
+                        uint32_t end = (rptr + code_len <= len) ? (rptr + code_len) : len;
+                        for (uint32_t i = rptr; i < end;) {
+                            uint32_t addr = img_base + rva + (i - rptr);
+                            el_print_insn(out, FDIS_I386, addr, img + i, end - i);
+                            fdis_insn_t in;
+                            fdis_decode(FDIS_I386, img + i, end - i, addr, &in);
+                            uint32_t n = in.len ? in.len : 1u;
+                            if (i + n < i) break;
+                            i += n;
+                        }
+                    }
+                }
+                return true;
+            }
+            // DOS32 Linear Executable (LE .EXE for DOS/4GW & DOS/32A)
+            if (lfanew <= len && len - lfanew >= 0xC4u &&
+                img[lfanew] == 'L' && img[lfanew + 1] == 'E') {
+                const uint8_t *lh = img + lfanew;
+                uint16_t cpu_t   = se_rd16(lh + 0x08);
+                uint32_t npages  = se_rd32(lh + 0x14);
+                uint32_t eip_obj = se_rd32(lh + 0x18);
+                uint32_t eip_off = se_rd32(lh + 0x1C);
+                uint32_t esp_obj = se_rd32(lh + 0x20);
+                uint32_t esp_off = se_rd32(lh + 0x24);
+                uint32_t pg_sz   = se_rd32(lh + 0x28);
+                uint32_t obj_off = se_rd32(lh + 0x40);
+                uint32_t obj_cnt = se_rd32(lh + 0x44);
+                uint32_t dp_off  = se_rd32(lh + 0x80);
+                fprintf(out, "; sgcc i386 DOS32 LE .EXE disassembly: %s\n", path);
+                fprintf(out, ";   CPU=%u  Pages=%u (page=%uB)  EIP=%u:%08X  ESP=%u:%08X  Objects=%u  DataPages=0x%X\n",
+                        (unsigned)cpu_t, (unsigned)npages, (unsigned)pg_sz,
+                        (unsigned)eip_obj, (unsigned)eip_off,
+                        (unsigned)esp_obj, (unsigned)esp_off,
+                        (unsigned)obj_cnt, (unsigned)dp_off);
+                for (uint32_t o = 0; o < obj_cnt; o++) {
+                    uint32_t op = lfanew + obj_off + o * 24u;
+                    if (op + 24u > len) break;
+                    uint32_t ovsz  = se_rd32(img + op + 0);
+                    uint32_t obase = se_rd32(img + op + 4);
+                    uint32_t oflg  = se_rd32(img + op + 8);
+                    uint32_t opidx = se_rd32(img + op + 12);
+                    uint32_t opcnt = se_rd32(img + op + 16);
+                    fprintf(out, "\n; Object %u: base=0x%08X vsize=%u flags=0x%08X pages=%u..%u\n",
+                            (unsigned)(o + 1u), (unsigned)obase, (unsigned)ovsz, (unsigned)oflg,
+                            (unsigned)opidx, (unsigned)(opidx + opcnt - 1u));
+                    if ((oflg & 0x04u) && pg_sz > 0 && opidx >= 1u && dp_off < len) {
+                        uint32_t fstart = dp_off + (opidx - 1u) * pg_sz;
+                        uint32_t clen = ovsz;
+                        if (fstart < len) {
+                            uint32_t end = (fstart + clen <= len) ? (fstart + clen) : len;
+                            for (uint32_t i = fstart; i < end;) {
+                                uint32_t addr = obase + (i - fstart);
+                                el_print_insn(out, FDIS_I386, addr, img + i, end - i);
+                                fdis_insn_t in;
+                                fdis_decode(FDIS_I386, img + i, end - i, addr, &in);
+                                uint32_t n = in.len ? in.len : 1u;
+                                if (i + n < i) break;
+                                i += n;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
             if (lfanew <= len && len - lfanew >= 64u &&
                 img[lfanew] == 'N' && img[lfanew + 1] == 'E') {
                 const uint8_t *nh = img + lfanew;
@@ -6538,6 +6906,66 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
 bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
     if (!path || !out) return false;
     if (sgcc_elf_is_elf_file(path)) {
+        // Check if this is an ELF32 ET_EXEC executable (e.g. Linux i386) before ET_REL parse
+        FILE *efp = fopen(path, "rb");
+        if (efp) {
+            uint8_t eh[52];
+            size_t egot = fread(eh, 1, sizeof eh, efp);
+            if (egot == sizeof eh && eh[4] == 1 && eh[5] == 1 &&
+                se_rd16(eh + 16) == 2u && se_rd16(eh + 18) == 3u) {
+                fseek(efp, 0, SEEK_END);
+                long esz = ftell(efp);
+                rewind(efp);
+                if (esz >= 52 && esz <= 0x1000000L) {
+                    uint8_t *eb = (uint8_t *)malloc((size_t)esz);
+                    if (eb && fread(eb, 1, (size_t)esz, efp) == (size_t)esz) {
+                        uint32_t e_entry = se_rd32(eb + 24);
+                        uint32_t e_phoff = se_rd32(eb + 28);
+                        uint16_t e_phent = se_rd16(eb + 42);
+                        uint16_t e_phnum = se_rd16(eb + 44);
+                        fprintf(out, "; sgcc i386 Linux ELF32 executable disassembly: %s\n", path);
+                        fprintf(out, ";   Entry=0x%08X  ProgramHeaders=%u\n",
+                                (unsigned)e_entry, (unsigned)e_phnum);
+                        for (uint16_t pi = 0; pi < e_phnum; pi++) {
+                            uint32_t po = e_phoff + (uint32_t)pi * (uint32_t)e_phent;
+                            if (po + 32u > (uint32_t)esz) break;
+                            uint32_t p_type  = se_rd32(eb + po + 0);
+                            uint32_t p_off   = se_rd32(eb + po + 4);
+                            uint32_t p_vaddr = se_rd32(eb + po + 8);
+                            uint32_t p_fsz   = se_rd32(eb + po + 16);
+                            uint32_t p_msz   = se_rd32(eb + po + 20);
+                            uint32_t p_flg   = se_rd32(eb + po + 24);
+                            if (p_type != 1u) continue;
+                            fprintf(out, "\n; PT_LOAD[%u] VMA=0x%08X off=0x%X filesz=%u memsz=%u flags=%c%c%c\n",
+                                    (unsigned)pi, (unsigned)p_vaddr, (unsigned)p_off,
+                                    (unsigned)p_fsz, (unsigned)p_msz,
+                                    (p_flg & 4u) ? 'R' : '-', (p_flg & 2u) ? 'W' : '-', (p_flg & 1u) ? 'X' : '-');
+                            if ((p_flg & 1u) && p_fsz > 0) {
+                                uint32_t fstart = p_off;
+                                if (e_entry >= p_vaddr && e_entry < p_vaddr + p_fsz) {
+                                    fstart = p_off + (e_entry - p_vaddr);
+                                }
+                                uint32_t fend = (p_off + p_fsz <= (uint32_t)esz) ? (p_off + p_fsz) : (uint32_t)esz;
+                                for (uint32_t i = fstart; i < fend;) {
+                                    uint32_t addr = p_vaddr + (i - p_off);
+                                    el_print_insn(out, FDIS_I386, addr, eb + i, fend - i);
+                                    fdis_insn_t in;
+                                    fdis_decode(FDIS_I386, eb + i, fend - i, addr, &in);
+                                    uint32_t n = in.len ? in.len : 1u;
+                                    if (i + n < i) break;
+                                    i += n;
+                                }
+                            }
+                        }
+                        free(eb);
+                        fclose(efp);
+                        return true;
+                    }
+                    free(eb);
+                }
+            }
+            fclose(efp);
+        }
         sgcc_elf_obj_t *o = sgcc_elf_parse_file(path, diag);
         if (!o) return false;
         if (o->machine == SGCC_ELF_MACHINE_HITAC10) {
@@ -6547,7 +6975,7 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
         }
         if (o->machine != SGCC_ELF_MACHINE_6502) {
             fdis_cpu_t cpu;
-            if (!el_cpu_for_machine(o->machine, &cpu)) {
+            if (!el_cpu_for_machine(o->machine, o->flags, &cpu)) {
                 if (diag) sgcc_error(diag, NULL, 0,
                                      "disasm: unsupported ELF machine 0x%x",
                                      (unsigned)o->machine);

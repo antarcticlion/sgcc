@@ -257,6 +257,7 @@ typedef struct {
 
     const sgcc_type_t *cur_ret_ty;
     uint32_t cur_va_off;
+    int fp_depth; // current x87 register stack depth (0..7) for spill decisions
 
     // -O1 / -Os（sgcc_x86_opt.inc）
     int opt;
@@ -469,6 +470,20 @@ static bool ty_is_i64(const sgcc_type_t *t) { return t && t->kind == TY_LLONG; }
 static bool ty_is_fp(const sgcc_type_t *t) {
     return t && (t->kind == TY_FLOAT || t->kind == TY_DOUBLE);
 }
+static bool ty_is_mem_c(const x86_ctx_t *c, const sgcc_type_t *t) {
+    if (!t) return false;
+    if (c->fpu != X86_FPU_NONE && (t->kind == TY_FLOAT || t->kind == TY_DOUBLE)) return false;
+    return (t->kind == TY_LLONG || t->kind == TY_FLOAT ||
+            t->kind == TY_DOUBLE || t->kind == TY_COMPLEX);
+}
+static bool ty_is_agg_c(const x86_ctx_t *c, const sgcc_type_t *t) {
+    if (!t) return false;
+    if (c->fpu != X86_FPU_NONE && (t->kind == TY_FLOAT || t->kind == TY_DOUBLE)) return false;
+    return (t->kind == TY_STRUCT || t->kind == TY_UNION ||
+            t->kind == TY_ARRAY || t->kind == TY_FUNC ||
+            t->kind == TY_LLONG || t->kind == TY_FLOAT ||
+            t->kind == TY_DOUBLE || t->kind == TY_COMPLEX);
+}
 static bool ty_is_mem(const sgcc_type_t *t) {
     return t && (t->kind == TY_LLONG || t->kind == TY_FLOAT ||
                  t->kind == TY_DOUBLE || t->kind == TY_COMPLEX);
@@ -550,6 +565,35 @@ static sgcc_obj_t *x86_find_global2(const sgcc_unit_t *u, const char *name);
 
 static bool x86_fpu_on(const x86_ctx_t *c) { return c->fpu != X86_FPU_NONE; }
 
+// 8087 requires explicit FWAIT (9B) before waiting ESC instructions; 80287 auto-syncs via BUSY#
+static void xb_fwait(x86_ctx_t *c) {
+    if (c->fpu == X86_FPU_8087) xb8(&c->code, 0x9Bu);
+}
+// Both 8087 and 80287 need FWAIT before CPU reads memory written by the coprocessor
+static void xb_fwait_mem(x86_ctx_t *c) {
+    xb8(&c->code, 0x9Bu);
+}
+static void emit_fp_pop(x86_ctx_t *c) {
+    xb_fwait(c);
+    xb8(&c->code, 0xDDu); xb8(&c->code, 0xD8u); // FSTP ST(0)
+}
+// Load x87 status word into AX: 80287 uses FNSTSW AX (DF E0), 8087 stores via memory (DD /7)
+static void emit_fp_stsw_ax(x86_ctx_t *c) {
+    if (c->fpu == X86_FPU_287) {
+        xb8(&c->code, 0xDFu); xb8(&c->code, 0xE0u); // FNSTSW AX (80287+)
+    } else {
+        xb_sub_sp_imm16(&c->code, 2);
+        xb_mov_bx_sp(&c->code);
+        xb_fwait(c);
+        if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
+        xb8(&c->code, 0xDDu); xb8(&c->code, 0x3Fu); // FNSTSW word [BX]
+        xb_fwait_mem(c);
+        if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
+        xb_mov_ax_mem_bx(&c->code);
+        xb_add_sp_imm16(&c->code, 2);
+    }
+}
+
 // 条件のための「0 かどうか」。ZF=1 のとき 0（浮動小数点では NaN は 0 でない）
 static void emit_test_zero(x86_ctx_t *c, const sgcc_type_t *ty) {
     if (ty_is_fp(ty)) {
@@ -557,11 +601,12 @@ static void emit_test_zero(x86_ctx_t *c, const sgcc_type_t *ty) {
             x86_error(c, NULL, "floating point requires --fpu=8087 or --fpu=287");
             return;
         }
+        xb_fwait(c);
         xb8(&c->code, 0xD9u); xb8(&c->code, 0xE4u); // FTST
-        xb8(&c->code, 0xDFu); xb8(&c->code, 0xE0u); // FNSTSW AX
+        emit_fp_stsw_ax(c);
         xb_alu_ax_imm16(&c->code, 0x25u, 0x4500u);   // AND AX,C3|C2|C0
         xb_alu_ax_imm16(&c->code, 0x3Du, 0x4000u);   // CMP AX,C3（0 のときだけ等しい）
-        xb8(&c->code, 0xDDu); xb8(&c->code, 0xD8u); // FSTP ST(0)（値を捨てる）
+        emit_fp_pop(c);                              // FSTP ST(0)（フラグを変えない）
     } else if (ty_bytes_c(c, ty) == 4) {
         xb_mov_rr(&c->code, R_CX, R_AX);
         xb_alu_rr(&c->code, 0x0Bu, R_CX, R_DX); // OR CX,DX
@@ -570,8 +615,20 @@ static void emit_test_zero(x86_ctx_t *c, const sgcc_type_t *ty) {
     }
 }
 
-// 浮動小数点の値を x87 の ST(0) に置く。保存先はデータの末尾の fpdata（DGROUP / DS 内）。
+// 浮動小数点の値を x87 の ST(0) に置く。+0.0/+1.0 は FLDZ/FLD1、その他は fpdata（DGROUP / DS 内）。
 static void emit_fp_const(x86_ctx_t *c, double val, const sgcc_type_t *ty) {
+    uint64_t dbits = 0;
+    memcpy(&dbits, &val, 8);
+    if (dbits == 0u) {
+        xb_fwait(c);
+        xb8(&c->code, 0xD9u); xb8(&c->code, 0xEEu); // FLDZ (+0.0)
+        return;
+    }
+    if (dbits == 0x3FF0000000000000ULL) {
+        xb_fwait(c);
+        xb8(&c->code, 0xD9u); xb8(&c->code, 0xE8u); // FLD1 (+1.0)
+        return;
+    }
     uint32_t off = c->fpdata.len;
     if (ty->kind == TY_FLOAT) {
         uint32_t bits = sgcc_f64_to_f32_bits(val);
@@ -580,64 +637,85 @@ static void emit_fp_const(x86_ctx_t *c, double val, const sgcc_type_t *ty) {
         xb8(&c->fpdata, (uint8_t)((bits >> 16) & 0xFFu));
         xb8(&c->fpdata, (uint8_t)((bits >> 24) & 0xFFu));
     } else {
-        uint64_t bits = 0;
-        memcpy(&bits, &val, 8);
-        for (int i = 0; i < 8; i++) xb8(&c->fpdata, (uint8_t)((bits >> (8 * i)) & 0xFFu));
+        for (int i = 0; i < 8; i++) xb8(&c->fpdata, (uint8_t)((dbits >> (8 * i)) & 0xFFu));
     }
     xb8(&c->code, 0xB8u); // MOV AX, imm16（fpdata の番地）
     uint32_t w = c->code.len;
     xb16(&c->code, 0);
     add_fix(c, w, X86_FIX_FPCONST, false, "", (int32_t)off);
     xb_mov_rr(&c->code, R_BX, R_AX);
+    xb_fwait(c);
     xb8(&c->code, (ty->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
     xb8(&c->code, 0x07u); // FLD dword/qword DS:[BX]
 }
 
 static void emit_fp_load_bx(x86_ctx_t *c, const sgcc_type_t *t) {
+    xb_fwait(c);
     if (c->far_data) xb8(&c->code, 0x26u); // ES:
     xb8(&c->code, (t->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
     xb8(&c->code, 0x07u); // FLD [BX]
 }
 
 static void emit_fp_store_bx(x86_ctx_t *c, const sgcc_type_t *t, bool pop) {
+    xb_fwait(c);
     if (c->far_data) xb8(&c->code, 0x26u); // ES:
     xb8(&c->code, (t->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
     xb8(&c->code, pop ? 0x1Fu : 0x17u); // FSTP/FST dword/qword [BX]
+    xb_fwait_mem(c);
 }
 
 static void emit_fp_store_ss_bx(x86_ctx_t *c, const sgcc_type_t *t, bool pop) {
+    xb_fwait(c);
     if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
     xb8(&c->code, (t->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
     xb8(&c->code, pop ? 0x1Fu : 0x17u); // FSTP/FST dword/qword SS:[BX]
+    xb_fwait_mem(c);
 }
 
-// ST0 を整数へ（切り捨て）。FISTP の既定の丸めを避けるため、制御語を一時的に切り捨てに
-static void emit_fp_to_int_real(x86_ctx_t *c, int sz) {
-    int need = sz + 4;
+// ST0 を整数へ（切り捨て）。unsigned int は 32-bit FISTP、unsigned long は 64-bit FISTP を使用
+static void emit_fp_to_int_real(x86_ctx_t *c, int sz, bool is_unsigned) {
+    const int need = 12; // [BX+0]=old_cw, [BX+2]=trunc_cw, [BX+4..11]=int result
     xb_sub_sp_imm16(&c->code, (uint16_t)need);
     xb_mov_bx_sp(&c->code);
+    xb_fwait(c);
     if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
     xb8(&c->code, 0xD9u); xb8(&c->code, 0x3Fu); // FNSTCW [BX]
+    xb_fwait_mem(c);
     if (c->multi_exe) xb8(&c->code, 0x36u);
     xb_mov_ax_mem_bx(&c->code);
-    xb_alu_ax_imm16(&c->code, 0x0Du, 0x0C00u); // OR AX,0C00h
+    xb_alu_ax_imm16(&c->code, 0x0Du, 0x0C00u); // OR AX,0C00h (RC=truncate)
     if (c->multi_exe) xb8(&c->code, 0x36u);
     xb8(&c->code, 0x89u); xb8(&c->code, 0x47u); xb8(&c->code, 0x02u); // MOV [BX+2],AX
+    xb_fwait(c);
     if (c->multi_exe) xb8(&c->code, 0x36u);
     xb8(&c->code, 0xD9u); xb8(&c->code, 0x6Fu); xb8(&c->code, 0x02u); // FLDCW [BX+2]
-    if (sz == 2) {
+    xb_fwait(c);
+    if (sz == 2 && !is_unsigned) {
         if (c->multi_exe) xb8(&c->code, 0x36u);
-        xb8(&c->code, 0xDFu); xb8(&c->code, 0x5Fu); xb8(&c->code, 0x02u); // FISTP word [BX+2]
+        xb8(&c->code, 0xDFu); xb8(&c->code, 0x5Fu); xb8(&c->code, 0x04u); // FISTP word [BX+4]
+        xb_fwait_mem(c);
         if (c->multi_exe) xb8(&c->code, 0x36u);
-        xb_mov_ax_mem_bx_disp8(&c->code, 2);
+        xb_mov_ax_mem_bx_disp8(&c->code, 4);
+    } else if (sz == 4 && is_unsigned) {
+        if (c->multi_exe) xb8(&c->code, 0x36u);
+        xb8(&c->code, 0xDFu); xb8(&c->code, 0x7Fu); xb8(&c->code, 0x04u); // FISTP qword [BX+4]
+        xb_fwait_mem(c);
+        if (c->multi_exe) xb8(&c->code, 0x36u);
+        xb_mov_ax_mem_bx_disp8(&c->code, 4);
+        if (c->multi_exe) xb8(&c->code, 0x36u);
+        xb_mov_dx_mem_bx_disp8(&c->code, 6);
     } else {
         if (c->multi_exe) xb8(&c->code, 0x36u);
-        xb8(&c->code, 0xDBu); xb8(&c->code, 0x5Fu); xb8(&c->code, 0x02u); // FISTP dword [BX+2]
+        xb8(&c->code, 0xDBu); xb8(&c->code, 0x5Fu); xb8(&c->code, 0x04u); // FISTP dword [BX+4]
+        xb_fwait_mem(c);
         if (c->multi_exe) xb8(&c->code, 0x36u);
-        xb_mov_ax_mem_bx_disp8(&c->code, 2);
-        if (c->multi_exe) xb8(&c->code, 0x36u);
-        xb_mov_dx_mem_bx_disp8(&c->code, 4);
+        xb_mov_ax_mem_bx_disp8(&c->code, 4);
+        if (sz == 4) {
+            if (c->multi_exe) xb8(&c->code, 0x36u);
+            xb_mov_dx_mem_bx_disp8(&c->code, 6);
+        }
     }
+    xb_fwait(c);
     if (c->multi_exe) xb8(&c->code, 0x36u);
     xb8(&c->code, 0xD9u); xb8(&c->code, 0x2Fu); // FLDCW [BX]（元へ）
     xb_add_sp_imm16(&c->code, (uint16_t)need);
@@ -646,13 +724,25 @@ static void emit_fp_to_int_real(x86_ctx_t *c, int sz) {
 // ---- 式の値（AX / DX:AX、浮動小数点は x87 の ST0）----
 static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_t *to) {
     if (!from || !to) return;
-    if (ty_is_agg(from) || ty_is_agg(to)) return;
+    if (ty_is_agg_c(c, from) || ty_is_agg_c(c, to)) return;
     if (ty_is_fp(from) || ty_is_fp(to)) {
         if (!x86_fpu_on(c)) {
             x86_error(c, NULL, "floating point requires --fpu=8087 or --fpu=287");
             return;
         }
-        if (ty_is_fp(from) && ty_is_fp(to)) return; // ST0 のまま
+        if (ty_is_fp(from) && ty_is_fp(to)) {
+            if (from->kind == TY_DOUBLE && to->kind == TY_FLOAT) {
+                // Enforce IEEE-754 single-precision rounding on explicit (float) conversion
+                xb_sub_sp_imm16(&c->code, 4);
+                xb_mov_bx_sp(&c->code);
+                emit_fp_store_ss_bx(c, to, true);
+                xb_fwait(c);
+                if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
+                xb8(&c->code, 0xD9u); xb8(&c->code, 0x07u); // FLD dword SS:[BX]
+                xb_add_sp_imm16(&c->code, 4);
+            }
+            return;
+        }
         if (ty_is_fp(from)) {
             if (to->kind == TY_BOOL) {
                 emit_test_zero(c, from);
@@ -662,10 +752,10 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
                 return;
             }
             if (ty_bytes_c(c, to) == 4) {
-                emit_fp_to_int_real(c, 4);
+                emit_fp_to_int_real(c, 4, ty_is_unsigned(to));
                 return;
             }
-            emit_fp_to_int_real(c, 2);
+            emit_fp_to_int_real(c, 2, ty_is_unsigned(to));
             if (ty_bytes_c(c, to) == 1) {
                 if (ty_is_unsigned(to)) { xb8(&c->code, 0x30u); xb8(&c->code, 0xE4u); }
                 else xb_cbw(&c->code);
@@ -673,24 +763,44 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
             return;
         }
         // 整数から浮動小数点へ
-        if (ty_bytes_c(c, from) == 4) {
+        int fsz = ty_bytes_c(c, from);
+        if (fsz == 4 && ty_is_unsigned(from)) {
+            // unsigned long -> 64-bit signed integer on stack -> FILD qword SS:[BX] (8087+)
+            xb_alu_rr(&c->code, 0x31u, R_CX, R_CX); // XOR CX,CX
+            xb_push_reg(&c->code, R_CX);
+            xb_push_reg(&c->code, R_CX);
             xb_push_reg(&c->code, R_DX);
             xb_push_reg(&c->code, R_AX);
             xb_mov_bx_sp(&c->code);
+            xb_fwait(c);
+            if (c->multi_exe) xb8(&c->code, 0x36u);
+            xb8(&c->code, 0xDFu); xb8(&c->code, 0x2Fu); // FILD qword [BX]
+            xb_add_sp_imm16(&c->code, 8);
+        } else if (fsz == 4) {
+            xb_push_reg(&c->code, R_DX);
+            xb_push_reg(&c->code, R_AX);
+            xb_mov_bx_sp(&c->code);
+            xb_fwait(c);
             if (c->multi_exe) xb8(&c->code, 0x36u);
             xb8(&c->code, 0xDBu); xb8(&c->code, 0x07u); // FILD dword [BX]
             xb_add_sp_imm16(&c->code, 4);
-        } else if (ty_is_unsigned(from)) {
+        } else if (fsz == 2 && ty_is_unsigned(from)) {
             xb8(&c->code, 0x31u); xb8(&c->code, 0xD2u); // XOR DX,DX
             xb_push_reg(&c->code, R_DX);
             xb_push_reg(&c->code, R_AX);
             xb_mov_bx_sp(&c->code);
+            xb_fwait(c);
             if (c->multi_exe) xb8(&c->code, 0x36u);
             xb8(&c->code, 0xDBu); xb8(&c->code, 0x07u); // FILD dword [BX]
             xb_add_sp_imm16(&c->code, 4);
         } else {
+            if (fsz == 1) {
+                if (ty_is_unsigned(from)) { xb8(&c->code, 0x30u); xb8(&c->code, 0xE4u); }
+                else xb_cbw(&c->code);
+            }
             xb_push_reg(&c->code, R_AX);
             xb_mov_bx_sp(&c->code);
+            xb_fwait(c);
             if (c->multi_exe) xb8(&c->code, 0x36u);
             xb8(&c->code, 0xDFu); xb8(&c->code, 0x07u); // FILD word [BX]
             xb_add_sp_imm16(&c->code, 2);
@@ -738,7 +848,7 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
 }
 
 static void emit_load_from_bx(x86_ctx_t *c, const sgcc_type_t *t) {
-    if (!t || ty_is_agg(t)) return;
+    if (!t || ty_is_agg_c(c, t)) return;
     if (ty_is_fp(t) || ty_is_i64(t)) {
         x86_error(c, NULL, "type is not supported on x86 yet");
         return;
@@ -763,7 +873,7 @@ static void emit_load_from_bx(x86_ctx_t *c, const sgcc_type_t *t) {
 }
 
 static void emit_store_to_bx(x86_ctx_t *c, const sgcc_type_t *t) {
-    if (!t || ty_is_agg(t)) return;
+    if (!t || ty_is_agg_c(c, t)) return;
     if (ty_is_fp(t) || ty_is_i64(t)) {
         x86_error(c, NULL, "type is not supported on x86 yet");
         return;
@@ -858,16 +968,65 @@ static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n) {
     }
     if (n->kind == ND_COMMA) {
         gen_expr(c, n->lhs);
+        if (x86_fpu_on(c) && n->lhs && ty_is_fp(n->lhs->ty)) emit_fp_pop(c);
         gen_addr(c, n->rhs);
         return;
     }
     if ((n->kind == ND_CALL || n->kind == ND_COND || n->kind == ND_STMT_EXPR) &&
         n->ty && (n->ty->kind == TY_STRUCT || n->ty->kind == TY_UNION ||
-                  ty_is_mem(n->ty))) {
+                  ty_is_mem_c(c, n->ty))) {
         gen_expr(c, n);
         return;
     }
     x86_error(c, n, "not an lvalue");
+}
+
+static int x86_fp_need(const sgcc_node_t *n) {
+    if (!n) return 0;
+    switch (n->kind) {
+    case ND_NUM:
+    case ND_VAR:
+    case ND_STR:
+        return ty_is_fp(n->ty) ? 1 : 0;
+    case ND_CALL:
+    case ND_COND:
+    case ND_STMT_EXPR:
+        return 8;
+    case ND_NEG:
+    case ND_CAST:
+    case ND_DEREF:
+    case ND_MEMBER:
+    case ND_CPART:
+    case ND_LOGNOT:
+        return x86_fp_need(n->lhs);
+    case ND_ASSIGN: {
+        int a = x86_fp_need(n->lhs);
+        int b = x86_fp_need(n->rhs);
+        int m = (a > b) ? a : b;
+        return (m < 1 && ty_is_fp(n->ty)) ? 1 : m;
+    }
+    case ND_COMMA: {
+        int a = x86_fp_need(n->lhs);
+        int b = x86_fp_need(n->rhs);
+        return (a > b) ? a : b;
+    }
+    case ND_ADD: case ND_SUB: case ND_MUL: case ND_DIV:
+    case ND_EQ: case ND_NE: case ND_LT: case ND_LE:
+        if ((n->lhs && ty_is_fp(n->lhs->ty)) || (n->rhs && ty_is_fp(n->rhs->ty))) {
+            int l = x86_fp_need(n->lhs);
+            int r = x86_fp_need(n->rhs);
+            if (l < 1) l = 1;
+            if (r < 1) r = 1;
+            int d = (l > (r + 1)) ? l : (r + 1);
+            return (d > 8) ? 8 : d;
+        }
+        /* fall through */
+    default: {
+        int l = x86_fp_need(n->lhs);
+        int r = x86_fp_need(n->rhs);
+        return (l > r) ? l : r;
+    }
+    }
 }
 
 // ---- 式 ----
@@ -894,7 +1053,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_VAR:
         gen_addr(c, n);
-        if (!ty_is_agg(n->ty)) {
+        if (!ty_is_agg_c(c, n->ty)) {
             emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) {
                 if (!x86_fpu_on(c)) {
@@ -915,7 +1074,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_DEREF:
         gen_expr(c, n->lhs);
-        if (!ty_is_agg(n->ty)) {
+        if (!ty_is_agg_c(c, n->ty)) {
             emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) emit_fp_load_bx(c, n->ty);
             else emit_load_from_bx(c, n->ty);
@@ -923,7 +1082,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_MEMBER:
         gen_addr(c, n);
-        if (!ty_is_agg(n->ty)) {
+        if (!ty_is_agg_c(c, n->ty)) {
             emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) emit_fp_load_bx(c, n->ty);
             else emit_load_from_bx(c, n->ty);
@@ -931,7 +1090,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_CPART:
         gen_addr(c, n);
-        if (!ty_is_agg(n->ty)) {
+        if (!ty_is_agg_c(c, n->ty)) {
             emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) {
                 if (!x86_fpu_on(c)) {
@@ -945,16 +1104,26 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         }
         return;
     case ND_STMT_EXPR:
-        for (const sgcc_node_t *s = n->body; s; s = s->next) gen_stmt(c, s);
+        for (const sgcc_node_t *s = n->body; s; s = s->next) {
+            if (!s->next && s->kind == ND_EXPR_STMT)
+                gen_expr(c, s->lhs);
+            else
+                gen_stmt(c, s);
+        }
         return;
     case ND_CAST:
         gen_expr(c, n->lhs);
+        if (x86_fpu_on(c) && n->ty && n->ty->kind == TY_VOID && n->lhs && ty_is_fp(n->lhs->ty)) {
+            emit_fp_pop(c);
+            return;
+        }
         emit_convert(c, n->lhs->ty, n->ty);
         return;
     case ND_NEG:
         gen_expr(c, n->lhs);
         emit_convert(c, n->lhs->ty, n->ty);
         if (ty_is_fp(n->ty)) {
+            xb_fwait(c);
             xb8(&c->code, 0xD9u); xb8(&c->code, 0xE0u); // FCHS
             return;
         }
@@ -986,7 +1155,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     case ND_ASSIGN: {
         if (n->lhs->ty &&
             (n->lhs->ty->kind == TY_STRUCT || n->lhs->ty->kind == TY_UNION ||
-             n->lhs->ty->kind == TY_COMPLEX || ty_is_mem(n->lhs->ty))) {
+             n->lhs->ty->kind == TY_COMPLEX || ty_is_mem_c(c, n->lhs->ty))) {
             if (c->far_data) {
                 // Use __x86_far_memcpy(dst, src, size) — returns dst in DX:AX
                 uint32_t sz = (uint32_t)n->lhs->ty->size;
@@ -1031,9 +1200,14 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
                 x86_error(c, n, "floating point requires --fpu=8087 or --fpu=287");
                 return;
             }
+            // Compute LHS address first so RHS evaluation can freely use x87 without clobbering it
+            gen_addr(c, n->lhs);
+            if (c->far_data) xb_push_reg(&c->code, R_DX);
+            xb_push_reg(&c->code, R_AX);
             gen_expr(c, n->rhs);
             emit_convert(c, n->rhs->ty, n->lhs->ty);
-            gen_addr(c, n->lhs);
+            xb_pop_reg(&c->code, R_AX);
+            if (c->far_data) xb_pop_reg(&c->code, R_DX);
             emit_addr_to_bx(c);
             emit_fp_store_bx(c, n->lhs->ty, false); // FST（値を残す）
             return;
@@ -1060,6 +1234,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     }
     case ND_COMMA:
         gen_expr(c, n->lhs);
+        if (x86_fpu_on(c) && n->lhs && ty_is_fp(n->lhs->ty)) emit_fp_pop(c);
         gen_expr(c, n->rhs);
         return;
     case ND_COND: {
@@ -1105,6 +1280,22 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             }
             return;
         }
+        // Hardware 8087/80287 intrinsics for fabs/sqrt (1-arg direct calls)
+        if (!indirect && x86_fpu_on(c) && n->args && !n->args->next && ty_is_fp(n->ty)) {
+            const char *fn = n->func_name;
+            bool is_fabs = (strcmp(fn, "fabs") == 0 || strcmp(fn, "fabsf") == 0 ||
+                            strcmp(fn, "__sgcc_std_fabs") == 0 || strcmp(fn, "__sgcc_std_fabsf") == 0);
+            bool is_sqrt = (strcmp(fn, "sqrt") == 0 || strcmp(fn, "sqrtf") == 0 ||
+                            strcmp(fn, "__sgcc_std_sqrt") == 0 || strcmp(fn, "__sgcc_std_sqrtf") == 0);
+            if (is_fabs || is_sqrt) {
+                gen_expr(c, n->args);
+                emit_convert(c, n->args->ty, n->ty);
+                xb_fwait(c);
+                xb8(&c->code, 0xD9u);
+                xb8(&c->code, is_fabs ? 0xE1u : 0xFAu); // FABS / FSQRT (8087+)
+                return;
+            }
+        }
         const sgcc_type_t *fty = call_func_type(n);
         const sgcc_obj_t *callee_obj = (!indirect && n->func_name)
                                            ? x86_find_global2(c->unit, n->func_name)
@@ -1132,7 +1323,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             else if (t && t->kind == TY_FLOAT) t = &k_ty_double_x86;
             aty[i] = t;
         }
-        bool ret_mem = n->ty && (ty_is_mem(n->ty) ||
+        bool ret_mem = n->ty && (ty_is_mem_c(c, n->ty) ||
                                  n->ty->kind == TY_STRUCT ||
                                  n->ty->kind == TY_UNION);
         uint32_t total = 0;
@@ -1175,7 +1366,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         }
         for (int idx = 0; idx < argc; idx++) {
             int i = is_pascal ? idx : (argc - 1 - idx);
-            if (ty_is_mem(aty[i]) || aty[i]->kind == TY_STRUCT ||
+            if (ty_is_mem_c(c, aty[i]) || aty[i]->kind == TY_STRUCT ||
                 aty[i]->kind == TY_UNION) {
                 gen_expr(c, argv[i]); // 番地を渡す（near=2B, far=4B）
                 if (c->far_data) {
@@ -1372,14 +1563,37 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
              (n->lhs->ty && n->lhs->ty->kind == TY_DOUBLE) ||
              (n->rhs->ty && n->rhs->ty->kind == TY_DOUBLE))
                 ? &k_ty_double_x86 : &k_ty_float_x86;
+        int rneed = x86_fp_need(n->rhs);
+        bool spill_lhs = sgcc_has_call(n->rhs) ||
+                         (n->rhs->kind == ND_COND) || (n->rhs->kind == ND_STMT_EXPR) ||
+                         (c->fp_depth + 1 + rneed >= 7);
         gen_expr(c, n->lhs);
         emit_convert(c, n->lhs->ty, cty);
-        gen_expr(c, n->rhs);
-        emit_convert(c, n->rhs->ty, cty);
+        if (spill_lhs) {
+            xb_sub_sp_imm16(&c->code, 8);
+            xb_mov_bx_sp(&c->code);
+            emit_fp_store_ss_bx(c, &k_ty_double_x86, true);
+            gen_expr(c, n->rhs);
+            emit_convert(c, n->rhs->ty, cty);
+            xb_mov_bx_sp(&c->code);
+            xb_fwait(c);
+            if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
+            xb8(&c->code, 0xDDu); xb8(&c->code, 0x07u); // FLD qword SS:[BX] -> ST(0)=lhs, ST(1)=rhs
+            xb_add_sp_imm16(&c->code, 8);
+            xb_fwait(c);
+            xb8(&c->code, 0xD9u); xb8(&c->code, 0xC9u); // FXCH ST(1) -> ST(1)=lhs, ST(0)=rhs
+        } else {
+            c->fp_depth++;
+            gen_expr(c, n->rhs);
+            emit_convert(c, n->rhs->ty, cty);
+            c->fp_depth--;
+        }
         if (is_cmp) {
+            xb_fwait(c);
             xb8(&c->code, 0xD9u); xb8(&c->code, 0xC9u); // FXCH ST(1)
+            xb_fwait(c);
             xb8(&c->code, 0xDEu); xb8(&c->code, 0xD9u); // FCOMPP
-            xb8(&c->code, 0xDFu); xb8(&c->code, 0xE0u); // FNSTSW AX
+            emit_fp_stsw_ax(c);
             xb8(&c->code, 0x9Eu);                        // SAHF: CF=C0 ZF=C3 PF=C2
             if (n->kind == ND_EQ) {
                 uint32_t j_pf = xb_jcc_placeholder(&c->code, 0xA); // JP
@@ -1422,6 +1636,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             }
             return;
         }
+        xb_fwait(c);
         switch (n->kind) {
         case ND_ADD: xb8(&c->code, 0xDEu); xb8(&c->code, 0xC1u); break; // FADDP
         case ND_MUL: xb8(&c->code, 0xDEu); xb8(&c->code, 0xC9u); break; // FMULP
@@ -1670,6 +1885,7 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_EXPR_STMT:
         gen_expr(c, n->lhs);
+        if (x86_fpu_on(c) && n->lhs && ty_is_fp(n->lhs->ty)) emit_fp_pop(c);
         return;
     case ND_RETURN:
         if (n->lhs) {
@@ -1856,7 +2072,10 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         }
         gen_stmt(c, n->then_br);
         uint32_t lbl_inc = c->code.len;
-        if (n->inc) gen_expr(c, n->inc);
+        if (n->inc) {
+            gen_expr(c, n->inc);
+            if (x86_fpu_on(c) && ty_is_fp(n->inc->ty)) emit_fp_pop(c);
+        }
         uint32_t b_cond = xb_jmp_placeholder(&c->code);
         uint32_t lbl_end = c->code.len;
         if (n->cond) xb_patch_jcc16(&c->code, j_end, lbl_end);
@@ -2043,6 +2262,7 @@ static void x86_emit_function(x86_ctx_t *c, sgcc_obj_t *fn) {
     c->cur_va_off = (uint32_t)in_off;
 
     c->cur_ret_ty = fn->ty ? fn->ty->ret_ty : NULL;
+    c->fp_depth = 0;
     c->n_ret = 0;
     c->n_labels = 0;
     c->n_gotos = 0;
@@ -2917,6 +3137,9 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
         xb8(&c->code, 0xF3u); xb8(&c->code, 0xABu); // REP STOSW
     }
 
+    if (x86_fpu_on(c)) {
+        xb8(&c->code, 0xDBu); xb8(&c->code, 0xE3u); // FNINIT
+    }
     // Push zero dummy arguments for main(argc, argv) if needed
     if (main_arg_bytes > 0) {
         xb_alu_rr(&c->code, 0x31u, R_AX, R_AX);
@@ -3438,6 +3661,9 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         c.startup_bss_words_off = c.code.len;
         xb16(&c.code, 0);
         xb8(&c.code, 0xF3u); xb8(&c.code, 0xABu);   // REP STOSW
+        if (x86_fpu_on(&c)) {
+            xb8(&c.code, 0xDBu); xb8(&c.code, 0xE3u); // FNINIT
+        }
         xb8(&c.code, 0x31u); xb8(&c.code, 0xC0u);   // XOR AX,AX
         for (int i = 0; i < main_np; i++) xb_push_reg(&c.code, R_AX); // argc/argv はラッパーが渡す
         c.startup_main_call_off = xb_call_placeholder(&c.code);
@@ -3883,6 +4109,12 @@ bool sgcc_target_is_x86_exe(const sgcc_target_t *t) {
 }
 bool sgcc_target_is_x86(const sgcc_target_t *t) {
     return t == &g_sgcc_target_x86 || sgcc_target_is_x86_exe(t);
+}
+bool sgcc_x86_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts) {
+    if (!sgcc_target_is_x86(t)) return false;
+    if (!opts || !opts->fpu_name || !*opts->fpu_name) return false;
+    return !(eq_ci(opts->fpu_name, "none") || eq_ci(opts->fpu_name, "no") ||
+             eq_ci(opts->fpu_name, "off") || eq_ci(opts->fpu_name, "0"));
 }
 
 #ifndef SGCC_X86_EXE
