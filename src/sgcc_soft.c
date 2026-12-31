@@ -1226,7 +1226,7 @@ static int soft_fmt_mask(const sgcc_node_t *f) {
             ll = true;
             p++;
         } else if ((*p == 'z') || (*p == 't')) {
-            m |= IO_DEC;
+            m |= IO_DEC | IO_LONG;
             p++;
         }
         const char cv = *p;

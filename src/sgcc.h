@@ -95,6 +95,7 @@ struct sgcc_target {
 extern const sgcc_target_t g_sgcc_target_m33;
 extern const sgcc_target_t g_sgcc_target_x86;
 extern const sgcc_target_t g_sgcc_target_x86_exe;
+extern const sgcc_target_t g_sgcc_target_x86_ne;
 extern const sgcc_target_t g_sgcc_target_6502;
 extern const sgcc_target_t g_sgcc_target_z80;
 extern const sgcc_target_t g_sgcc_target_68000;
@@ -166,6 +167,7 @@ struct sgcc_type {
     sgcc_type_t **param_tys;
     int n_params;
     bool is_variadic;
+    bool is_pascal; // Win16 FAR PASCAL 呼び出し規約（左→右積み、callee 掃除）
     bool has_proto; // 仮引数の並びを読んだ（`()` だけの古い形は false）
     bool is_incomplete;
     bool is_vla;              // 可変長配列（C99 6.7.5.2）
@@ -325,7 +327,15 @@ struct sgcc_obj {
     bool cg_skip;
     int cg_uses, cg_w, cg_lo, cg_hi;
     char *section; // __attribute__((section("..."))) の入力セクション名（NULL なら既定）
+    uint8_t win16_flags; // SGCC_W16_* (x86-ne Win16 FAR PASCAL / CALLBACK / EXPORT / IMPORT)
+    uint16_t import_ord; // Win16 NE import ordinal
+    char *import_mod;    // Win16 NE import module name (e.g. "KERNEL", "USER", "GDI")
 };
+
+#define SGCC_W16_PASCAL   0x01u
+#define SGCC_W16_CALLBACK 0x02u
+#define SGCC_W16_EXPORT   0x04u
+#define SGCC_W16_IMPORT   0x08u
 
 // 1 万個を越えるので、並びを詰めてある（32 ビットで 104 バイト）
 struct sgcc_node {

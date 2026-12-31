@@ -145,7 +145,8 @@ typedef enum {
     X86_FIX_FAR_CALL = 4,     // 4-byte off16:seg16 for CALL FAR / JMP FAR (MZ reloc at +2)
     X86_FIX_FAR_PTR = 5,      // 4-byte off16:seg16 in data (MZ reloc at +2)
     X86_FIX_LOAD_FAR_PTR = 6, // MOV AX,off16 (+1); MOV DX,seg16 (+4, MZ reloc)
-    X86_FIX_MED_THUNK = 7     // Medium model 16-bit thunk offset in CSEG[0]
+    X86_FIX_MED_THUNK = 7,    // Medium model 16-bit thunk offset in CSEG[0]
+    X86_FIX_NE_IMPORT = 8     // Win16 NE CALL FAR import (sym="MOD:ord")
 } x86_fix_kind_t;
 
 typedef struct x86_fixup {
@@ -162,6 +163,20 @@ typedef struct {
     xbuf_t buf;
     uint16_t para;
 } x86_seg_t;
+
+typedef struct {
+    const char *name;
+    int seg_idx;        // code: cseg idx; data: dseg idx; bss: -1
+    uint16_t para;      // resolved paragraph relative to MZ load seg
+    uint16_t off;       // offset within segment
+    bool is_func;
+    uint16_t thunk_off; // medium model: CSEG[0] thunk offset
+} x86_msym_t;
+
+typedef struct {
+    uint16_t off;
+    uint16_t seg;
+} x86_mz_reloc_t;
 
 struct x86_dyn_rt_sym;
 
@@ -193,6 +208,8 @@ typedef struct {
     x86_fpu_t fpu;
     x86_model_t model;
     bool exe_mode;
+    bool multi_exe; // compact / medium / large / huge (or x86-ne)
+    bool ne_mode;   // 16-bit Windows NE .EXE / .DLL
     bool far_code;
     bool far_data;
     bool huge_data;
@@ -201,10 +218,19 @@ typedef struct {
     int cur_cseg;
     x86_seg_t *csegs;
     int n_csegs, cap_csegs;
+    x86_seg_t *dsegs;
+    int n_dsegs, cap_dsegs;
+    x86_msym_t *msyms;
+    int n_msyms, cap_msyms;
+    x86_mz_reloc_t *mz_relocs;
+    int n_mz_relocs, cap_mz_relocs;
     void *dyn_rt;
     int n_dyn_rt, cap_dyn_rt;
     uint32_t addr_heap_cur;
     uint32_t addr_heap_end;
+    uint32_t startup_heap_cur_off;
+    uint32_t startup_ebss_para_off;
+    uint32_t startup_ebss_nparas_off;
 
     xbuf_t code;
     xbuf_t data;
@@ -294,20 +320,25 @@ static void u32_vec_push(uint32_t **arr, uint32_t *n, uint32_t *cap, uint32_t v)
     (*arr)[(*n)++] = v;
 }
 
-static void add_fix(x86_ctx_t *c, uint32_t off, x86_fix_kind_t kind, bool in_data,
-                    const char *sym, int32_t addend) {
+static void add_fix_seg(x86_ctx_t *c, uint32_t off, x86_fix_kind_t kind, bool in_data,
+                        int seg_idx, const char *sym, int32_t addend) {
     x86_fixup_t *f = (x86_fixup_t *)calloc(1, sizeof(x86_fixup_t));
     if (!f) return;
     f->off = off;
     f->kind = kind;
     f->in_data = in_data;
-    f->seg_idx = in_data ? 0 : c->cur_cseg;
+    f->seg_idx = seg_idx;
     size_t l = strlen(sym);
     f->sym = (char *)malloc(l + 1);
     if (f->sym) memcpy(f->sym, sym, l + 1);
     f->addend = addend;
     f->next = c->fixups;
     c->fixups = f;
+}
+
+static void add_fix(x86_ctx_t *c, uint32_t off, x86_fix_kind_t kind, bool in_data,
+                    const char *sym, int32_t addend) {
+    add_fix_seg(c, off, kind, in_data, in_data ? 0 : c->cur_cseg, sym, addend);
 }
 
 
@@ -419,8 +450,19 @@ static void xb_patch_jcc16(xbuf_t *b, uint32_t inst_off, uint32_t target) {
     xb_patch_rel16(b, inst_off, target);
 }
 
+static void ne_emit_import_call(x86_ctx_t *c, const char *mod, uint16_t ord) {
+    char sym[64];
+    snprintf(sym, sizeof sym, "%s:%u", mod, (unsigned)ord);
+    uint32_t co = c->code.len;
+    xb8(&c->code, 0x9Au); // CALL FAR 0000:FFFF (NE POINTER32 IMPORTORDINAL)
+    xb16(&c->code, 0xFFFFu);
+    xb16(&c->code, 0x0000u);
+    add_fix(c, co, X86_FIX_NE_IMPORT, false, sym, 0);
+}
+
 // ---- 実行時の関数（x86_runtime.s を as で組み、そのバイト列）----
 #include "target_x86_rt.inc"
+#include "target_x86_dynrt.inc"
 
 // ---- 型の幅 ----
 static bool ty_is_i64(const sgcc_type_t *t) { return t && t->kind == TY_LLONG; }
@@ -437,17 +479,39 @@ static bool ty_is_agg(const sgcc_type_t *t) {
                  t->kind == TY_LLONG || t->kind == TY_FLOAT ||
                  t->kind == TY_DOUBLE || t->kind == TY_COMPLEX);
 }
+static bool ty_is_ptr_like(const sgcc_type_t *t) {
+    return t && (t->kind == TY_PTR || t->kind == TY_ARRAY);
+}
 static int ty_bytes(const sgcc_type_t *t) {
     if (!t) return 2;
     if (t->kind == TY_PTR || t->kind == TY_ARRAY || t->kind == TY_FUNC)
         return 2;
     return t->size;
 }
+static int ty_bytes_c(const x86_ctx_t *c, const sgcc_type_t *t) {
+    if (!t) return 2;
+    if (t->kind == TY_PTR || t->kind == TY_ARRAY || t->kind == TY_FUNC)
+        return c->ptr_bytes;
+    return t->size;
+}
 static bool ty_is_unsigned(const sgcc_type_t *t) {
     return t && t->is_unsigned;
 }
-static bool expr_is_32(const sgcc_node_t *n) {
-    return n && n->ty && n->ty->size == 4;
+static bool expr_is_32_c(const x86_ctx_t *c, const sgcc_node_t *n) {
+    return n && n->ty && ty_bytes_c(c, n->ty) == 4;
+}
+
+static void emit_call_sym(x86_ctx_t *c, const char *sym) {
+    if (c->far_code) {
+        uint32_t co = c->code.len;
+        xb8(&c->code, 0x9Au); // CALL FAR off16:seg16
+        xb16(&c->code, 0);
+        xb16(&c->code, 0);
+        add_fix(c, co, X86_FIX_FAR_CALL, false, sym, 0);
+    } else {
+        uint32_t co = xb_call_placeholder(&c->code);
+        add_fix(c, co, X86_FIX_REL16, false, sym, 0);
+    }
 }
 
 static const sgcc_type_t k_ty_int_x86 = {
@@ -482,6 +546,7 @@ static const sgcc_type_t *call_func_type(const sgcc_node_t *n) {
 static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n);
 static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n);
 static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n);
+static sgcc_obj_t *x86_find_global2(const sgcc_unit_t *u, const char *name);
 
 static bool x86_fpu_on(const x86_ctx_t *c) { return c->fpu != X86_FPU_NONE; }
 
@@ -497,7 +562,7 @@ static void emit_test_zero(x86_ctx_t *c, const sgcc_type_t *ty) {
         xb_alu_ax_imm16(&c->code, 0x25u, 0x4500u);   // AND AX,C3|C2|C0
         xb_alu_ax_imm16(&c->code, 0x3Du, 0x4000u);   // CMP AX,C3（0 のときだけ等しい）
         xb8(&c->code, 0xDDu); xb8(&c->code, 0xD8u); // FSTP ST(0)（値を捨てる）
-    } else if (ty_bytes(ty) == 4) {
+    } else if (ty_bytes_c(c, ty) == 4) {
         xb_mov_rr(&c->code, R_CX, R_AX);
         xb_alu_rr(&c->code, 0x0Bu, R_CX, R_DX); // OR CX,DX
     } else {
@@ -505,7 +570,7 @@ static void emit_test_zero(x86_ctx_t *c, const sgcc_type_t *ty) {
     }
 }
 
-// 浮動小数点の値を x87 の ST(0) に置く。保存先はデータの末尾の fpdata。
+// 浮動小数点の値を x87 の ST(0) に置く。保存先はデータの末尾の fpdata（DGROUP / DS 内）。
 static void emit_fp_const(x86_ctx_t *c, double val, const sgcc_type_t *ty) {
     uint32_t off = c->fpdata.len;
     if (ty->kind == TY_FLOAT) {
@@ -525,17 +590,25 @@ static void emit_fp_const(x86_ctx_t *c, double val, const sgcc_type_t *ty) {
     add_fix(c, w, X86_FIX_FPCONST, false, "", (int32_t)off);
     xb_mov_rr(&c->code, R_BX, R_AX);
     xb8(&c->code, (ty->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
-    xb8(&c->code, 0x07u); // FLD dword/qword [BX]
+    xb8(&c->code, 0x07u); // FLD dword/qword DS:[BX]
 }
 
 static void emit_fp_load_bx(x86_ctx_t *c, const sgcc_type_t *t) {
+    if (c->far_data) xb8(&c->code, 0x26u); // ES:
     xb8(&c->code, (t->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
     xb8(&c->code, 0x07u); // FLD [BX]
 }
 
 static void emit_fp_store_bx(x86_ctx_t *c, const sgcc_type_t *t, bool pop) {
+    if (c->far_data) xb8(&c->code, 0x26u); // ES:
     xb8(&c->code, (t->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
     xb8(&c->code, pop ? 0x1Fu : 0x17u); // FSTP/FST dword/qword [BX]
+}
+
+static void emit_fp_store_ss_bx(x86_ctx_t *c, const sgcc_type_t *t, bool pop) {
+    if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
+    xb8(&c->code, (t->kind == TY_FLOAT) ? 0xD9u : 0xDDu);
+    xb8(&c->code, pop ? 0x1Fu : 0x17u); // FSTP/FST dword/qword SS:[BX]
 }
 
 // ST0 を整数へ（切り捨て）。FISTP の既定の丸めを避けるため、制御語を一時的に切り捨てに
@@ -543,19 +616,29 @@ static void emit_fp_to_int_real(x86_ctx_t *c, int sz) {
     int need = sz + 4;
     xb_sub_sp_imm16(&c->code, (uint16_t)need);
     xb_mov_bx_sp(&c->code);
+    if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
     xb8(&c->code, 0xD9u); xb8(&c->code, 0x3Fu); // FNSTCW [BX]
+    if (c->multi_exe) xb8(&c->code, 0x36u);
     xb_mov_ax_mem_bx(&c->code);
     xb_alu_ax_imm16(&c->code, 0x0Du, 0x0C00u); // OR AX,0C00h
+    if (c->multi_exe) xb8(&c->code, 0x36u);
     xb8(&c->code, 0x89u); xb8(&c->code, 0x47u); xb8(&c->code, 0x02u); // MOV [BX+2],AX
+    if (c->multi_exe) xb8(&c->code, 0x36u);
     xb8(&c->code, 0xD9u); xb8(&c->code, 0x6Fu); xb8(&c->code, 0x02u); // FLDCW [BX+2]
     if (sz == 2) {
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0xDFu); xb8(&c->code, 0x5Fu); xb8(&c->code, 0x02u); // FISTP word [BX+2]
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb_mov_ax_mem_bx_disp8(&c->code, 2);
     } else {
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0xDBu); xb8(&c->code, 0x5Fu); xb8(&c->code, 0x02u); // FISTP dword [BX+2]
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb_mov_ax_mem_bx_disp8(&c->code, 2);
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb_mov_dx_mem_bx_disp8(&c->code, 4);
     }
+    if (c->multi_exe) xb8(&c->code, 0x36u);
     xb8(&c->code, 0xD9u); xb8(&c->code, 0x2Fu); // FLDCW [BX]（元へ）
     xb_add_sp_imm16(&c->code, (uint16_t)need);
 }
@@ -578,22 +661,23 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
                 xb_mov_reg_imm16(&c->code, R_AX, 1);
                 return;
             }
-            if (ty_bytes(to) == 4) {
+            if (ty_bytes_c(c, to) == 4) {
                 emit_fp_to_int_real(c, 4);
                 return;
             }
             emit_fp_to_int_real(c, 2);
-            if (ty_bytes(to) == 1) {
+            if (ty_bytes_c(c, to) == 1) {
                 if (ty_is_unsigned(to)) { xb8(&c->code, 0x30u); xb8(&c->code, 0xE4u); }
                 else xb_cbw(&c->code);
             }
             return;
         }
         // 整数から浮動小数点へ
-        if (ty_bytes(from) == 4) {
+        if (ty_bytes_c(c, from) == 4) {
             xb_push_reg(&c->code, R_DX);
             xb_push_reg(&c->code, R_AX);
             xb_mov_bx_sp(&c->code);
+            if (c->multi_exe) xb8(&c->code, 0x36u);
             xb8(&c->code, 0xDBu); xb8(&c->code, 0x07u); // FILD dword [BX]
             xb_add_sp_imm16(&c->code, 4);
         } else if (ty_is_unsigned(from)) {
@@ -601,11 +685,13 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
             xb_push_reg(&c->code, R_DX);
             xb_push_reg(&c->code, R_AX);
             xb_mov_bx_sp(&c->code);
+            if (c->multi_exe) xb8(&c->code, 0x36u);
             xb8(&c->code, 0xDBu); xb8(&c->code, 0x07u); // FILD dword [BX]
             xb_add_sp_imm16(&c->code, 4);
         } else {
             xb_push_reg(&c->code, R_AX);
             xb_mov_bx_sp(&c->code);
+            if (c->multi_exe) xb8(&c->code, 0x36u);
             xb8(&c->code, 0xDFu); xb8(&c->code, 0x07u); // FILD word [BX]
             xb_add_sp_imm16(&c->code, 2);
         }
@@ -616,7 +702,7 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
         return;
     }
     if (to->kind == TY_BOOL) {
-        if (ty_bytes(from) == 4) {
+        if (ty_bytes_c(c, from) == 4) {
             xb_mov_rr(&c->code, R_CX, R_AX);
             xb_alu_rr(&c->code, 0x0Bu, R_CX, R_DX); // OR CX,DX
         } else {
@@ -628,7 +714,7 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
         xb_mov_reg_imm16(&c->code, R_AX, 1);
         return;
     }
-    int fsz = ty_bytes(from), tsz = ty_bytes(to);
+    int fsz = ty_bytes_c(c, from), tsz = ty_bytes_c(c, to);
     if (tsz == 1) {
         if (ty_is_unsigned(to)) {
             xb8(&c->code, 0x30u); xb8(&c->code, 0xE4u); // XOR AH,AH
@@ -639,7 +725,7 @@ static void emit_convert(x86_ctx_t *c, const sgcc_type_t *from, const sgcc_type_
     }
     if (tsz == 2 && fsz == 4) return; // 下位 16 ビット
     if (tsz == 4 && fsz < 4) {
-        if (ty_is_unsigned(from)) {
+        if (ty_is_unsigned(from) || to->kind == TY_PTR) {
             xb8(&c->code, 0x31u); xb8(&c->code, 0xD2u); // XOR DX,DX
         } else {
             xb_cwd(&c->code);
@@ -657,17 +743,22 @@ static void emit_load_from_bx(x86_ctx_t *c, const sgcc_type_t *t) {
         x86_error(c, NULL, "type is not supported on x86 yet");
         return;
     }
-    if (t->size == 1) {
+    int sz = ty_bytes_c(c, t);
+    if (sz == 1) {
+        if (c->far_data) xb8(&c->code, 0x26u);
         xb_mov_al_mem_bx(&c->code);
         if (ty_is_unsigned(t)) { xb8(&c->code, 0x30u); xb8(&c->code, 0xE4u); }
         else xb_cbw(&c->code);
-    } else if (t->size == 2) {
+    } else if (sz == 2) {
+        if (c->far_data) xb8(&c->code, 0x26u);
         xb_mov_ax_mem_bx(&c->code);
-    } else if (t->size == 4) {
+    } else if (sz == 4) {
+        if (c->far_data) xb8(&c->code, 0x26u);
         xb_mov_ax_mem_bx(&c->code);
+        if (c->far_data) xb8(&c->code, 0x26u);
         xb_mov_dx_mem_bx_disp8(&c->code, 2);
     } else {
-        x86_error(c, NULL, "type size %d is not supported on x86 yet", t->size);
+        x86_error(c, NULL, "type size %d is not supported on x86 yet", sz);
     }
 }
 
@@ -677,19 +768,45 @@ static void emit_store_to_bx(x86_ctx_t *c, const sgcc_type_t *t) {
         x86_error(c, NULL, "type is not supported on x86 yet");
         return;
     }
-    if (t->size == 1) xb_mov_mem_bx_al(&c->code);
-    else if (t->size == 2) xb_mov_mem_bx_ax(&c->code);
-    else if (t->size == 4) {
+    int sz = ty_bytes_c(c, t);
+    if (sz == 1) {
+        if (c->far_data) xb8(&c->code, 0x26u);
+        xb_mov_mem_bx_al(&c->code);
+    } else if (sz == 2) {
+        if (c->far_data) xb8(&c->code, 0x26u);
         xb_mov_mem_bx_ax(&c->code);
+    } else if (sz == 4) {
+        if (c->far_data) xb8(&c->code, 0x26u);
+        xb_mov_mem_bx_ax(&c->code);
+        if (c->far_data) xb8(&c->code, 0x26u);
         xb_mov_mem_bx_disp8_dx(&c->code, 2);
     } else {
-        x86_error(c, NULL, "type size %d is not supported on x86 yet", t->size);
+        x86_error(c, NULL, "type size %d is not supported on x86 yet", sz);
     }
+}
+
+// Move address (AX or DX:AX) into BX (or ES:BX for far_data)
+static void emit_addr_to_bx(x86_ctx_t *c) {
+    if (c->far_data) {
+        xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC2u); // MOV ES, DX
+    }
+    xb_mov_rr(&c->code, R_BX, R_AX);
 }
 
 static int loop_enter(x86_ctx_t *c, const sgcc_node_t *n);
 static uint32_t align_up(uint32_t v, uint32_t a);
 #include "sgcc_x86_opt.inc"
+
+static void emit_addr_add_const(x86_ctx_t *c, uint32_t off) {
+    if (off == 0) return;
+    if (c->huge_data) {
+        xb_mov_reg_imm16(&c->code, R_BX, (uint16_t)(off & 0xFFFFu));
+        xb_mov_reg_imm16(&c->code, R_CX, (uint16_t)(off >> 16));
+        emit_call_sym(c, "__x86_huge_add");
+    } else {
+        xb_alu_ax_imm16(&c->code, 0x05u, (uint16_t)off);
+    }
+}
 
 // ---- アドレス ----
 static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n) {
@@ -699,6 +816,21 @@ static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n) {
         if (n->var->is_local) {
             uint16_t d = (uint16_t)(0u - (uint16_t)n->var->offset);
             xb_lea_ax_bp(&c->code, d);
+            if (c->far_data) {
+                xb8(&c->code, 0x8Cu); xb8(&c->code, 0xD2u); // MOV DX, SS
+            }
+        } else if (c->far_data) {
+            // MOV AX, off16 (+1); MOV DX, seg16 (+4, MZ reloc)
+            uint32_t w = c->code.len;
+            xb8(&c->code, 0xB8u); xb16(&c->code, 0);
+            xb8(&c->code, 0xBAu); xb16(&c->code, 0);
+            add_fix(c, w, X86_FIX_LOAD_FAR_PTR, false, n->var->name, 0);
+        } else if (c->far_code && n->var->is_func) {
+            // Medium model: 16-bit thunk offset in CSEG[0]
+            xb8(&c->code, 0xB8u);
+            uint32_t w = c->code.len;
+            xb16(&c->code, 0);
+            add_fix(c, w, X86_FIX_MED_THUNK, false, n->var->name, 0);
         } else {
             xb8(&c->code, 0xB8u); // MOV AX, imm16
             uint32_t w = c->code.len;
@@ -713,16 +845,14 @@ static void gen_addr(x86_ctx_t *c, const sgcc_node_t *n) {
     }
     if (n->kind == ND_MEMBER && n->member) {
         gen_addr(c, n->lhs);
-        if (n->member->offset > 0) {
-            xb_alu_ax_imm16(&c->code, 0x05u, (uint16_t)n->member->offset);
-        }
+        if (n->member->offset > 0) emit_addr_add_const(c, (uint32_t)n->member->offset);
         return;
     }
     if (n->kind == ND_CPART) {
         gen_expr(c, n->lhs);
         if (n->ival != 0) {
             int sz = (n->lhs && n->lhs->ty && n->lhs->ty->base) ? n->lhs->ty->base->size : 8;
-            xb_alu_ax_imm16(&c->code, 0x05u, (uint16_t)sz);
+            emit_addr_add_const(c, (uint32_t)sz);
         }
         return;
     }
@@ -759,13 +889,13 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             return;
         }
         xb_mov_reg_imm16(&c->code, R_AX, (uint16_t)n->ival);
-        if (ty_bytes(n->ty) == 4)
+        if (ty_bytes_c(c, n->ty) == 4)
             xb_mov_reg_imm16(&c->code, R_DX, (uint16_t)((uint64_t)n->ival >> 16));
         return;
     case ND_VAR:
         gen_addr(c, n);
         if (!ty_is_agg(n->ty)) {
-            xb_mov_rr(&c->code, R_BX, R_AX);
+            emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) {
                 if (!x86_fpu_on(c)) {
                     x86_error(c, n, "floating point requires --fpu=8087 or --fpu=287");
@@ -786,7 +916,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     case ND_DEREF:
         gen_expr(c, n->lhs);
         if (!ty_is_agg(n->ty)) {
-            xb_mov_rr(&c->code, R_BX, R_AX);
+            emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) emit_fp_load_bx(c, n->ty);
             else emit_load_from_bx(c, n->ty);
         }
@@ -794,7 +924,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     case ND_MEMBER:
         gen_addr(c, n);
         if (!ty_is_agg(n->ty)) {
-            xb_mov_rr(&c->code, R_BX, R_AX);
+            emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) emit_fp_load_bx(c, n->ty);
             else emit_load_from_bx(c, n->ty);
         }
@@ -802,7 +932,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     case ND_CPART:
         gen_addr(c, n);
         if (!ty_is_agg(n->ty)) {
-            xb_mov_rr(&c->code, R_BX, R_AX);
+            emit_addr_to_bx(c);
             if (ty_is_fp(n->ty)) {
                 if (!x86_fpu_on(c)) {
                     x86_error(c, n, "floating point requires --fpu=8087 or --fpu=287");
@@ -828,7 +958,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             xb8(&c->code, 0xD9u); xb8(&c->code, 0xE0u); // FCHS
             return;
         }
-        if (ty_bytes(n->ty) == 4) {
+        if (ty_bytes_c(c, n->ty) == 4) {
             xb8(&c->code, 0xF7u); xb8(&c->code, 0xD0u); // NOT AX
             xb8(&c->code, 0xF7u); xb8(&c->code, 0xD2u); // NOT DX
             xb_alu_ax_imm16(&c->code, 0x05u, 1);          // ADD AX,1
@@ -839,7 +969,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_BITNOT:
         gen_expr(c, n->lhs);
-        if (ty_bytes(n->ty) == 4) {
+        if (ty_bytes_c(c, n->ty) == 4) {
             xb8(&c->code, 0xF7u); xb8(&c->code, 0xD0u);
             xb8(&c->code, 0xF7u); xb8(&c->code, 0xD2u);
         } else {
@@ -857,6 +987,27 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         if (n->lhs->ty &&
             (n->lhs->ty->kind == TY_STRUCT || n->lhs->ty->kind == TY_UNION ||
              n->lhs->ty->kind == TY_COMPLEX || ty_is_mem(n->lhs->ty))) {
+            if (c->far_data) {
+                // Use __x86_far_memcpy(dst, src, size) — returns dst in DX:AX
+                uint32_t sz = (uint32_t)n->lhs->ty->size;
+                gen_expr(c, n->rhs);
+                xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                gen_addr(c, n->lhs);
+                xb_pop_reg(&c->code, R_BX);
+                xb_pop_reg(&c->code, R_CX); // CX:BX = src, DX:AX = dst
+                xb_mov_reg_imm16(&c->code, R_SI, (uint16_t)(sz >> 16));
+                xb_push_reg(&c->code, R_SI);
+                xb_mov_reg_imm16(&c->code, R_SI, (uint16_t)(sz & 0xFFFFu));
+                xb_push_reg(&c->code, R_SI);
+                xb_push_reg(&c->code, R_CX);
+                xb_push_reg(&c->code, R_BX);
+                xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                emit_call_sym(c, "__x86_far_memcpy");
+                xb_add_sp_imm16(&c->code, 12);
+                return;
+            }
             // 構造体・共用体・複素数・メモリ型はアドレスからアドレスへバイト写し
             gen_expr(c, n->rhs);
             xb_push_reg(&c->code, R_AX);
@@ -883,11 +1034,11 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             gen_expr(c, n->rhs);
             emit_convert(c, n->rhs->ty, n->lhs->ty);
             gen_addr(c, n->lhs);
-            xb_mov_rr(&c->code, R_BX, R_AX);
+            emit_addr_to_bx(c);
             emit_fp_store_bx(c, n->lhs->ty, false); // FST（値を残す）
             return;
         }
-        bool w32 = ty_bytes(n->lhs->ty) == 4;
+        bool w32 = ty_bytes_c(c, n->lhs->ty) == 4;
         gen_expr(c, n->rhs);
         emit_convert(c, n->rhs->ty, n->lhs->ty);
         if (w32) {
@@ -897,7 +1048,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
             xb_push_reg(&c->code, R_AX);
         }
         gen_addr(c, n->lhs);
-        xb_mov_rr(&c->code, R_BX, R_AX);
+        emit_addr_to_bx(c);
         if (w32) {
             xb_pop_reg(&c->code, R_AX);
             xb_pop_reg(&c->code, R_DX);
@@ -949,9 +1100,26 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         bool indirect = (n->func_name == NULL);
         if (!indirect && strcmp(n->func_name, "__sgcc_va_start") == 0) {
             xb_lea_ax_bp(&c->code, (uint16_t)c->cur_va_off);
+            if (c->far_data) {
+                xb8(&c->code, 0x8Cu); xb8(&c->code, 0xD2u); // MOV DX, SS
+            }
             return;
         }
         const sgcc_type_t *fty = call_func_type(n);
+        const sgcc_obj_t *callee_obj = (!indirect && n->func_name)
+                                           ? x86_find_global2(c->unit, n->func_name)
+                                           : NULL;
+        bool is_win16_imp = c->ne_mode && callee_obj &&
+                            ((callee_obj->win16_flags & SGCC_W16_IMPORT) != 0) &&
+                            callee_obj->import_mod != NULL;
+        bool is_pascal = c->ne_mode &&
+                         ((fty && fty->is_pascal) ||
+                          (callee_obj && (callee_obj->win16_flags &
+                                          (SGCC_W16_PASCAL | SGCC_W16_CALLBACK | SGCC_W16_IMPORT)) != 0));
+        bool call_far = c->far_code || is_win16_imp ||
+                        (c->ne_mode && (is_pascal ||
+                                        (callee_obj && (callee_obj->win16_flags &
+                                                        (SGCC_W16_CALLBACK | SGCC_W16_EXPORT)) != 0)));
         const sgcc_node_t *argv[16];
         const sgcc_type_t *aty[16];
         int argc = 0;
@@ -968,21 +1136,60 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
                                  n->ty->kind == TY_STRUCT ||
                                  n->ty->kind == TY_UNION);
         uint32_t total = 0;
+        uint32_t ind_slot = 0;
         if (indirect) {
             gen_expr(c, n->lhs);
-            xb_push_reg(&c->code, R_AX);
-            total += 2;
+            if (call_far) {
+                if (!c->far_data) {
+                    // Medium model / Small NE: AX = CSEG[0] offset, load DX = CSEG[0] selector/para
+                    xb8(&c->code, 0xBAu);
+                    uint32_t sw = c->code.len;
+                    xb16(&c->code, 0);
+                    add_fix(c, sw, X86_FIX_SEG16, false, "__x86_cseg0", 0);
+                }
+                xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                ind_slot = 4;
+            } else {
+                xb_push_reg(&c->code, R_AX);
+                ind_slot = 2;
+            }
+            total += ind_slot;
         }
-        for (int i = argc - 1; i >= 0; i--) {
-            if (ty_is_mem(aty[i]) || aty[i]->kind == TY_STRUCT ||
-                aty[i]->kind == TY_UNION) {
-                gen_expr(c, argv[i]); // 番地を 1 語で渡す
+        if (ret_mem && is_pascal) {
+            if (!n->ret_var) {
+                x86_error(c, n, "missing hidden return storage");
+                return;
+            }
+            uint16_t d = (uint16_t)(0u - (uint16_t)n->ret_var->offset);
+            xb_lea_ax_bp(&c->code, d);
+            if (c->far_data) {
+                xb8(&c->code, 0x8Cu); xb8(&c->code, 0xD2u); // MOV DX, SS
+                xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                total += 4;
+            } else {
                 xb_push_reg(&c->code, R_AX);
                 total += 2;
+            }
+        }
+        for (int idx = 0; idx < argc; idx++) {
+            int i = is_pascal ? idx : (argc - 1 - idx);
+            if (ty_is_mem(aty[i]) || aty[i]->kind == TY_STRUCT ||
+                aty[i]->kind == TY_UNION) {
+                gen_expr(c, argv[i]); // 番地を渡す（near=2B, far=4B）
+                if (c->far_data) {
+                    xb_push_reg(&c->code, R_DX);
+                    xb_push_reg(&c->code, R_AX);
+                    total += 4;
+                } else {
+                    xb_push_reg(&c->code, R_AX);
+                    total += 2;
+                }
                 continue;
             }
             if (ty_is_fp(aty[i])) {
-                int asz = ty_bytes(aty[i]);
+                int asz = ty_bytes_c(c, aty[i]);
                 if (!x86_fpu_on(c)) {
                     x86_error(c, argv[i], "floating point requires --fpu=8087 or --fpu=287");
                     return;
@@ -992,11 +1199,11 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
                 int nn = (asz == 4) ? 4 : 8;
                 xb_sub_sp_imm16(&c->code, (uint16_t)nn);
                 xb_mov_bx_sp(&c->code);
-                emit_fp_store_bx(c, aty[i], true);
+                emit_fp_store_ss_bx(c, aty[i], true);
                 total += (uint32_t)nn;
                 continue;
             }
-            int asz = ty_bytes(aty[i]);
+            int asz = ty_bytes_c(c, aty[i]);
             if (asz > 8) {
                 x86_error(c, argv[i], "argument size is not supported on x86 yet");
                 return;
@@ -1012,33 +1219,57 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
                 total += 2;
             }
         }
-        if (ret_mem) {
+        if (ret_mem && !is_pascal) {
             if (!n->ret_var) {
                 x86_error(c, n, "missing hidden return storage");
                 return;
             }
             uint16_t d = (uint16_t)(0u - (uint16_t)n->ret_var->offset);
             xb_lea_ax_bp(&c->code, d);
-            xb_push_reg(&c->code, R_AX);
-            total += 2;
+            if (c->far_data) {
+                xb8(&c->code, 0x8Cu); xb8(&c->code, 0xD2u); // MOV DX, SS
+                xb_push_reg(&c->code, R_DX);
+                xb_push_reg(&c->code, R_AX);
+                total += 4;
+            } else {
+                xb_push_reg(&c->code, R_AX);
+                total += 2;
+            }
         }
         uint32_t arg_total = total;
         if (indirect) {
-            uint32_t off = arg_total - 2u;
+            uint32_t off = arg_total - ind_slot;
             xb_mov_bx_sp(&c->code);
-            xb8(&c->code, 0x8Bu); // MOV BX,[BX+off]
-            xb8(&c->code, 0x9Fu);
-            xb16(&c->code, (uint16_t)off);
-            xb8(&c->code, 0xFFu); xb8(&c->code, 0xD3u); // CALL BX
+            if (call_far) {
+                // CALL FAR DWORD PTR SS:[BX + off] (36 FF 9F off16)
+                xb8(&c->code, 0x36u);
+                xb8(&c->code, 0xFFu); xb8(&c->code, 0x9Fu);
+                xb16(&c->code, (uint16_t)off);
+            } else {
+                if (c->multi_exe) xb8(&c->code, 0x36u); // SS:
+                xb8(&c->code, 0x8Bu); // MOV BX,[BX+off]
+                xb8(&c->code, 0x9Fu);
+                xb16(&c->code, (uint16_t)off);
+                xb8(&c->code, 0xFFu); xb8(&c->code, 0xD3u); // CALL BX
+            }
+        } else if (is_win16_imp) {
+            ne_emit_import_call(c, callee_obj->import_mod, callee_obj->import_ord);
+        } else if (call_far && !c->far_code) {
+            uint32_t co = c->code.len;
+            xb8(&c->code, 0x9Au); xb16(&c->code, 0); xb16(&c->code, 0);
+            add_fix(c, co, X86_FIX_FAR_CALL, false, n->func_name, 0);
         } else {
-            uint32_t co = xb_call_placeholder(&c->code);
-            add_fix(c, co, X86_FIX_REL16, false, n->func_name, 0);
+            emit_call_sym(c, n->func_name);
         }
-        if (arg_total) xb_add_sp_imm16(&c->code, (uint16_t)arg_total);
+        uint32_t caller_clean = is_pascal ? ind_slot : arg_total;
+        if (caller_clean) xb_add_sp_imm16(&c->code, (uint16_t)caller_clean);
         if (ret_mem) {
             if (n->ret_var) {
                 uint16_t d = (uint16_t)(0u - (uint16_t)n->ret_var->offset);
                 xb_lea_ax_bp(&c->code, d);
+                if (c->far_data) {
+                    xb8(&c->code, 0x8Cu); xb8(&c->code, 0xD2u); // MOV DX, SS
+                }
             }
         }
         return;
@@ -1050,8 +1281,79 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
     // 二項演算・比較
     bool cmp = (n->kind == ND_EQ || n->kind == ND_NE || n->kind == ND_LT || n->kind == ND_LE);
     bool shift = (n->kind == ND_SHL || n->kind == ND_SHR);
-    bool w32 = expr_is_32(n->lhs) || expr_is_32(n->rhs) ||
-               (n->ty && n->ty->size == 4);
+    bool lhs_ptr = ty_is_ptr_like(n->lhs->ty);
+    bool rhs_ptr = ty_is_ptr_like(n->rhs->ty);
+    if (c->far_data && (lhs_ptr || rhs_ptr)) {
+        if (n->kind == ND_ADD) {
+            const sgcc_node_t *pn = lhs_ptr ? n->lhs : n->rhs;
+            const sgcc_node_t *in = lhs_ptr ? n->rhs : n->lhs;
+            gen_expr(c, pn);
+            xb_push_reg(&c->code, R_DX);
+            xb_push_reg(&c->code, R_AX);
+            gen_expr(c, in);
+            emit_convert(c, in->ty, &k_ty_long32_x86);
+            xb_mov_rr(&c->code, R_CX, R_DX);
+            xb_mov_rr(&c->code, R_BX, R_AX);
+            xb_pop_reg(&c->code, R_AX);
+            xb_pop_reg(&c->code, R_DX);
+            if (c->huge_data) emit_call_sym(c, "__x86_huge_add");
+            else xb_alu_rr(&c->code, 0x01u, R_AX, R_BX); // ADD AX, BX (preserve DX seg)
+            return;
+        }
+        if (n->kind == ND_SUB && lhs_ptr && !rhs_ptr) {
+            gen_expr(c, n->lhs);
+            xb_push_reg(&c->code, R_DX);
+            xb_push_reg(&c->code, R_AX);
+            gen_expr(c, n->rhs);
+            emit_convert(c, n->rhs->ty, &k_ty_long32_x86);
+            xb_mov_rr(&c->code, R_CX, R_DX);
+            xb_mov_rr(&c->code, R_BX, R_AX);
+            xb_pop_reg(&c->code, R_AX);
+            xb_pop_reg(&c->code, R_DX);
+            if (c->huge_data) {
+                // Negate CX:BX then add
+                xb8(&c->code, 0xF7u); xb8(&c->code, 0xD3u); // NOT BX
+                xb8(&c->code, 0xF7u); xb8(&c->code, 0xD1u); // NOT CX
+                xb8(&c->code, 0x83u); xb8(&c->code, 0xC3u); xb8(&c->code, 1); // ADD BX, 1
+                xb8(&c->code, 0x83u); xb8(&c->code, 0xD1u); xb8(&c->code, 0); // ADC CX, 0
+                emit_call_sym(c, "__x86_huge_add");
+            } else {
+                xb_alu_rr(&c->code, 0x29u, R_AX, R_BX); // SUB AX, BX (preserve DX seg)
+            }
+            return;
+        }
+        if (n->kind == ND_SUB && lhs_ptr && rhs_ptr) {
+            gen_expr(c, n->lhs);
+            xb_push_reg(&c->code, R_DX);
+            xb_push_reg(&c->code, R_AX);
+            gen_expr(c, n->rhs);
+            xb_mov_rr(&c->code, R_CX, R_DX);
+            xb_mov_rr(&c->code, R_BX, R_AX);
+            xb_pop_reg(&c->code, R_AX);
+            xb_pop_reg(&c->code, R_DX);
+            emit_call_sym(c, "__x86_ptr_diff");
+            return;
+        }
+        if (cmp) {
+            gen_expr(c, n->lhs);
+            if (!lhs_ptr) emit_convert(c, n->lhs->ty, &k_ty_ulong32_x86);
+            xb_push_reg(&c->code, R_DX);
+            xb_push_reg(&c->code, R_AX);
+            gen_expr(c, n->rhs);
+            if (!rhs_ptr) emit_convert(c, n->rhs->ty, &k_ty_ulong32_x86);
+            xb_mov_rr(&c->code, R_CX, R_DX);
+            xb_mov_rr(&c->code, R_BX, R_AX);
+            xb_pop_reg(&c->code, R_AX);
+            xb_pop_reg(&c->code, R_DX);
+            emit_call_sym(c, "__x86_ptr_cmp");
+            xb_alu_ax_imm16(&c->code, 0x3Du, 0); // CMP AX, 0
+            int cond = (n->kind == ND_EQ) ? 4 : (n->kind == ND_NE) ? 5 : (n->kind == ND_LT) ? 12 : 14;
+            xb_setcc_16(&c->code, cond);
+            return;
+        }
+    }
+    bool w32 = expr_is_32_c(c, n->lhs) || expr_is_32_c(c, n->rhs) ||
+               (n->ty && ty_bytes_c(c, n->ty) == 4);
     bool is_u = common_is_unsigned(n->lhs->ty, n->rhs->ty);
     if (shift) is_u = (n->ty && n->ty->is_unsigned);
     if (ty_is_fp(n->lhs->ty) || ty_is_fp(n->rhs->ty)) {
@@ -1222,9 +1524,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         gen_expr(c, n->rhs);
         emit_convert(c, n->rhs->ty, &k_ty_int_x86);
         xb_push_reg(&c->code, R_AX); // 回数
-        uint32_t co = xb_call_placeholder(&c->code);
-        add_fix(c, co, X86_FIX_REL16, false,
-                (n->kind == ND_SHL) ? "shl32" : (is_u ? "lsr32" : "asr32"), 0);
+        emit_call_sym(c, (n->kind == ND_SHL) ? "shl32" : (is_u ? "lsr32" : "asr32"));
         xb_add_sp_imm16(&c->code, 6);
         return;
     }
@@ -1285,9 +1585,7 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         xb_push_reg(&c->code, R_BX);
         xb_push_reg(&c->code, R_DX);
         xb_push_reg(&c->code, R_AX);
-        uint32_t co = xb_call_placeholder(&c->code);
-        add_fix(c, co, X86_FIX_REL16, false,
-                is_u ? "udiv32" : "sdiv32", 0);
+        emit_call_sym(c, is_u ? "udiv32" : "sdiv32");
         xb_add_sp_imm16(&c->code, 8);
         if (n->kind == ND_MOD) {
             xb_mov_rr(&c->code, R_AX, R_BX); // 余りは CX:BX（BX が下位）
@@ -1322,14 +1620,20 @@ static void gen_expr(x86_ctx_t *c, const sgcc_node_t *n) {
         xb_push_reg(&c->code, R_CX); // 右の上位
         xb_push_reg(&c->code, R_BX); // 右の下位
         xb8(&c->code, 0x89u); xb8(&c->code, 0xE7u); // MOV DI,SP
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0x8Bu); xb8(&c->code, 0x05u); // MOV AX,[DI] (右の下位)
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0xF7u); xb8(&c->code, 0x65u); xb8(&c->code, 0x04u); // MUL word [DI+4]
         xb_mov_rr(&c->code, R_BX, R_AX);
         xb_mov_rr(&c->code, R_CX, R_DX);
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0x8Bu); xb8(&c->code, 0x05u); // MOV AX,[DI]
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0xF7u); xb8(&c->code, 0x65u); xb8(&c->code, 0x06u); // MUL word [DI+6]
         xb_alu_rr(&c->code, 0x01u, R_CX, R_AX);
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0x8Bu); xb8(&c->code, 0x45u); xb8(&c->code, 0x02u); // MOV AX,[DI+2]
+        if (c->multi_exe) xb8(&c->code, 0x36u);
         xb8(&c->code, 0xF7u); xb8(&c->code, 0x65u); xb8(&c->code, 0x04u); // MUL word [DI+4]
         xb_alu_rr(&c->code, 0x01u, R_CX, R_AX);
         xb_mov_rr(&c->code, R_AX, R_BX);
@@ -1419,7 +1723,7 @@ static void gen_stmt(x86_ctx_t *c, const sgcc_node_t *n) {
         return;
     case ND_SWITCH: {
         gen_expr(c, n->cond);
-        const bool sw32 = (ty_bytes(n->cond->ty) == 4);
+        const bool sw32 = (ty_bytes_c(c, n->cond->ty) == 4);
         int d = loop_enter(c, n);
         if (d < 0) return;
         c->n_break[d] = 0;
@@ -1673,9 +1977,16 @@ static bool x86_resolve(const x86_ctx_t *c, const char *name, uint32_t *addr) {
 }
 
 static void x86_emit_function(x86_ctx_t *c, sgcc_obj_t *fn) {
-    if ((c->opt != SGCC_O0) && ox_function(c, fn)) return;
-    // ローカルのオフセット
-    int off = 0;
+    if (!c->multi_exe && (c->opt != SGCC_O0) && ox_function(c, fn)) return;
+    bool fn_pascal = c->ne_mode &&
+                     ((fn->win16_flags & (SGCC_W16_PASCAL | SGCC_W16_CALLBACK)) != 0 ||
+                      (fn->ty && fn->ty->is_pascal));
+    bool fn_cb = c->ne_mode && ((fn->win16_flags & SGCC_W16_CALLBACK) != 0);
+    bool fn_far = c->far_code ||
+                  (c->ne_mode && (fn_pascal || fn_cb || (fn->win16_flags & SGCC_W16_EXPORT) != 0));
+
+    // ローカルのオフセット (Win16 CALLBACK reserves [BP-2] for saved caller DS)
+    int off = fn_cb ? 2 : 0;
     for (sgcc_obj_t *l = fn->locals; l; l = l->next) {
         int al = (l->ty->align > 0) ? l->ty->align : 1;
         int sz = (l->ty->size > 0) ? l->ty->size : 1;
@@ -1685,20 +1996,35 @@ static void x86_emit_function(x86_ctx_t *c, sgcc_obj_t *fn) {
     }
     int frame_size = (off + 1) & ~1;
     fn->stack_size = frame_size;
-    fn->sym_addr = (uint32_t)X86_COM_BASE + c->code.len;
+    fn->sym_addr = c->multi_exe ? c->code.len : ((uint32_t)X86_COM_BASE + c->code.len);
 
-    xb8(&c->code, 0x55u);             // PUSH BP
-    xb8(&c->code, 0x89u); xb8(&c->code, 0xE5u); // MOV BP,SP
-    if (frame_size > 0) xb_sub_sp_imm16(&c->code, (uint16_t)frame_size);
+    if (fn_cb) {
+        // Win16 CALLBACK prologue: INC BP; PUSH BP; MOV BP,SP; PUSH DS; MOV AX,DGROUP; MOV DS,AX
+        xb8(&c->code, 0x45u);                       // INC BP
+        xb8(&c->code, 0x55u);                       // PUSH BP
+        xb8(&c->code, 0x89u); xb8(&c->code, 0xE5u); // MOV BP,SP
+        xb8(&c->code, 0x1Eu);                       // PUSH DS (saved at [BP-2])
+        xb8(&c->code, 0xB8u);                       // MOV AX, seg(DGROUP)
+        uint32_t sw = c->code.len;
+        xb16(&c->code, 0xFFFFu);
+        add_fix(c, sw, X86_FIX_SEG16, false, "__x86_dgroup", 0);
+        xb8(&c->code, 0x8Eu); xb8(&c->code, 0xD8u); // MOV DS, AX
+        if (frame_size > 2) xb_sub_sp_imm16(&c->code, (uint16_t)(frame_size - 2));
+    } else {
+        xb8(&c->code, 0x55u);             // PUSH BP
+        xb8(&c->code, 0x89u); xb8(&c->code, 0xE5u); // MOV BP,SP
+        if (frame_size > 0) xb_sub_sp_imm16(&c->code, (uint16_t)frame_size);
+    }
 
     // 仮引数を呼び出し元のスタックからローカルへ写す
     sgcc_obj_t *plist[16];
     int np = 0;
     for (sgcc_obj_t *p = fn->params; p && np < 16; p = p->next) plist[np++] = p;
-    int in_off = 4;
+    int base_off = fn_far ? 6 : 4;
+    int in_off = base_off;
     for (int i = 0; i < np; i++) {
-        const sgcc_obj_t *po = plist[np - 1 - i];
-        int sz = ty_bytes(po->ty);
+        const sgcc_obj_t *po = fn_pascal ? plist[i] : plist[np - 1 - i];
+        int sz = ty_bytes_c(c, po->ty);
         int words = (sz + 1) >> 1;
         for (int w = 0; w < words; w++) {
             xb_mov_ax_mem_bp(&c->code, (uint16_t)(in_off + w * 2));
@@ -1713,6 +2039,7 @@ static void x86_emit_function(x86_ctx_t *c, sgcc_obj_t *fn) {
         }
         in_off += (sz + 1) & ~1;
     }
+    uint16_t pascal_arg_bytes = (uint16_t)(in_off - base_off);
     c->cur_va_off = (uint32_t)in_off;
 
     c->cur_ret_ty = fn->ty ? fn->ty->ret_ty : NULL;
@@ -1739,9 +2066,21 @@ static void x86_emit_function(x86_ctx_t *c, sgcc_obj_t *fn) {
             break;
         }
     }
-    xb8(&c->code, 0x89u); xb8(&c->code, 0xECu); // MOV SP,BP
-    xb8(&c->code, 0x5Du);                        // POP BP
-    xb8(&c->code, 0xC3u);                        // RET
+    if (fn_cb) {
+        xb8(&c->code, 0x8Du); xb8(&c->code, 0x66u); xb8(&c->code, 0xFEu); // LEA SP, [BP-2]
+        xb8(&c->code, 0x1Fu); // POP DS
+        xb8(&c->code, 0x5Du); // POP BP
+        xb8(&c->code, 0x4Du); // DEC BP
+    } else {
+        xb8(&c->code, 0x89u); xb8(&c->code, 0xECu); // MOV SP,BP
+        xb8(&c->code, 0x5Du);                        // POP BP
+    }
+    if (fn_pascal && pascal_arg_bytes > 0) {
+        xb8(&c->code, fn_far ? 0xCAu : 0xC2u); // RETF imm16 / RET imm16
+        xb16(&c->code, pascal_arg_bytes);
+    } else {
+        xb8(&c->code, fn_far ? 0xCBu : 0xC3u); // RETF / RET
+    }
 }
 
 static bool x86_map_old_addr(x86_ctx_t *c, uint32_t old, uint32_t *out) {
@@ -2074,9 +2413,13 @@ static void x86_build_reach(const sgcc_unit_t *u, x86_reach_t *r, bool all_globa
         for (int i = 0; i < u->n_reach_roots; i++) x86_reach_mark(r, u->reach_roots[i]);
     } else {
         x86_reach_mark(r, u->args_wrapper ? "__sgcc_start_main" : "main");
+        x86_reach_mark(r, "WinMain");
+        x86_reach_mark(r, "LibMain");
+        x86_reach_mark(r, "WEP");
         for (sgcc_obj_t *g = u->globals; g; g = g->next) {
-            if (g->is_func && g->is_defined && !g->is_static &&
-                (all_globals || strncmp(g->name, "__sgcc_", 7) != 0))
+            if (g->is_func && g->is_defined &&
+                ((!g->is_static && (all_globals || strncmp(g->name, "__sgcc_", 7) != 0)) ||
+                 (g->win16_flags & (SGCC_W16_CALLBACK | SGCC_W16_EXPORT)) != 0))
                 x86_reach_mark(r, g->name);
         }
     }
@@ -2254,6 +2597,726 @@ static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
     return true;
 }
 
+static void x86_ctx_free(x86_ctx_t *c) {
+    for (x86_fixup_t *f = c->fixups; f;) {
+        x86_fixup_t *nx = f->next;
+        free(f->sym);
+        free(f);
+        f = nx;
+    }
+    for (int i = 0; i < X86_MAX_LOOPS; i++) {
+        free(c->break_jumps[i]);
+        free(c->cont_jumps[i]);
+    }
+    free(c->ret_jumps);
+    free(c->chunks);
+    free(c->chunk_old);
+    free(c->chunk_kind);
+    if (c->link_script) sgcc_link_free(c->link_script);
+    if (c->n_csegs > 0 && c->csegs) {
+        if (c->cur_cseg >= 0 && c->cur_cseg < c->n_csegs)
+            c->csegs[c->cur_cseg].buf = c->code;
+        for (int i = 0; i < c->n_csegs; i++) {
+            free(c->csegs[i].buf.data);
+            free(c->csegs[i].buf.j);
+        }
+        free(c->csegs);
+        c->code.data = NULL;
+        c->code.j = NULL;
+    } else {
+        free(c->code.data);
+        free(c->code.j);
+    }
+    if (c->dsegs) {
+        for (int i = 0; i < c->n_dsegs; i++) {
+            free(c->dsegs[i].buf.data);
+            free(c->dsegs[i].buf.j);
+        }
+        free(c->dsegs);
+    }
+    free(c->msyms);
+    free(c->mz_relocs);
+    free(c->dyn_rt);
+    free(c->ol);
+    free(c->op);
+    free(c->data.data);
+    free(c->fpdata.data);
+}
+
+// ---- Multi-segment MZ .EXE helpers (compact / medium / large / huge) ----
+static int x86_cseg_new(x86_ctx_t *c) {
+    if (c->n_csegs > 0 && c->cur_cseg >= 0 && c->cur_cseg < c->n_csegs)
+        c->csegs[c->cur_cseg].buf = c->code;
+    if (c->n_csegs >= c->cap_csegs) {
+        int nc = c->cap_csegs ? c->cap_csegs * 2 : 8;
+        x86_seg_t *na = (x86_seg_t *)realloc(c->csegs, (size_t)nc * sizeof(x86_seg_t));
+        if (!na) return -1;
+        c->csegs = na;
+        c->cap_csegs = nc;
+    }
+    int idx = c->n_csegs++;
+    memset(&c->csegs[idx], 0, sizeof(x86_seg_t));
+    c->cur_cseg = idx;
+    c->code = c->csegs[idx].buf;
+    return idx;
+}
+
+static void x86_cseg_switch(x86_ctx_t *c, int idx) {
+    if (c->cur_cseg == idx) return;
+    if (c->cur_cseg >= 0 && c->cur_cseg < c->n_csegs)
+        c->csegs[c->cur_cseg].buf = c->code;
+    c->cur_cseg = idx;
+    c->code = c->csegs[idx].buf;
+}
+
+static int x86_dseg_new(x86_ctx_t *c) {
+    if (c->n_dsegs >= c->cap_dsegs) {
+        int nc = c->cap_dsegs ? c->cap_dsegs * 2 : 8;
+        x86_seg_t *na = (x86_seg_t *)realloc(c->dsegs, (size_t)nc * sizeof(x86_seg_t));
+        if (!na) return -1;
+        c->dsegs = na;
+        c->cap_dsegs = nc;
+    }
+    int idx = c->n_dsegs++;
+    memset(&c->dsegs[idx], 0, sizeof(x86_seg_t));
+    return idx;
+}
+
+static int x86_msym_add(x86_ctx_t *c, const char *name, int seg_idx,
+                        uint16_t para, uint16_t off, bool is_func) {
+    if (c->n_msyms >= c->cap_msyms) {
+        int nc = c->cap_msyms ? c->cap_msyms * 2 : 64;
+        x86_msym_t *na = (x86_msym_t *)realloc(c->msyms, (size_t)nc * sizeof(x86_msym_t));
+        if (!na) return -1;
+        c->msyms = na;
+        c->cap_msyms = nc;
+    }
+    int idx = c->n_msyms++;
+    c->msyms[idx].name = name;
+    c->msyms[idx].seg_idx = seg_idx;
+    c->msyms[idx].para = para;
+    c->msyms[idx].off = off;
+    c->msyms[idx].is_func = is_func;
+    c->msyms[idx].thunk_off = 0;
+    return idx;
+}
+
+static void x86_mz_add_reloc(x86_ctx_t *c, uint16_t seg_para, uint32_t byte_off) {
+    if (c->n_mz_relocs >= c->cap_mz_relocs) {
+        int nc = c->cap_mz_relocs ? c->cap_mz_relocs * 2 : 64;
+        x86_mz_reloc_t *na = (x86_mz_reloc_t *)realloc(
+            c->mz_relocs, (size_t)nc * sizeof(x86_mz_reloc_t));
+        if (!na) return;
+        c->mz_relocs = na;
+        c->cap_mz_relocs = nc;
+    }
+    uint16_t r_seg = (uint16_t)(seg_para + (uint16_t)(byte_off >> 4));
+    uint16_t r_off = (uint16_t)(byte_off & 15u);
+    c->mz_relocs[c->n_mz_relocs].off = r_off;
+    c->mz_relocs[c->n_mz_relocs].seg = r_seg;
+    c->n_mz_relocs++;
+}
+
+static bool x86_mresolve(const x86_ctx_t *c, const char *name,
+                         uint16_t *out_para, uint16_t *out_off,
+                         bool *out_is_func, uint16_t *out_thunk) {
+    if (!name) return false;
+    if (out_thunk) *out_thunk = 0;
+    if (strcmp(name, "__x86_cseg0") == 0) {
+        *out_para = 0; *out_off = 0;
+        if (out_is_func) *out_is_func = true;
+        return true;
+    }
+    // 1. User-defined functions first (allows overriding runtime functions)
+    for (int i = 0; i < c->n_msyms; i++) {
+        if (c->msyms[i].is_func && strcmp(c->msyms[i].name, name) == 0) {
+            *out_para = c->msyms[i].para;
+            *out_off = c->msyms[i].off;
+            if (out_is_func) *out_is_func = true;
+            if (out_thunk) *out_thunk = c->msyms[i].thunk_off;
+            return true;
+        }
+    }
+    // 2. Dynamic runtime functions (in CSEG[0], para = 0)
+    uint32_t roff = 0;
+    if (x86_lookup_dyn_rt(c, name, &roff)) {
+        *out_para = 0;
+        *out_off = (uint16_t)roff;
+        if (out_is_func) *out_is_func = true;
+        if (out_thunk) *out_thunk = (uint16_t)roff; // already in CSEG[0]
+        return true;
+    }
+    // 3. Built-in data symbols (in DGROUP = dsegs[0])
+    uint16_t dg_para = (c->n_dsegs > 0) ? c->dsegs[0].para : 0;
+    if (strcmp(name, "stdin") == 0)          { *out_para = dg_para; *out_off = (uint16_t)c->addr_stdin;    if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "stdout") == 0)         { *out_para = dg_para; *out_off = (uint16_t)c->addr_stdout;   if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "stderr") == 0)         { *out_para = dg_para; *out_off = (uint16_t)c->addr_stderr;   if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "errno") == 0)          { *out_para = dg_para; *out_off = (uint16_t)c->addr_errno;    if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "_sgcc_sig_tbl") == 0)  { *out_para = dg_para; *out_off = (uint16_t)c->addr_sig_tbl;  if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "__x86_heap_cur") == 0) { *out_para = dg_para; *out_off = (uint16_t)c->addr_heap_cur; if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "__x86_heap_end") == 0) { *out_para = dg_para; *out_off = (uint16_t)c->addr_heap_end; if (out_is_func) *out_is_func = false; return true; }
+    if (strcmp(name, "__bss_end") == 0)      { *out_para = dg_para; *out_off = (uint16_t)c->addr_image_end;if (out_is_func) *out_is_func = false; return true; }
+    // 4. Stubbed external symbols
+    if (strcmp(name, "__sgx_read_file") == 0 || strcmp(name, "__sgx_write_file") == 0 ||
+        strcmp(name, "remove") == 0 || strcmp(name, "rename") == 0) {
+        if (x86_lookup_dyn_rt(c, "rt_err", &roff)) {
+            *out_para = 0; *out_off = (uint16_t)roff;
+            if (out_is_func) *out_is_func = true;
+            if (out_thunk) *out_thunk = (uint16_t)roff;
+            return true;
+        }
+    }
+    if (strcmp(name, "__sgx_ms") == 0 || strcmp(name, "__sgcc_get_fpscr") == 0 ||
+        (!c->far_data && !c->ne_mode && (strcmp(name, "malloc") == 0 || strcmp(name, "calloc") == 0 ||
+                          strcmp(name, "realloc") == 0))) {
+        if (x86_lookup_dyn_rt(c, "rt_zero", &roff)) {
+            *out_para = 0; *out_off = (uint16_t)roff;
+            if (out_is_func) *out_is_func = true;
+            if (out_thunk) *out_thunk = (uint16_t)roff;
+            return true;
+        }
+    }
+    if (strcmp(name, "__sgcc_set_fpscr") == 0 || (!c->far_data && !c->ne_mode && strcmp(name, "free") == 0)) {
+        if (x86_lookup_dyn_rt(c, "rt_noop", &roff)) {
+            *out_para = 0; *out_off = (uint16_t)roff;
+            if (out_is_func) *out_is_func = true;
+            if (out_thunk) *out_thunk = (uint16_t)roff;
+            return true;
+        }
+    }
+    // 5. User data / BSS / string symbols
+    for (int i = 0; i < c->n_msyms; i++) {
+        if (!c->msyms[i].is_func && strcmp(c->msyms[i].name, name) == 0) {
+            *out_para = c->msyms[i].para;
+            *out_off = c->msyms[i].off;
+            if (out_is_func) *out_is_func = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t x86_main_arg_bytes(const x86_ctx_t *c, const sgcc_unit_t *unit) {
+    if (unit->args_wrapper) return 0;
+    for (sgcc_obj_t *g = unit->globals; g; g = g->next) {
+        if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0) {
+            if (!g->ty || g->ty->kind != TY_FUNC || g->ty->n_params <= 0) return 0;
+            uint32_t tot = 0;
+            for (int i = 0; i < g->ty->n_params; i++) {
+                const sgcc_type_t *pt = (g->ty->param_tys && g->ty->param_tys[i])
+                                            ? g->ty->param_tys[i]
+                                            : &k_ty_int_x86;
+                tot += (uint32_t)((ty_bytes_c(c, pt) + 1) & ~1);
+            }
+            return tot;
+        }
+    }
+    return 0;
+}
+
+static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char *out_path) {
+    sgcc_diag_t *diag = c->diag;
+    const char *entry_sym = unit->args_wrapper ? "__sgcc_start_main" : "main";
+    uint32_t main_arg_bytes = x86_main_arg_bytes(c, unit);
+
+    uint32_t cseg_limit = 0xD000u; // ~52KB per code segment (leaves room for thunks & last fn)
+    uint32_t dseg_limit = 0xE000u; // ~56KB per data segment
+#ifdef SGCC_HOST_TEST
+    const char *env_c = getenv("SGCC_X86_CSEG_LIMIT");
+    if (env_c && *env_c) {
+        unsigned long v = strtoul(env_c, NULL, 0);
+        if (v >= 64 && v <= 0xF000u) cseg_limit = (uint32_t)v;
+    }
+    const char *env_d = getenv("SGCC_X86_DSEG_LIMIT");
+    if (env_d && *env_d) {
+        unsigned long v = strtoul(env_d, NULL, 0);
+        if (v >= 64 && v <= 0xF000u) dseg_limit = (uint32_t)v;
+    }
+#endif
+
+    // ---- 1. CSEG[0]: startup + dynamic runtime ----
+    if (x86_cseg_new(c) < 0) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
+
+    // Startup at CS:0x0000 (ES=DS=PSP on DOS entry)
+    // Save DOS memory top paragraph from PSP:0002 into BX
+    xb8(&c->code, 0x26u); xb8(&c->code, 0x8Bu); xb8(&c->code, 0x1Eu); xb16(&c->code, 0x0002u); // MOV BX, ES:[0002h]
+    xb8(&c->code, 0xB8u); // MOV AX, dgroup_para (MZ reloc)
+    c->startup_dseg_off = c->code.len;
+    xb16(&c->code, 0);
+    xb8(&c->code, 0x8Eu); xb8(&c->code, 0xD8u); // MOV DS, AX
+    xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC0u); // MOV ES, AX
+
+    if (c->far_data) {
+        // Initialize heap_end (BX; fallback 0x9FF0 if 0) and heap_cur (MZ reloc)
+        xb_alu_rr(&c->code, 0x09u, R_BX, R_BX); // OR BX, BX
+        uint32_t jnz_top = xb_jcc_placeholder(&c->code, 5);
+        xb_mov_reg_imm16(&c->code, R_BX, 0x9FF0u);
+        xb_patch_jcc16(&c->code, jnz_top, c->code.len);
+        xb_mov_rr(&c->code, R_AX, R_BX);
+        xb8(&c->code, 0xA3u);
+        add_fix(c, c->code.len, X86_FIX_ABS16, false, "__x86_heap_end", 0);
+        xb16(&c->code, 0);
+        xb8(&c->code, 0xB8u); // MOV AX, heap_start_para (MZ reloc)
+        c->startup_heap_cur_off = c->code.len;
+        xb16(&c->code, 0);
+        xb8(&c->code, 0xA3u);
+        add_fix(c, c->code.len, X86_FIX_ABS16, false, "__x86_heap_cur", 0);
+        xb16(&c->code, 0);
+        // Initialize initial free block header at (heap_cur):0000 if heap_cur < heap_end
+        xb_alu_rr(&c->code, 0x39u, R_AX, R_BX); // CMP AX, BX
+        uint32_t jae_noheap = xb_jcc_placeholder(&c->code, 3);
+        xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC0u); // MOV ES, AX
+        xb_alu_rr(&c->code, 0x29u, R_BX, R_AX);     // SUB BX, AX (free paras)
+        xb8(&c->code, 0x26u); xb8(&c->code, 0x89u); xb8(&c->code, 0x1Eu); xb16(&c->code, 0); // MOV ES:[0], BX
+        xb8(&c->code, 0x26u); xb8(&c->code, 0xC7u); xb8(&c->code, 0x06u); xb16(&c->code, 2); xb16(&c->code, 0); // MOV ES:[2], 0
+        xb_patch_jcc16(&c->code, jae_noheap, c->code.len);
+
+        // Zero all BSS paragraphs [extra_bss_para .. extra_bss_para + extra_bss_nparas)
+        // in 32KB (2048-para = 16384-word) chunks (pure 8086 safe!)
+        xb8(&c->code, 0xBEu); // MOV SI, extra_bss_para (MZ reloc if nparas > 0)
+        c->startup_ebss_para_off = c->code.len;
+        xb16(&c->code, 0);
+        xb8(&c->code, 0xBAu); // MOV DX, extra_bss_nparas
+        c->startup_ebss_nparas_off = c->code.len;
+        xb16(&c->code, 0);
+        xb8(&c->code, 0xFCu); // CLD
+        uint32_t lp_bss = c->code.len;
+        xb_alu_rr(&c->code, 0x09u, R_DX, R_DX); // OR DX, DX
+        uint32_t jz_bss_done = xb_jcc_placeholder(&c->code, 4);
+        xb_mov_rr(&c->code, R_CX, R_DX);
+        xb8(&c->code, 0x81u); xb8(&c->code, 0xF9u); xb16(&c->code, 2048u); // CMP CX, 2048
+        uint32_t jbe_chunk = xb_jcc_placeholder(&c->code, 6);
+        xb_mov_reg_imm16(&c->code, R_CX, 2048u);
+        xb_patch_jcc16(&c->code, jbe_chunk, c->code.len);
+        xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC6u); // MOV ES, SI
+        xb_alu_rr(&c->code, 0x31u, R_DI, R_DI);     // XOR DI, DI
+        xb_alu_rr(&c->code, 0x31u, R_AX, R_AX);     // XOR AX, AX
+        xb_push_reg(&c->code, R_CX);
+        xb8(&c->code, 0xD1u); xb8(&c->code, 0xE1u); // SHL CX, 1
+        xb8(&c->code, 0xD1u); xb8(&c->code, 0xE1u); // SHL CX, 1
+        xb8(&c->code, 0xD1u); xb8(&c->code, 0xE1u); // SHL CX, 1 (words = paras * 8)
+        xb8(&c->code, 0xF3u); xb8(&c->code, 0xABu); // REP STOSW
+        xb_pop_reg(&c->code, R_CX);
+        xb_alu_rr(&c->code, 0x01u, R_SI, R_CX);     // ADD SI, CX
+        xb_alu_rr(&c->code, 0x29u, R_DX, R_CX);     // SUB DX, CX
+        uint32_t j_bss = xb_jmp_placeholder(&c->code);
+        xb_patch_rel16(&c->code, j_bss, lp_bss);
+        xb_patch_jcc16(&c->code, jz_bss_done, c->code.len);
+        // Restore ES = DS
+        xb8(&c->code, 0x1Eu); xb8(&c->code, 0x07u); // PUSH DS; POP ES
+    } else {
+        // Medium model: clear DGROUP BSS [bss_start .. bss_start + bss_words*2)
+        xb_alu_rr(&c->code, 0x31u, R_AX, R_AX);
+        xb8(&c->code, 0xFCu); // CLD
+        xb8(&c->code, 0xBFu);
+        c->startup_bss_start_off = c->code.len;
+        xb16(&c->code, 0);
+        xb8(&c->code, 0xB9u);
+        c->startup_bss_words_off = c->code.len;
+        xb16(&c->code, 0);
+        xb8(&c->code, 0xF3u); xb8(&c->code, 0xABu); // REP STOSW
+    }
+
+    // Push zero dummy arguments for main(argc, argv) if needed
+    if (main_arg_bytes > 0) {
+        xb_alu_rr(&c->code, 0x31u, R_AX, R_AX);
+        for (uint32_t w = 0; w < main_arg_bytes / 2u; w++) xb_push_reg(&c->code, R_AX);
+    }
+    emit_call_sym(c, entry_sym);
+    if (main_arg_bytes > 0) xb_add_sp_imm16(&c->code, (uint16_t)main_arg_bytes);
+    xb8(&c->code, 0xB4u); xb8(&c->code, 0x4Cu); // MOV AH, 4Ch
+    xb8(&c->code, 0xCDu); xb8(&c->code, 0x21u); // INT 21h
+
+    // Dynamic runtime in CSEG[0]
+    x86_emit_dyn_runtime(c);
+
+    // ---- 2. Emit reachable user functions (auto-splitting CSEG for far_code) ----
+    x86_reach_t reach;
+    x86_build_reach(unit, &reach, false);
+    for (sgcc_obj_t *g = unit->globals; g; g = g->next) {
+        if (!g->is_func || !g->is_defined) continue;
+        if (!x86_reach_has(&reach, g->name)) continue;
+        if (c->far_code && c->code.len >= cseg_limit) {
+            if (x86_cseg_new(c) < 0) {
+                free(reach.names);
+                sgcc_error(diag, NULL, 0, "x86: out of memory");
+                return false;
+            }
+        }
+        uint32_t foff = c->code.len;
+        int fseg = c->cur_cseg;
+        x86_emit_function(c, g);
+        if (c->code.len > 0xFFFFu) {
+            free(reach.names);
+            sgcc_error(diag, NULL, 0, "x86: code segment %d overflows 64KB (%lu bytes)",
+                       fseg, (unsigned long)c->code.len);
+            return false;
+        }
+        x86_msym_add(c, g->name, fseg, 0, (uint16_t)foff, true);
+        sgcc_fn_emitted(unit, g);
+    }
+    free(reach.names);
+    if (diag->has_error) return false;
+
+    // For medium model: emit 5-byte JMP FAR thunks in CSEG[0] for all user functions
+    if (c->model == X86_MODEL_MEDIUM) {
+        x86_cseg_switch(c, 0);
+        for (int i = 0; i < c->n_msyms; i++) {
+            if (!c->msyms[i].is_func) continue;
+            if (c->msyms[i].seg_idx == 0) {
+                // Already in CSEG[0]: thunk offset can be its direct offset!
+                c->msyms[i].thunk_off = c->msyms[i].off;
+            } else {
+                uint32_t toff = c->code.len;
+                c->msyms[i].thunk_off = (uint16_t)toff;
+                xb8(&c->code, 0xEAu); // JMP FAR off16:seg16
+                xb16(&c->code, c->msyms[i].off);
+                xb16(&c->code, 0);    // patched after cseg paras assigned
+                // Record a FAR_CALL fixup on the JMP FAR (same layout: +1=off, +3=seg+reloc)
+                add_fix_seg(c, toff, X86_FIX_FAR_CALL, false, 0, c->msyms[i].name, 0);
+            }
+        }
+        if (c->code.len > 0xFFFFu) {
+            sgcc_error(diag, NULL, 0, "x86: medium model CSEG[0] overflows 64KB");
+            return false;
+        }
+    }
+
+    // Flush active cseg buffer & assign paragraphs to all code segments
+    c->csegs[c->cur_cseg].buf = c->code;
+    uint32_t cur_para = 0;
+    for (int i = 0; i < c->n_csegs; i++) {
+        uint32_t padded = align_up(c->csegs[i].buf.len, 16u);
+        if (padded > 0x10000u) {
+            sgcc_error(diag, NULL, 0, "x86: code segment %d exceeds 64KB", i);
+            return false;
+        }
+        while (c->csegs[i].buf.len < padded) xb8(&c->csegs[i].buf, 0);
+        c->csegs[i].para = (uint16_t)cur_para;
+        cur_para += padded >> 4;
+    }
+    // Keep c->code synced with active cseg for safe cleanup
+    c->code = c->csegs[c->cur_cseg].buf;
+
+    // Update function symbol paragraphs now that cseg paras are known
+    for (int i = 0; i < c->n_msyms; i++) {
+        if (c->msyms[i].is_func)
+            c->msyms[i].para = c->csegs[c->msyms[i].seg_idx].para;
+    }
+
+    // ---- 3. Build DGROUP (dsegs[0]) and additional initialized data segments ----
+    if (x86_dseg_new(c) < 0) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
+    // Reserve first 16 bytes of DGROUP so no object has offset 0 (NULL safety)
+    for (uint32_t k = 0; k < X86_EXE_DATA_BASE; k++) xb8(&c->dsegs[0].buf, 0);
+
+    // Place fpdata in DGROUP (always accessible via DS:[BX])
+    xb_align2(&c->dsegs[0].buf);
+    c->fp_base_addr = c->dsegs[0].buf.len;
+    for (uint32_t k = 0; k < c->fpdata.len; k++) xb8(&c->dsegs[0].buf, c->fpdata.data[k]);
+
+    // For far_data: place built-in globals (stdin/stdout/stderr/errno/sig_tbl/heap_cur/heap_end)
+    // directly in DGROUP as zero-initialized data so DGROUP never collides with dsegs[1]
+    if (c->far_data) {
+        xb_align2(&c->dsegs[0].buf);
+        c->addr_stdin    = c->dsegs[0].buf.len; for (int k = 0; k < 4; k++) xb8(&c->dsegs[0].buf, 0);
+        c->addr_stdout   = c->dsegs[0].buf.len; for (int k = 0; k < 4; k++) xb8(&c->dsegs[0].buf, 0);
+        c->addr_stderr   = c->dsegs[0].buf.len; for (int k = 0; k < 4; k++) xb8(&c->dsegs[0].buf, 0);
+        c->addr_errno    = c->dsegs[0].buf.len; for (int k = 0; k < 2; k++) xb8(&c->dsegs[0].buf, 0);
+        c->addr_sig_tbl  = c->dsegs[0].buf.len; for (int k = 0; k < 64; k++) xb8(&c->dsegs[0].buf, 0);
+        c->addr_heap_cur = c->dsegs[0].buf.len; for (int k = 0; k < 2; k++) xb8(&c->dsegs[0].buf, 0);
+        c->addr_heap_end = c->dsegs[0].buf.len; for (int k = 0; k < 2; k++) xb8(&c->dsegs[0].buf, 0);
+    }
+
+    int cur_dseg = 0;
+    for (sgcc_obj_t *g = unit->globals; g; g = g->next) {
+        if (g->is_func || !g->has_init || g->is_extern) continue;
+        uint32_t al = (g->ty->align > 0) ? (uint32_t)g->ty->align : 1u;
+        if (al > 2u) al = 2u;
+        uint32_t gsz = (uint32_t)(g->init_len > 0 ? g->init_len : 1);
+        if (!c->huge_data && gsz > 0xFFF0u) {
+            sgcc_error(diag, NULL, 0,
+                       "x86: object '%s' (%lu bytes) exceeds 64KB segment limit (use --model=huge)",
+                       g->name, (unsigned long)gsz);
+            return false;
+        }
+        int target_dseg = cur_dseg;
+        if (c->far_data) {
+            if (gsz > 0xF000u) {
+                // Huge (>64KB) initialized object gets its own multi-paragraph segment at offset 0
+                target_dseg = x86_dseg_new(c);
+                if (target_dseg < 0) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
+                // Subsequent normal objects should not append after a >64KB object
+                cur_dseg = x86_dseg_new(c);
+                if (cur_dseg < 0) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
+            } else {
+                uint32_t next_off = align_up(c->dsegs[cur_dseg].buf.len, al);
+                if ((c->dsegs[cur_dseg].buf.len > 0 && next_off >= dseg_limit) ||
+                    next_off + gsz > 0xFFF0u) {
+                    cur_dseg = x86_dseg_new(c);
+                    if (cur_dseg < 0) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
+                }
+                target_dseg = cur_dseg;
+            }
+        }
+        xbuf_t *db = &c->dsegs[target_dseg].buf;
+        uint32_t doff = align_up(db->len, al);
+        while (db->len < doff) xb8(db, 0);
+        xb_reserve(db, gsz);
+        if (g->init_data && gsz > 0) {
+            memcpy(db->data + db->len, g->init_data, (size_t)gsz);
+            db->len += gsz;
+        } else {
+            for (uint32_t k = 0; k < gsz; k++) xb8(db, 0);
+        }
+        x86_msym_add(c, g->name, target_dseg, 0, (uint16_t)doff, false);
+        for (const sgcc_greloc_t *gr = g->init_relocs; gr; gr = gr->next) {
+            x86_fix_kind_t fk = c->far_data ? X86_FIX_FAR_PTR : X86_FIX_ABS16;
+            add_fix_seg(c, doff + (uint32_t)gr->offset, fk, true,
+                        target_dseg, gr->sym_name, (int32_t)gr->addend);
+        }
+    }
+
+    // Pad all data segments to 16-byte paragraph boundaries & assign paragraphs
+    for (int i = 0; i < c->n_dsegs; i++) {
+        uint32_t padded = align_up(c->dsegs[i].buf.len, 16u);
+        while (c->dsegs[i].buf.len < padded) xb8(&c->dsegs[i].buf, 0);
+        c->dsegs[i].para = (uint16_t)cur_para;
+        cur_para += padded >> 4;
+    }
+    const uint32_t img_end_para = cur_para;
+    const uint16_t dgroup_para = c->dsegs[0].para;
+
+    // Update initialized data symbol paragraphs
+    for (int i = 0; i < c->n_msyms; i++) {
+        if (!c->msyms[i].is_func && c->msyms[i].seg_idx >= 0)
+            c->msyms[i].para = c->dsegs[c->msyms[i].seg_idx].para;
+    }
+
+    // ---- 4. Layout BSS & stack & heap ----
+    uint16_t stack_para = dgroup_para;
+    uint16_t stack_sp = 0xFFFEu;
+    uint32_t extra_bss_start_para = img_end_para;
+    uint32_t extra_bss_nparas = 0;
+    uint32_t heap_start_para = img_end_para;
+    uint32_t minalloc_paras = 0;
+
+    if (!c->far_data) {
+        // Medium model: single DGROUP holds data + BSS + stack
+        uint32_t bss_off = align_up(c->dsegs[0].buf.len, 2u);
+        uint32_t bss_start = bss_off;
+        for (sgcc_obj_t *g = unit->globals; g; g = g->next) {
+            if (g->is_func || g->has_init || g->is_extern) continue;
+            uint32_t al = (g->ty->align > 0) ? (uint32_t)g->ty->align : 1u;
+            if (al > 2u) al = 2u;
+            uint32_t sz = (g->ty->size > 0) ? (uint32_t)g->ty->size : 1u;
+            bss_off = align_up(bss_off, al);
+            x86_msym_add(c, g->name, -1, dgroup_para, (uint16_t)bss_off, false);
+            bss_off += sz;
+        }
+        bss_off = align_up(bss_off, 2u);
+        c->addr_stdin   = bss_off; bss_off += 2;
+        c->addr_stdout  = bss_off; bss_off += 2;
+        c->addr_stderr  = bss_off; bss_off += 2;
+        c->addr_errno   = bss_off; bss_off += 2;
+        c->addr_sig_tbl = bss_off; bss_off += 32;
+        bss_off = align_up(bss_off, 2u);
+        if (bss_off >= X86_COM_LIMIT) {
+            sgcc_error(diag, NULL, 0, "x86: medium model DGROUP limit exceeded (%lu bytes)",
+                       (unsigned long)bss_off);
+            return false;
+        }
+        c->bss_start = bss_start;
+        c->bss_size = bss_off - bss_start;
+        c->addr_image_end = bss_off;
+        uint32_t dgroup_file_paras = (c->dsegs[0].buf.len + 15u) >> 4;
+        minalloc_paras = (dgroup_file_paras < 0x1000u) ? (0x1000u - dgroup_file_paras) : 0u;
+        xb_patch16(&c->csegs[0].buf, c->startup_bss_start_off, (uint16_t)c->bss_start);
+        xb_patch16(&c->csegs[0].buf, c->startup_bss_words_off, (uint16_t)(c->bss_size / 2u));
+    } else {
+        // Far data (compact / large / huge): user BSS starts at img_end_para
+        uint32_t cur_bpara = img_end_para;
+        uint32_t cur_boff = 0;
+        uint32_t next_bpara = img_end_para;
+        for (sgcc_obj_t *g = unit->globals; g; g = g->next) {
+            if (g->is_func || g->has_init || g->is_extern) continue;
+            uint32_t al = (g->ty->align > 0) ? (uint32_t)g->ty->align : 1u;
+            if (al > 2u) al = 2u;
+            uint32_t sz = (g->ty->size > 0) ? (uint32_t)g->ty->size : 1u;
+            if (!c->huge_data && sz > 0xFFF0u) {
+                sgcc_error(diag, NULL, 0,
+                           "x86: object '%s' (%lu bytes) exceeds 64KB segment limit (use --model=huge)",
+                           g->name, (unsigned long)sz);
+                return false;
+            }
+            if (sz > 0xF000u) {
+                // Huge (>64KB) BSS object gets its own contiguous paragraph range at offset 0
+                uint32_t p = next_bpara;
+                uint32_t np = (sz + 15u) >> 4;
+                x86_msym_add(c, g->name, -1, (uint16_t)p, 0, false);
+                next_bpara += np;
+                cur_bpara = next_bpara;
+                cur_boff = 0;
+            } else {
+                uint32_t off_a = align_up(cur_boff, al);
+                if ((cur_boff > 0 && off_a >= dseg_limit) || off_a + sz > 0xFFF0u) {
+                    cur_bpara = next_bpara;
+                    cur_boff = 0;
+                    off_a = 0;
+                }
+                x86_msym_add(c, g->name, -1, (uint16_t)cur_bpara, (uint16_t)off_a, false);
+                cur_boff = off_a + sz;
+                uint32_t end_p = cur_bpara + ((cur_boff + 15u) >> 4);
+                if (end_p > next_bpara) next_bpara = end_p;
+            }
+        }
+        extra_bss_nparas = next_bpara - extra_bss_start_para;
+        if (next_bpara + 0x0900u > 0x9000u) {
+            sgcc_error(diag, NULL, 0, "x86: image + BSS exceeds DOS conventional memory (%lu KB)",
+                       (unsigned long)(next_bpara / 64u));
+            return false;
+        }
+        // Dedicated 32KB stack segment after BSS
+        stack_para = (uint16_t)next_bpara;
+        stack_sp = 0x8000u;
+        heap_start_para = next_bpara + 0x0800u; // 32KB stack = 0x0800 paras
+        c->addr_image_end = c->dsegs[0].buf.len;
+        minalloc_paras = (heap_start_para - img_end_para) + 0x0100u; // BSS + stack + 4KB min heap
+
+        xb_patch16(&c->csegs[0].buf, c->startup_heap_cur_off, (uint16_t)heap_start_para);
+        x86_mz_add_reloc(c, 0, c->startup_heap_cur_off);
+        xb_patch16(&c->csegs[0].buf, c->startup_ebss_para_off, (uint16_t)extra_bss_start_para);
+        if (extra_bss_nparas > 0) x86_mz_add_reloc(c, 0, c->startup_ebss_para_off);
+        xb_patch16(&c->csegs[0].buf, c->startup_ebss_nparas_off, (uint16_t)extra_bss_nparas);
+    }
+
+    // Patch DGROUP segment in startup
+    xb_patch16(&c->csegs[0].buf, c->startup_dseg_off, dgroup_para);
+    x86_mz_add_reloc(c, 0, c->startup_dseg_off);
+
+    // ---- 5. Apply all code & data fixups and collect MZ relocations ----
+    for (x86_fixup_t *f = c->fixups; f; f = f->next) {
+        xbuf_t *tb = f->in_data ? &c->dsegs[f->seg_idx].buf : &c->csegs[f->seg_idx].buf;
+        uint16_t tpara = f->in_data ? c->dsegs[f->seg_idx].para : c->csegs[f->seg_idx].para;
+
+        if (f->kind == X86_FIX_FPCONST) {
+            uint32_t addr = c->fp_base_addr + (uint32_t)f->addend;
+            xb_patch16(tb, f->off, (uint16_t)(addr & 0xFFFFu));
+            continue;
+        }
+        uint16_t spara = 0, soff = 0, sthunk = 0;
+        bool sis_func = false;
+        if (!x86_mresolve(c, f->sym, &spara, &soff, &sis_func, &sthunk)) {
+            sgcc_error(diag, NULL, 0, "x86: undefined reference to '%s'", f->sym);
+            return false;
+        }
+        if (f->kind == X86_FIX_SEG16) {
+            xb_patch16(tb, f->off, spara);
+            x86_mz_add_reloc(c, tpara, f->off);
+        } else if (f->kind == X86_FIX_FAR_CALL) {
+            // 9A/EA off16 (+1) seg16 (+3, MZ reloc)
+            xb_patch16(tb, f->off + 1u, (uint16_t)(soff + (uint16_t)f->addend));
+            xb_patch16(tb, f->off + 3u, spara);
+            x86_mz_add_reloc(c, tpara, f->off + 3u);
+        } else if (f->kind == X86_FIX_LOAD_FAR_PTR) {
+            // B8 off16 (+1); BA seg16 (+4, MZ reloc)
+            uint16_t op = spara, oo = soff;
+            if (f->addend != 0) {
+                int32_t lin = ((int32_t)spara << 4) + (int32_t)soff + f->addend;
+                if (!c->huge_data && (int32_t)soff + f->addend >= 0 &&
+                    (int32_t)soff + f->addend <= 0xFFFF) {
+                    oo = (uint16_t)((int32_t)soff + f->addend);
+                } else {
+                    op = (uint16_t)((uint32_t)lin >> 4);
+                    oo = (uint16_t)((uint32_t)lin & 0x0Fu);
+                }
+            }
+            xb_patch16(tb, f->off + 1u, oo);
+            xb_patch16(tb, f->off + 4u, op);
+            x86_mz_add_reloc(c, tpara, f->off + 4u);
+        } else if (f->kind == X86_FIX_FAR_PTR) {
+            // 4-byte far pointer in data: off16 (+0), seg16 (+2, MZ reloc)
+            uint16_t op = spara, oo = soff;
+            if (f->addend != 0) {
+                int32_t lin = ((int32_t)spara << 4) + (int32_t)soff + f->addend;
+                if (!c->huge_data && (int32_t)soff + f->addend >= 0 &&
+                    (int32_t)soff + f->addend <= 0xFFFF) {
+                    oo = (uint16_t)((int32_t)soff + f->addend);
+                } else {
+                    op = (uint16_t)((uint32_t)lin >> 4);
+                    oo = (uint16_t)((uint32_t)lin & 0x0Fu);
+                }
+            }
+            xb_patch16(tb, f->off, oo);
+            xb_patch16(tb, f->off + 2u, op);
+            x86_mz_add_reloc(c, tpara, f->off + 2u);
+        } else if (f->kind == X86_FIX_MED_THUNK) {
+            xb_patch16(tb, f->off, sthunk);
+        } else if (f->kind == X86_FIX_ABS16) {
+            if (c->model == X86_MODEL_MEDIUM && sis_func) {
+                xb_patch16(tb, f->off, (uint16_t)(sthunk + (uint16_t)f->addend));
+            } else {
+                xb_patch16(tb, f->off, (uint16_t)(soff + (uint16_t)f->addend));
+            }
+        } else { // X86_FIX_REL16 (near call in compact model)
+            xb_patch_rel16(tb, f->off, (uint32_t)soff + (uint32_t)f->addend);
+        }
+    }
+
+    // ---- 6. Write MZ .EXE header + reloc table + code segments + data segments ----
+    const uint32_t nrel = (uint32_t)c->n_mz_relocs;
+    if (nrel > 0xFFFFu) {
+        sgcc_error(diag, NULL, 0, "x86: too many MZ relocations (%lu)", (unsigned long)nrel);
+        return false;
+    }
+    const uint32_t hdr_bytes = align_up(28u + nrel * 4u, 16u);
+    const uint32_t img_bytes = img_end_para << 4;
+    const uint32_t total = hdr_bytes + img_bytes;
+    uint8_t *hdr = (uint8_t *)calloc(1, hdr_bytes);
+    if (!hdr) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
+
+    hdr[0] = 'M'; hdr[1] = 'Z';
+#define MPUT16(o, v) do { hdr[o] = (uint8_t)((v) & 0xFFu); hdr[(o) + 1] = (uint8_t)(((v) >> 8) & 0xFFu); } while (0)
+    MPUT16(0x02, (total % 512u));
+    MPUT16(0x04, ((total + 511u) / 512u));
+    MPUT16(0x06, nrel);
+    MPUT16(0x08, (hdr_bytes >> 4));
+    MPUT16(0x0A, (minalloc_paras > 0xFFFFu ? 0xFFFFu : minalloc_paras));
+    MPUT16(0x0C, 0xFFFFu);
+    MPUT16(0x0E, stack_para);
+    MPUT16(0x10, stack_sp);
+    MPUT16(0x14, 0x0000u); // IP
+    MPUT16(0x16, 0x0000u); // CS
+    MPUT16(0x18, 28u);     // relocation table offset
+    for (uint32_t i = 0; i < nrel; i++) {
+        MPUT16(28u + i * 4u,      c->mz_relocs[i].off);
+        MPUT16(28u + i * 4u + 2u, c->mz_relocs[i].seg);
+    }
+#undef MPUT16
+
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) {
+        free(hdr);
+        sgcc_error(diag, out_path, 0, "cannot open output file for writing");
+        return false;
+    }
+    bool ok = (fwrite(hdr, 1, hdr_bytes, fp) == hdr_bytes);
+    free(hdr);
+    for (int i = 0; ok && i < c->n_csegs; i++) {
+        if (c->csegs[i].buf.len > 0)
+            ok = (fwrite(c->csegs[i].buf.data, 1, c->csegs[i].buf.len, fp) == c->csegs[i].buf.len);
+    }
+    for (int i = 0; ok && i < c->n_dsegs; i++) {
+        if (c->dsegs[i].buf.len > 0)
+            ok = (fwrite(c->dsegs[i].buf.data, 1, c->dsegs[i].buf.len, fp) == c->dsegs[i].buf.len);
+    }
+    fclose(fp);
+    return ok;
+}
+
+#include "target_x86_ne.inc"
+
+static x86_model_t x86_model_for_target(const sgcc_target_t *tgt);
+
 // .EXE（small）: ヘッダを付けて書く。CS=読み込み先-0x10（番地を .COM と揃える）、DS=SS=データセグメント
 static bool x86_finish_exe(x86_ctx_t *c, const char *out_path) {
     sgcc_diag_t *diag = c->diag;
@@ -2313,8 +3376,30 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     c.opts = opts;
     c.startup_chunk = c.runtime_chunk = c.fp_chunk = c.builtins_chunk = -1;
     if (!x86_parse_opts(opts, &c.cpu, &c.fpu, diag)) return false;
-    c.exe_mode = (unit->target == &g_sgcc_target_x86_exe);
+    c.model = x86_model_for_target(unit->target);
+    c.ne_mode = sgcc_target_is_x86_ne(unit->target);
+    c.exe_mode = (c.model != X86_MODEL_TINY) || c.ne_mode;
+    c.multi_exe = (c.model >= X86_MODEL_COMPACT) || c.ne_mode;
+    c.far_code = (c.model == X86_MODEL_MEDIUM || c.model == X86_MODEL_LARGE ||
+                  c.model == X86_MODEL_HUGE);
+    c.far_data = (c.model == X86_MODEL_COMPACT || c.model == X86_MODEL_LARGE ||
+                  c.model == X86_MODEL_HUGE);
+    c.huge_data = (c.model == X86_MODEL_HUGE);
+    c.ptr_bytes = c.far_data ? 4 : 2;
+    c.arg_base_off = c.far_code ? 6 : 4;
     c.opt = ((opts != NULL) ? opts->opt_level : SGCC_OS);
+
+    if (c.ne_mode) {
+        bool ok = x86_emit_ne_exe(&c, unit, out_path);
+        x86_ctx_free(&c);
+        return ok;
+    }
+    if (c.multi_exe) {
+        bool ok = x86_emit_multi_exe(&c, unit, out_path);
+        x86_ctx_free(&c);
+        return ok;
+    }
+
     c.object_mode = (opts && opts->emit_object) ? true : false;
     if (!c.object_mode && opts && opts->linker_script) {
         c.link_mode = true;
@@ -2388,22 +3473,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     free(reach.names);
 
     if (diag->has_error) {
-        for (x86_fixup_t *f = c.fixups; f;) {
-            x86_fixup_t *nx = f->next;
-            free(f->sym);
-            free(f);
-            f = nx;
-        }
-        for (int i = 0; i < 16; i++) {
-            free(c.break_jumps[i]);
-            free(c.cont_jumps[i]);
-        }
-        free(c.ret_jumps);
-        free(c.code.data);
-        free(c.code.j);
-        free(c.ol);
-        free(c.op);
-        free(c.fpdata.data);
+        x86_ctx_free(&c);
         return false;
     }
 
@@ -2421,6 +3491,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     x86_glob_t *gl = (x86_glob_t *)calloc((size_t)(n_glob > 0 ? n_glob : 1), sizeof(x86_glob_t));
     if (!gl) {
         sgcc_error(diag, NULL, 0, "x86: out of memory");
+        x86_ctx_free(&c);
         return false;
     }
     int gi = 0;
@@ -2488,9 +3559,6 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     for (int i = 0; i < gi; i++) {
         sgcc_obj_t *g = gl[i].g;
         g->sym_addr = data_seg_base + gl[i].off;
-        if (g->init_data && g->init_len > 0) {
-            // データはあとで code の後ろに付けるので、いったん data に保持
-        }
     }
     // data を c.data に詰める
     c.data.len = 0;
@@ -2524,53 +3592,14 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
 
     if (c.object_mode) {
         bool ok = emit_object_x86(&c, out_data, out_len);
-        for (x86_fixup_t *f = c.fixups; f;) {
-            x86_fixup_t *nx = f->next;
-            free(f->sym);
-            free(f);
-            f = nx;
-        }
-        for (int i = 0; i < 16; i++) {
-            free(c.break_jumps[i]);
-            free(c.cont_jumps[i]);
-        }
-        free(c.ret_jumps);
         free(gl);
-        free(c.chunks);
-        free(c.chunk_old);
-        free(c.chunk_kind);
-        free(c.code.data);
-        free(c.code.j);
-        free(c.ol);
-        free(c.op);
-        free(c.data.data);
-        free(c.fpdata.data);
+        x86_ctx_free(&c);
         return ok;
     }
     if (c.link_mode) {
         bool ok = emit_linked_x86(&c, unit, out_path);
-        for (x86_fixup_t *f = c.fixups; f;) {
-            x86_fixup_t *nx = f->next;
-            free(f->sym);
-            free(f);
-            f = nx;
-        }
-        for (int i = 0; i < 16; i++) {
-            free(c.break_jumps[i]);
-            free(c.cont_jumps[i]);
-        }
-        free(c.ret_jumps);
         free(gl);
-        free(c.chunks);
-        free(c.chunk_old);
-        free(c.chunk_kind);
-        sgcc_link_free(c.link_script);
-        free(c.code.data);
-        free(c.code.j);
-        free(c.ol);
-        free(c.op);
-        free(c.data.data);
-        free(c.fpdata.data);
+        x86_ctx_free(&c);
         return ok;
     }
 
@@ -2578,6 +3607,8 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     // 起動コードの bss と main の埋め
     if (c.bss_size > 0xFFFFu) {
         sgcc_error(diag, NULL, 0, "x86: bss is too large for a .COM file");
+        free(gl);
+        x86_ctx_free(&c);
         return false;
     }
     xb_patch16(&c.code, c.startup_bss_start_off, (uint16_t)c.bss_start);
@@ -2592,7 +3623,6 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             continue;
         }
         if (!x86_resolve(&c, f->sym, &addr)) {
-            // main は関数として登録されている
             if (strcmp(f->sym, "main") == 0) {
                 for (sgcc_obj_t *g = unit->globals; g; g = g->next)
                     if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0)
@@ -2601,6 +3631,8 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         }
         if (addr == 0) {
             sgcc_error(diag, NULL, 0, "x86: undefined reference to '%s'", f->sym);
+            free(gl);
+            x86_ctx_free(&c);
             return false;
         }
         addr = (uint32_t)(addr + (uint32_t)f->addend);
@@ -2619,30 +3651,16 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
             main_addr = g->sym_addr;
     if (main_addr == 0) {
         sgcc_error(diag, NULL, 0, "x86: main() is not defined");
+        free(gl);
+        x86_ctx_free(&c);
         return false;
     }
     xb_patch_rel16(&c.code, c.startup_main_call_off, main_addr - (uint32_t)X86_COM_BASE);
 
     if (c.exe_mode) {
         bool eok = x86_finish_exe(&c, out_path);
-        for (x86_fixup_t *f = c.fixups; f;) {
-            x86_fixup_t *nx = f->next;
-            free(f->sym);
-            free(f);
-            f = nx;
-        }
-        for (int i = 0; i < 16; i++) {
-            free(c.break_jumps[i]);
-            free(c.cont_jumps[i]);
-        }
-        free(c.ret_jumps);
         free(gl);
-        free(c.code.data);
-        free(c.code.j);
-        free(c.ol);
-        free(c.op);
-        free(c.data.data);
-        free(c.fpdata.data);
+        x86_ctx_free(&c);
         return eok;
     }
 
@@ -2650,11 +3668,15 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     uint32_t image_size = c.data_file_off + c.data_len;
     if ((image_size + c.bss_size) >= X86_COM_LIMIT) {
         sgcc_error(diag, NULL, 0, "x86: .COM image is too large (%lu bytes)", (unsigned long)image_size);
+        free(gl);
+        x86_ctx_free(&c);
         return false;
     }
     FILE *fp = fopen(out_path, "wb");
     if (!fp) {
         sgcc_error(diag, out_path, 0, "cannot open output file for writing");
+        free(gl);
+        x86_ctx_free(&c);
         return false;
     }
     bool ok = true;
@@ -2664,26 +3686,8 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         ok = false;
     }
     fclose(fp);
-
-    // 後片付け
-    for (x86_fixup_t *f = c.fixups; f;) {
-        x86_fixup_t *nx = f->next;
-        free(f->sym);
-        free(f);
-        f = nx;
-    }
-    for (int i = 0; i < 16; i++) {
-        free(c.break_jumps[i]);
-        free(c.cont_jumps[i]);
-    }
-    free(c.ret_jumps);
     free(gl);
-    free(c.code.data);
-    free(c.code.j);
-    free(c.ol);
-    free(c.op);
-    free(c.data.data);
-    free(c.fpdata.data);
+    x86_ctx_free(&c);
     return ok;
 }
 
@@ -2696,21 +3700,74 @@ static bool x86_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return x86_emit_impl(unit, opts, NULL, out, out_len, diag);
 }
 
-static const char *const k_x86_predefs[] = {
-    "__SGCC_X86__=1",
-    "__X86__=1",
-    "__DOS__=1",
-    "__i86__=1",
+static const char *const k_x86_predefs_tiny[] = {
+    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
+    "__TINY__=1", "__SMALL__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
+    NULL
+};
+static const char *const k_x86_predefs_small[] = {
+    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
     "__SMALL__=1",
-    "__SIZEOF_INT__=2",
-    "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=2",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
+    NULL
+};
+static const char *const k_x86_predefs_medium[] = {
+    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
+    "__MEDIUM__=1", "__FAR_CODE__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
+    NULL
+};
+static const char *const k_x86_predefs_compact[] = {
+    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
+    "__COMPACT__=1", "__FAR_DATA__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
+    NULL
+};
+static const char *const k_x86_predefs_large[] = {
+    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
+    "__LARGE__=1", "__FAR_CODE__=1", "__FAR_DATA__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
+    NULL
+};
+static const char *const k_x86_predefs_huge[] = {
+    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
+    "__HUGE__=1", "__FAR_CODE__=1", "__FAR_DATA__=1", "__HUGE_DATA__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
+    NULL
+};
+static const char *const k_x86_predefs_ne_small[] = {
+    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
+    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
+    "__SMALL__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
+    NULL
+};
+static const char *const k_x86_predefs_ne_medium[] = {
+    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
+    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
+    "__MEDIUM__=1", "__FAR_CODE__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
+    NULL
+};
+static const char *const k_x86_predefs_ne_compact[] = {
+    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
+    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
+    "__COMPACT__=1", "__FAR_DATA__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
+    NULL
+};
+static const char *const k_x86_predefs_ne_large[] = {
+    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
+    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
+    "__LARGE__=1", "__FAR_CODE__=1", "__FAR_DATA__=1",
+    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
     NULL
 };
 
 const sgcc_target_t g_sgcc_target_x86_exe = {
     .name = "x86-exe",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, small model: 1 code + 1 data segment)",
+    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE; --model=small|compact|medium|large|huge)",
     .ptr_size = 2,
     .ptr_align = 2,
     .long_size = 4,
@@ -2721,43 +3778,157 @@ const sgcc_target_t g_sgcc_target_x86_exe = {
     .is_little_endian = true,
     .char_is_unsigned = true,
     .out_ext = ".exe",
-    .predef_macros = k_x86_predefs,
+    .predef_macros = k_x86_predefs_small,
     .emit_file = x86_emit_file,
     .emit_asm = NULL,
     .build_object = NULL,
 };
 
-bool sgcc_target_is_x86(const sgcc_target_t *t) {
-    return t == &g_sgcc_target_x86 || t == &g_sgcc_target_x86_exe;
-}
-bool sgcc_target_is_x86_exe(const sgcc_target_t *t) { return t == &g_sgcc_target_x86_exe; }
+static const sgcc_target_t g_sgcc_target_x86_medium = {
+    .name = "x86-exe",
+    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, medium model)",
+    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_medium,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+static const sgcc_target_t g_sgcc_target_x86_compact = {
+    .name = "x86-exe",
+    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, compact model)",
+    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_compact,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+static const sgcc_target_t g_sgcc_target_x86_large = {
+    .name = "x86-exe",
+    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, large model)",
+    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_large,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+static const sgcc_target_t g_sgcc_target_x86_huge = {
+    .name = "x86-exe",
+    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, huge model)",
+    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_huge,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
 
-// .EXE（small モデル）は作りかけなので、いまは選べない。続きを作るときに 1 にする
+const sgcc_target_t g_sgcc_target_x86_ne = {
+    .name = "x86-ne",
+    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL; --model=large|compact|medium|small)",
+    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_large,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+static const sgcc_target_t g_sgcc_target_x86_ne_small = {
+    .name = "x86-ne",
+    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL, small model)",
+    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_small,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+static const sgcc_target_t g_sgcc_target_x86_ne_medium = {
+    .name = "x86-ne",
+    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL, medium model)",
+    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_medium,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+static const sgcc_target_t g_sgcc_target_x86_ne_compact = {
+    .name = "x86-ne",
+    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL, compact model)",
+    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
+    .int_size = 2, .int_align = 2, .double_align = 2,
+    .is_little_endian = true, .char_is_unsigned = true,
+    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_compact,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+};
+
+static x86_model_t x86_model_for_target(const sgcc_target_t *tgt) {
+    if (tgt == &g_sgcc_target_x86_exe || tgt == &g_sgcc_target_x86_ne_small)     return X86_MODEL_SMALL;
+    if (tgt == &g_sgcc_target_x86_compact || tgt == &g_sgcc_target_x86_ne_compact) return X86_MODEL_COMPACT;
+    if (tgt == &g_sgcc_target_x86_medium || tgt == &g_sgcc_target_x86_ne_medium)  return X86_MODEL_MEDIUM;
+    if (tgt == &g_sgcc_target_x86_large || tgt == &g_sgcc_target_x86_ne)          return X86_MODEL_LARGE;
+    if (tgt == &g_sgcc_target_x86_huge)                                           return X86_MODEL_HUGE;
+    return X86_MODEL_TINY;
+}
+
+bool sgcc_target_is_x86_ne(const sgcc_target_t *t) {
+    return t == &g_sgcc_target_x86_ne ||
+           t == &g_sgcc_target_x86_ne_small ||
+           t == &g_sgcc_target_x86_ne_medium ||
+           t == &g_sgcc_target_x86_ne_compact;
+}
+bool sgcc_target_is_x86_exe(const sgcc_target_t *t) {
+    return t == &g_sgcc_target_x86_exe ||
+           t == &g_sgcc_target_x86_medium ||
+           t == &g_sgcc_target_x86_compact ||
+           t == &g_sgcc_target_x86_large ||
+           t == &g_sgcc_target_x86_huge ||
+           sgcc_target_is_x86_ne(t);
+}
+bool sgcc_target_is_x86(const sgcc_target_t *t) {
+    return t == &g_sgcc_target_x86 || sgcc_target_is_x86_exe(t);
+}
+
 #ifndef SGCC_X86_EXE
 #define SGCC_X86_EXE 1
 #endif
 
-// --model で .COM（tiny）と .EXE（small）を選ぶ。これ以外のモデルは未実装
+// --model でメモリモデルを選ぶ (DOS MZ: tiny..huge / Win16 NE: small|compact|medium|large)
 const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
                                             sgcc_diag_t *diag) {
-    bool exe = (tgt == &g_sgcc_target_x86_exe);
+    if (sgcc_target_is_x86_ne(tgt)) {
+        const sgcc_target_t *res = tgt;
+        const char *m = opts ? opts->model_name : NULL;
+        if (m && *m) {
+            if (eq_ci(m, "small"))        res = &g_sgcc_target_x86_ne_small;
+            else if (eq_ci(m, "medium"))  res = &g_sgcc_target_x86_ne_medium;
+            else if (eq_ci(m, "compact")) res = &g_sgcc_target_x86_ne_compact;
+            else if (eq_ci(m, "large"))   res = &g_sgcc_target_x86_ne;
+            else {
+                sgcc_error(diag, NULL, 0,
+                           "x86-ne: unsupported memory model '%s' (use small, medium, compact or large)", m);
+                return NULL;
+            }
+        }
+        return res;
+    }
+    const sgcc_target_t *res = sgcc_target_is_x86_exe(tgt) ? tgt : &g_sgcc_target_x86;
     const char *m = opts ? opts->model_name : NULL;
     if (m && *m) {
-        if (strcmp(m, "tiny") == 0) exe = false;
-        else if (strcmp(m, "small") == 0) exe = true;
+        if (eq_ci(m, "tiny"))         res = &g_sgcc_target_x86;
+        else if (eq_ci(m, "small"))   res = &g_sgcc_target_x86_exe;
+        else if (eq_ci(m, "compact")) res = &g_sgcc_target_x86_compact;
+        else if (eq_ci(m, "medium"))  res = &g_sgcc_target_x86_medium;
+        else if (eq_ci(m, "large"))   res = &g_sgcc_target_x86_large;
+        else if (eq_ci(m, "huge"))    res = &g_sgcc_target_x86_huge;
         else {
             sgcc_error(diag, NULL, 0,
-                       "x86: memory model '%s' is not implemented yet (available: tiny%s)", m,
-                       SGCC_X86_EXE ? ", small" : "");
+                       "x86: unknown memory model '%s' (use tiny, small, compact, medium, large or huge)", m);
             return NULL;
         }
     }
-    if (exe && !SGCC_X86_EXE) {
+    if (sgcc_target_is_x86_exe(res) && !SGCC_X86_EXE) {
         sgcc_error(diag, NULL, 0,
                    "x86: DOS .EXE output is not implemented yet (use --target=x86 for a .COM)");
         return NULL;
     }
-    return exe ? &g_sgcc_target_x86_exe : &g_sgcc_target_x86;
+    return res;
 }
 
 const sgcc_target_t g_sgcc_target_x86 = {
@@ -2773,7 +3944,7 @@ const sgcc_target_t g_sgcc_target_x86 = {
     .is_little_endian = true,
     .char_is_unsigned = true,
     .out_ext = ".com",
-    .predef_macros = k_x86_predefs,
+    .predef_macros = k_x86_predefs_tiny,
     .emit_file = x86_emit_file,
     .emit_asm = NULL,
     .build_object = x86_build_object,

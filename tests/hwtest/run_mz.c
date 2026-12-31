@@ -31,6 +31,8 @@ int main(int argc, char **argv) {
     ram[0x21 * 4 + 2] = (uint8_t)(STUB_SEG & 0xFF); ram[0x21 * 4 + 3] = (uint8_t)(STUB_SEG >> 8);
     ram[LIN(STUB_SEG, 0)] = 0xCF;
     ram[LIN(psp, 0)] = 0xCD; ram[LIN(psp, 1)] = 0x20;
+    // PSP+0x02: メモリ末尾パラグラフ (640KB = 0xA000)
+    ram[LIN(psp, 2)] = 0x00; ram[LIN(psp, 3)] = 0xA0;
 
     if (n >= 28 && img[0] == 'M' && img[1] == 'Z') {
         uint16_t cblp = img[2] | (img[3] << 8), cp = img[4] | (img[5] << 8);

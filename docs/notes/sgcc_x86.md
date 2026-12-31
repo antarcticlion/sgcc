@@ -64,9 +64,9 @@ sgcc --target=x86 --cpu=8086|186|286 --fpu=none|8087|287 input.c -o output.com
 - `malloc`/`free`/`calloc`/`realloc` の実体、`fopen` などのファイル I/O、`sprintf`/`snprintf`。
 - 構造体・共用体の値渡しと戻り値（代入はバイト写しで対応）。
 - `argc`/`argv` の実値（いまは 0/NULL）。
-- DOS の EXE（MZ）、NE、PE。次の段で、まず EXE（MZ）を考える。
-  【追記 2026-12-26】EXE（MZ、small モデル）は作りかけのコードがあるが、いまは選べない（`target_x86.c` の
-  `SGCC_X86_EXE` が 0。`--target=x86-exe`・`--model=small` は「not implemented yet」と断る）。
+- DOS の EXE（MZ）、NE、PE。
+  【追記 2026-12-31】DOS MZ `.EXE` の全 6 メモリモデルに対応済み（`--model=tiny|small|compact|medium|large|huge` / `-mt|-ms|-mc|-mm|-ml|-mh`）。`target_x86_dynrt.inc` の動的ランタイムとマルチセグメント MZ ライターにより、`medium`/`large`/`huge` の複数コードセグメント（>64KB コード、`medium` は CSEG[0] サンク表経由の 2B 関数ポインタ）、`compact`/`large`/`huge` の 4B far ポインタ・複数データセグメント・far パラグラフヒープ（`malloc`/`calloc`/`realloc`/`free`）、`huge` の単一 >64KB オブジェクト＆正規化ポインタ演算に対応。`tests/test_sgcc_x86_models.py` と `tests/hwtest/run_mz.c` で全 6 モデルの実実行を確認。
+  【追記 2026-12-31 (NE)】16 ビット Windows 3.x NE `.EXE` / `.DLL` に対応済み（`--target=x86-ne`、別名 `ne`/`win16`/`x86-win16`/`win31`/`win3`、`--model=large|compact|medium|small`、既定 `large`）。内蔵 `<windows.h>`（KERNEL/USER/GDI 序数インポート、`WINAPI`/`PASCAL`、`CALLBACK`、`EXPORT`）、Win16 `FAR PASCAL` 呼び出し規約（左から右へ積んで `RETF n`）、`CALLBACK` の `INC BP` + `DS=DGROUP` ロード／復元プロローグ・エピローグ、保護モード安全なポインタ演算・`GlobalAlloc`/`LocalAlloc` ヒープ、NE ヘッダ／セグメント表／常駐・非常駐名前表／インポート表／エントリ表／セグメント別再配置表（`target_x86_ne.inc`）、`WinMain` / `main` / DLL `LibMain` + `WEP`、および `sgcc --disasm` の NE 逆アセンブルに対応。`tests/test_sgcc_x86_ne.py` と `tests/hwtest/run_ne.c` で GUI メッセージループ・`WndProc` コールバック・DLL エクスポート・マルチセグメントの実実行を確認。
 
 ## 2026-12-15 近い条件ジャンプと --fpu=8087 の扱い
 

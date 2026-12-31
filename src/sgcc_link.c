@@ -6276,6 +6276,123 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
         }
     }
     if (len >= 28 && img[0] == 'M' && img[1] == 'Z') {
+        uint16_t e_lfarlc = (uint16_t)(img[24] | ((uint16_t)img[25] << 8));
+        if (len >= 64 && e_lfarlc >= 0x40u) {
+            uint32_t lfanew = se_rd32(img + 60);
+            if (lfanew <= len && len - lfanew >= 64u &&
+                img[lfanew] == 'N' && img[lfanew + 1] == 'E') {
+                const uint8_t *nh = img + lfanew;
+                uint16_t ne_enttab   = se_rd16(nh + 0x04);
+                uint16_t ne_cbenttab = se_rd16(nh + 0x06);
+                uint16_t ne_flags    = se_rd16(nh + 0x0C);
+                uint16_t ne_autodata = se_rd16(nh + 0x0E);
+                uint16_t ne_heap     = se_rd16(nh + 0x10);
+                uint16_t ne_stack    = se_rd16(nh + 0x12);
+                uint16_t ne_ip       = se_rd16(nh + 0x14);
+                uint16_t ne_cs       = se_rd16(nh + 0x16);
+                uint16_t ne_sp       = se_rd16(nh + 0x18);
+                uint16_t ne_ss       = se_rd16(nh + 0x1A);
+                uint16_t ne_cseg     = se_rd16(nh + 0x1C);
+                uint16_t ne_cmod     = se_rd16(nh + 0x1E);
+                uint16_t ne_segtab   = se_rd16(nh + 0x22);
+                uint16_t ne_restab   = se_rd16(nh + 0x26);
+                uint16_t ne_modtab   = se_rd16(nh + 0x28);
+                uint16_t ne_imptab   = se_rd16(nh + 0x2A);
+                uint16_t ne_align    = se_rd16(nh + 0x32);
+                uint8_t  ne_exetyp   = nh[0x36];
+                uint16_t ne_expver   = se_rd16(nh + 0x3E);
+                uint32_t shift = (ne_align == 0 || ne_align > 16u) ? 9u : (uint32_t)ne_align;
+                bool is_dll = (ne_flags & 0x8000u) != 0;
+
+                char modname[128];
+                modname[0] = '\0';
+                if (lfanew + ne_restab < len) {
+                    uint8_t nlen = img[lfanew + ne_restab];
+                    if (nlen > 0 && lfanew + ne_restab + 1u + nlen <= len) {
+                        uint8_t cp = nlen < sizeof(modname) - 1 ? nlen : (uint8_t)(sizeof(modname) - 1);
+                        memcpy(modname, img + lfanew + ne_restab + 1u, cp);
+                        modname[cp] = '\0';
+                    }
+                }
+                fprintf(out, "; sgcc 8086 Win16 NE %s disassembly: %s (module=%s)\n",
+                        is_dll ? ".DLL" : ".EXE", path, modname[0] ? modname : "?");
+                fprintf(out, ";   CS:IP=%04X:%04X  SS:SP=%04X:%04X  autodata=%u  heap=%u  stack=%u  segs=%u  mods=%u  os=%u  win=%u.%02u\n",
+                        (unsigned)ne_cs, (unsigned)ne_ip, (unsigned)ne_ss, (unsigned)ne_sp,
+                        (unsigned)ne_autodata, (unsigned)ne_heap, (unsigned)ne_stack,
+                        (unsigned)ne_cseg, (unsigned)ne_cmod, (unsigned)ne_exetyp,
+                        (unsigned)(ne_expver >> 8), (unsigned)(ne_expver & 0xFFu));
+
+                if (ne_cmod > 0 && lfanew + ne_modtab + (uint32_t)ne_cmod * 2u <= len) {
+                    fprintf(out, ";   imports:");
+                    for (uint16_t m = 0; m < ne_cmod; m++) {
+                        uint16_t ioff = se_rd16(img + lfanew + ne_modtab + (uint32_t)m * 2u);
+                        uint32_t p = lfanew + ne_imptab + ioff;
+                        if (p < len) {
+                            uint8_t ml = img[p];
+                            if (p + 1u + ml <= len)
+                                fprintf(out, " [%u]=%.*s", (unsigned)(m + 1u), (int)ml, (const char *)(img + p + 1u));
+                        }
+                    }
+                    fprintf(out, "\n");
+                }
+
+                // Print Resident Name Table exports (skip first entry = module name)
+                if (lfanew + ne_restab < len) {
+                    uint32_t rp = lfanew + ne_restab;
+                    int idx = 0;
+                    while (rp < len && img[rp] != 0) {
+                        uint8_t nl = img[rp];
+                        if (rp + 1u + nl + 2u > len) break;
+                        uint16_t ord = se_rd16(img + rp + 1u + nl);
+                        if (idx > 0) {
+                            fprintf(out, ";   export @%u: %.*s\n", (unsigned)ord, (int)nl, (const char *)(img + rp + 1u));
+                        }
+                        rp += 1u + nl + 2u;
+                        idx++;
+                    }
+                }
+                (void)ne_enttab;
+                (void)ne_cbenttab;
+
+                // Segment table + disassemble CODE segments
+                for (uint16_t s = 0; s < ne_cseg; s++) {
+                    uint32_t sp = lfanew + ne_segtab + (uint32_t)s * 8u;
+                    if (sp + 8u > len) break;
+                    uint16_t s_sec   = se_rd16(img + sp);
+                    uint16_t s_len   = se_rd16(img + sp + 2u);
+                    uint16_t s_flags = se_rd16(img + sp + 4u);
+                    uint16_t s_alloc = se_rd16(img + sp + 6u);
+                    bool s_data = (s_flags & 0x0001u) != 0;
+                    bool s_rel  = (s_flags & 0x0100u) != 0;
+                    uint32_t foff = (uint32_t)s_sec << shift;
+                    uint32_t flen = (s_sec == 0) ? 0u : (s_len == 0 ? 0x10000u : (uint32_t)s_len);
+                    uint32_t alen = (s_alloc == 0 && (s_sec != 0 || s_len != 0)) ? 0x10000u : (uint32_t)s_alloc;
+                    uint32_t nrel = 0;
+                    uint32_t rel_off = foff + flen;
+                    if (s_rel && flen > 0 && rel_off + 2u <= len) {
+                        nrel = se_rd16(img + rel_off);
+                    }
+                    fprintf(out, "\n; Segment %u (%s%s): file=0x%lX len=%lu alloc=%lu flags=0x%04X relocs=%lu\n",
+                            (unsigned)(s + 1u), s_data ? "DATA" : "CODE",
+                            ((s + 1u) == ne_autodata) ? ",DGROUP" : "",
+                            (unsigned long)foff, (unsigned long)flen, (unsigned long)alen,
+                            (unsigned)s_flags, (unsigned long)nrel);
+                    if (!s_data && flen > 0 && foff < len) {
+                        uint32_t end = (foff + flen <= len) ? (foff + flen) : len;
+                        for (uint32_t i = foff; i < end;) {
+                            uint32_t addr = i - foff;
+                            el_print_insn(out, FDIS_X86, addr, img + i, end - i);
+                            fdis_insn_t in;
+                            fdis_decode(FDIS_X86, img + i, end - i, addr, &in);
+                            uint32_t n = in.len ? in.len : 1u;
+                            if (i + n < i) break;
+                            i += n;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
         uint16_t e_cblp = (uint16_t)(img[2] | ((uint16_t)img[3] << 8));
         uint16_t e_cp = (uint16_t)(img[4] | ((uint16_t)img[5] << 8));
         uint16_t e_crlc = (uint16_t)(img[6] | ((uint16_t)img[7] << 8));
@@ -6423,6 +6540,11 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
     if (sgcc_elf_is_elf_file(path)) {
         sgcc_elf_obj_t *o = sgcc_elf_parse_file(path, diag);
         if (!o) return false;
+        if (o->machine == SGCC_ELF_MACHINE_HITAC10) {
+            bool ok = el_disasm_obj_hitac10(o, out);
+            sgcc_elf_obj_free(o);
+            return ok;
+        }
         if (o->machine != SGCC_ELF_MACHINE_6502) {
             fdis_cpu_t cpu;
             if (!el_cpu_for_machine(o->machine, &cpu)) {
@@ -6532,8 +6654,3 @@ bool sgcc_elf_disasm_file(const char *path, FILE *out, sgcc_diag_t *diag) {
     free(img);
     return ok;
 }
-        if (o->machine == SGCC_ELF_MACHINE_HITAC10) {
-            bool ok = el_disasm_obj_hitac10(o, out);
-            sgcc_elf_obj_free(o);
-            return ok;
-        }

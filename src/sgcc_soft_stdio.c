@@ -528,7 +528,12 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
         if (*p == 'h') { p++; if (*p == 'h') { lmod = 4; p++; } else lmod = 3; }
         else if (*p == 'l') { p++; if (*p == 'l') { lmod = 2; p++; } else lmod = 1; }
         else if (*p == 'L' || *p == 'j') { p++; lmod = 2; }
-        else if (*p == 'z' || *p == 't') p++; /* size_t・ptrdiff_t は int と同じ幅 */
+        else if (*p == 'z' || *p == 't') {
+            p++;
+#if defined(__LP64__) || defined(__FAR_DATA__)
+            lmod = 1;
+#endif
+        }
         char conv = *p ? *p++ : 0;
         if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'o' ||
             conv == 'x' || conv == 'X') {
@@ -704,7 +709,12 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
 #if SGCC_IO & 196
         lmod = 0;
         if (c == 'l') { lmod = 1; c = *p++; }
-        else if (c == 'z' || c == 't') c = *p++;
+        else if (c == 'z' || c == 't') {
+#if defined(__LP64__) || defined(__FAR_DATA__)
+            lmod = 1;
+#endif
+            c = *p++;
+        }
 #if SGCC_IO & 64
         else if (c == 'h') {
             lmod = 2; c = *p++;
@@ -835,13 +845,18 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
 #endif
 
 #if SGCC_IO & 16
-int __sgcc_std_vsnprintf(char *buf, unsigned int n, const char *fmt, va_list ap) {
-    return __sgcc_fmt_core(buf, n, fmt, ap);
+#if defined(__LP64__) || defined(__FAR_DATA__)
+typedef unsigned long __sgcc_io_sz_t;
+#else
+typedef unsigned int __sgcc_io_sz_t;
+#endif
+int __sgcc_std_vsnprintf(char *buf, __sgcc_io_sz_t n, const char *fmt, va_list ap) {
+    return __sgcc_fmt_core(buf, (unsigned int)(n > 0xFFFFu ? 0xFFFFu : n), fmt, ap);
 }
-int __sgcc_std_snprintf(char *buf, unsigned int n, const char *fmt, ...) {
+int __sgcc_std_snprintf(char *buf, __sgcc_io_sz_t n, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    return __sgcc_fmt_core(buf, n, fmt, ap);
+    return __sgcc_fmt_core(buf, (unsigned int)(n > 0xFFFFu ? 0xFFFFu : n), fmt, ap);
 }
 int __sgcc_std_sprintf(char *buf, const char *fmt, ...) {
     va_list ap;

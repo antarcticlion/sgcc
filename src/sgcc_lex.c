@@ -653,7 +653,7 @@ static sgcc_tok_t *lex_range(lex_t *lx, const char *src, const char *end, int li
                     }
                     const char *attr_end = p;
                     if (*p == ')') p++;
-                    // attr_start..attr_end から section("name") / __section__("name") を拾う
+                    // attr_start..attr_end から section("name") および Win16 NE 属性を拾う
                     for (const char *q = attr_start; q < attr_end; ) {
                         if (isalpha((unsigned char)*q) || *q == '_') {
                             const char *id1 = q;
@@ -661,6 +661,61 @@ static sgcc_tok_t *lex_range(lex_t *lx, const char *src, const char *end, int li
                             size_t idl = (size_t)(q - id1);
                             bool is_sec = (idl == 7 && memcmp(id1, "section", 7) == 0) ||
                                           (idl == 11 && memcmp(id1, "__section__", 11) == 0);
+                            bool is_wimp = (idl == 12 && memcmp(id1, "win16_import", 12) == 0);
+                            bool is_wcb = (idl == 14 && memcmp(id1, "win16_callback", 14) == 0) ||
+                                          (idl == 8 && memcmp(id1, "callback", 8) == 0);
+                            bool is_wexp = (idl == 12 && memcmp(id1, "win16_export", 12) == 0) ||
+                                           (idl == 6 && memcmp(id1, "export", 6) == 0);
+                            bool is_wpas = (idl == 6 && memcmp(id1, "pascal", 6) == 0) ||
+                                           (idl == 10 && memcmp(id1, "__pascal__", 10) == 0);
+                            if (is_wcb || is_wexp || is_wpas) {
+                                const char *tag = is_wcb ? "@w16cb" : (is_wexp ? "@w16exp" : "@w16pas");
+                                size_t tl = strlen(tag);
+                                sgcc_tok_t *at = new_tok(lx, TK_ATTR, id1, (int)idl, attr_line);
+                                if (!at) return NULL;
+                                at->str = (char *)malloc(tl + 1);
+                                if (!at->str) return NULL;
+                                memcpy(at->str, tag, tl + 1);
+                                cur->next = at; cur = at;
+                                continue;
+                            }
+                            if (is_wimp) {
+                                while (q < attr_end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
+                                if (q >= attr_end || *q != '(') continue;
+                                q++;
+                                while (q < attr_end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
+                                if (q >= attr_end || *q != '"') continue;
+                                q++;
+                                char mod[64];
+                                size_t ml = 0;
+                                while (q < attr_end && *q != '"') {
+                                    char ch = *q++;
+                                    if (ml + 1 < sizeof mod) mod[ml++] = ch;
+                                }
+                                if (q < attr_end && *q == '"') q++;
+                                mod[ml] = 0;
+                                while (q < attr_end && (*q == ' ' || *q == '\t' || *q == ',' || *q == '\r' || *q == '\n')) q++;
+                                unsigned long ord = 0;
+                                while (q < attr_end && isdigit((unsigned char)*q)) {
+                                    ord = ord * 10u + (unsigned long)(*q - '0');
+                                    q++;
+                                }
+                                while (q < attr_end && *q != ')') q++;
+                                if (q < attr_end && *q == ')') q++;
+                                if (ml > 0 && ord > 0 && ord <= 65535u) {
+                                    char buf[128];
+                                    int bl = snprintf(buf, sizeof buf, "@w16imp:%s:%lu", mod, ord);
+                                    if (bl > 0) {
+                                        sgcc_tok_t *at = new_tok(lx, TK_ATTR, id1, (int)(q - id1), attr_line);
+                                        if (!at) return NULL;
+                                        at->str = (char *)malloc((size_t)bl + 1);
+                                        if (!at->str) return NULL;
+                                        memcpy(at->str, buf, (size_t)bl + 1);
+                                        cur->next = at; cur = at;
+                                    }
+                                }
+                                continue;
+                            }
                             if (!is_sec) continue;
                             while (q < attr_end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
                             if (q >= attr_end || *q != '(') continue;

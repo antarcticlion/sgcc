@@ -1221,15 +1221,23 @@ int main(void) {
             rd = subprocess.run([exe, "--disasm", exe_p], capture_output=True, text=True)
             check(rd.returncode == 0 and "MZ .EXE disassembly" in rd.stdout,
                   f"x86 .EXE: --disasm ({rd.stderr.strip()})")
-        for model in ("tiny", "small"):
-            rr = subprocess.run([exe, "--target=x86", f"--model={model}", "-o",
-                                 os.path.join(td, f"m_{model}.bin"), hello], capture_output=True, text=True)
-            check(rr.returncode == 0, f"x86 --model={model} accepted")
-        for model in ("compact", "medium", "large", "huge"):
-            rr = subprocess.run([exe, "--target=x86", f"--model={model}", "-o",
+        for model in ("tiny", "small", "compact", "medium", "large", "huge"):
+            ext = ".com" if model == "tiny" else ".exe"
+            mp = os.path.join(td, f"m_{model}{ext}")
+            rr = subprocess.run([exe, "--target=x86", f"--model={model}", "-o", mp, hello],
+                                capture_output=True, text=True)
+            check(rr.returncode == 0 and os.path.exists(mp),
+                  f"x86 --model={model} accepted ({rr.stderr.strip()})")
+            if model != "tiny" and os.path.exists(mp):
+                with open(mp, "rb") as f:
+                    md = f.read()
+                check(md[:2] == b"MZ", f"x86 --model={model}: MZ signature")
+                rd2 = subprocess.run([exe, "--disasm", mp], capture_output=True, text=True)
+                check(rd2.returncode == 0 and "MZ .EXE disassembly" in rd2.stdout,
+                      f"x86 --model={model}: --disasm")
+        rr_bad = subprocess.run([exe, "--target=x86", "--model=bogus", "-o",
                                  os.path.join(td, "m_x.bin"), hello], capture_output=True, text=True)
-            check(rr.returncode != 0 and "not implemented" in rr.stderr,
-                  f"x86 --model={model} reports not implemented")
+        check(rr_bad.returncode != 0, "x86 --model=bogus rejected")
         for tgt, ext in (("cray1", ".cry"), ("agc", ".agc")):
             outp = os.path.join(td, "hello_t" + ext)
             src_p = os.path.join(td, "hello_t.c")

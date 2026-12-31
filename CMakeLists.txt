@@ -102,6 +102,16 @@ else()
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc.py
                         --sgcc $<TARGET_FILE:sgcc>
             )
+            add_test(
+                NAME test_sgcc_x86_models
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_x86_models.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_x86_ne
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_x86_ne.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
             if(NOT WIN32)
                 add_test(
                     NAME test_sgcc_agc

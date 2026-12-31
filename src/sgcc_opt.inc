@@ -1066,6 +1066,7 @@ static void opt_mark_walk(opt_live_t *L, const sgcc_node_t *n) {
 static void opt_free_obj(sgcc_obj_t *g) {
     free(g->name);
     free(g->section);
+    free(g->import_mod);
     free(g->init_data);
     for (sgcc_greloc_t *r = g->init_relocs; r != NULL;) {
         sgcc_greloc_t *rn = r->next;
@@ -1086,7 +1087,8 @@ static void opt_free_obj(sgcc_obj_t *g) {
 
 // コード生成と起動コードが名前で引くもの
 static bool opt_is_root_name(const char *nm) {
-    static const char *const k_roots[] = {"main", "memcpy", "memset", "memmove",
+    static const char *const k_roots[] = {"main", "WinMain", "LibMain", "WEP",
+                                          "memcpy", "memset", "memmove",
                                           "errno", NULL};
     for (int i = 0; k_roots[i] != NULL; i++) {
         if (strcmp(nm, k_roots[i]) == 0) return true;
@@ -1125,6 +1127,7 @@ static void opt_drop_dead(sgcc_unit_t *u, const sgcc_opts_t *opts) {
         if ((g->name == NULL) || L.ents[i].live) continue;
         const bool def = (g->is_func ? g->is_defined : (!g->is_extern));
         if (opt_is_root_name(g->name) || (g->section != NULL) || (!has_main && !keep_ext) ||
+            (g->is_func && g->is_defined && (g->win16_flags & (SGCC_W16_CALLBACK | SGCC_W16_EXPORT)) != 0) ||
             (def && keep_ext && (!g->is_static) && (g->name[0] != '.') &&
              (u->reach_roots == NULL))) {
             opt_mark(&L, g->name);

@@ -402,7 +402,7 @@ static int sgcc_main_impl(int argc, char **argv) {
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
                       "  --cpu=<name>          x86: 8086/186/286; 6502: 6502/65c02; z80: z80; 68000: 68000; hitac10: ext/basic\n"
                       "  --fpu=<name>          x86 FPU: none (default), 8087, 287\n"
-                      "  --model=<name>        x86 memory model: tiny (.COM), small (.EXE); compact/medium/large/huge TBD\n"
+                      "  --model=<name>        x86 memory model: tiny (.COM), small/compact/medium/large/huge (MZ .EXE), small/compact/medium/large (Win16 NE)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
                       "  --fmt=flat|vagc       agc: used words only (default) or the full 36-bank rope image\n"
                       "  --list-targets        List available target backends\n"

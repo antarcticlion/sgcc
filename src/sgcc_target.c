@@ -26,6 +26,7 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_m33);
     sgcc_target_register(&g_sgcc_target_x86);
     sgcc_target_register(&g_sgcc_target_x86_exe);
+    sgcc_target_register(&g_sgcc_target_x86_ne);
     sgcc_target_register(&g_sgcc_target_6502);
     sgcc_target_register(&g_sgcc_target_z80);
     sgcc_target_register(&g_sgcc_target_68000);
@@ -50,6 +51,10 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         strcmp(name, "x86exe") == 0 || strcmp(name, "mz") == 0 ||
         strcmp(name, "exe") == 0)
         return &g_sgcc_target_x86_exe;
+    if (strcmp(name, "x86-ne") == 0 || strcmp(name, "ne") == 0 ||
+        strcmp(name, "win16") == 0 || strcmp(name, "x86-win16") == 0 ||
+        strcmp(name, "win31") == 0 || strcmp(name, "win3") == 0)
+        return &g_sgcc_target_x86_ne;
     if (strcmp(name, "cpm65") == 0 || strcmp(name, "cpm65-6502") == 0 ||
         strcmp(name, "6502-cpm65") == 0)
         return &g_sgcc_target_6502;
