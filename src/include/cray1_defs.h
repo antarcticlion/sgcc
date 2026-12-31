@@ -125,6 +125,14 @@ uint64_t double_to_cray1_fp(double d);
 void cray1_set_io_mode(Cray1CPU *cpu, Cray1IOMode mode);
 void cray1_set_console_callbacks(Cray1CPU *cpu, const Cray1ConsoleCallbacks *cb);
 
+// ソースを断片のまま渡す（行は断片をまたいでよい）。連続した大きな領域が取れない環境のため
+typedef struct {
+    const char *p;
+    size_t n;
+    char *own; // 呼び出し側が解放する領域（アセンブラは見ない）
+} cray1_span_t;
+int cray1_assemble_spans(const cray1_span_t *spans, int nspans, uint8_t **out_buf, size_t *out_size,
+                         char *err_buf, size_t err_size);
 int cray1_assemble_buffer(const char *src, uint8_t **out_buf, size_t *out_size,
                           char *err_buf, size_t err_size);
 int cray1_assemble_file(const char *in_path, const char *out_path,

@@ -176,31 +176,64 @@ void sgcc_cray1_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *di
  * Dynamic String Builder & Codegen State
  * ============================================================================ */
 
+/* 中間のアセンブリは数百 KB になる。1 本の文字列を倍々に伸ばすと、その 2 倍の連続領域が要るので、
+ * 小さな塊の列で持ち、アセンブラにもそのまま渡す */
+#define C1_CHUNK 16384u
 typedef struct {
-    char *data;
-    size_t len;
-    size_t cap;
+    cray1_span_t *spans;
+    int n, cap;
+    size_t tail_cap; /* 最後の塊に書ける大きさ（0 = 書き足せない） */
     bool oom;
 } c1_sb_t;
 
-static void sb_grow(c1_sb_t *sb, size_t add) {
-    if (sb->oom) return;
-    if (sb->len + add + 1u <= sb->cap) return;
-    size_t nc = sb->cap ? sb->cap * 2u : 4096u;
-    while (nc < sb->len + add + 1u) nc *= 2u;
-    char *nd = (char *)realloc(sb->data, nc);
-    if (!nd) { sb->oom = true; return; }
-    sb->data = nd;
-    sb->cap = nc;
+static cray1_span_t *sb_add_span(c1_sb_t *sb, const char *p, size_t n, char *own) {
+    if (sb->n >= sb->cap) {
+        int nc = sb->cap ? sb->cap * 2 : 16;
+        cray1_span_t *ns = (cray1_span_t *)realloc(sb->spans, (size_t)nc * sizeof(*ns));
+        if (!ns) { sb->oom = true; return NULL; }
+        sb->spans = ns;
+        sb->cap = nc;
+    }
+    cray1_span_t *s = &sb->spans[sb->n++];
+    s->p = p; s->n = n; s->own = own;
+    sb->tail_cap = 0;
+    return s;
 }
 
 static void sb_putn(c1_sb_t *sb, const char *s, size_t n) {
-    if (!s || n == 0 || sb->oom) return;
-    sb_grow(sb, n);
-    if (sb->oom) return;
-    memcpy(sb->data + sb->len, s, n);
-    sb->len += n;
-    sb->data[sb->len] = '\0';
+    while (s && n > 0 && !sb->oom) {
+        cray1_span_t *t = sb->n ? &sb->spans[sb->n - 1] : NULL;
+        if (!t || t->n >= sb->tail_cap) {
+            char *nb = (char *)malloc(C1_CHUNK);
+            if (!nb) { sb->oom = true; return; }
+            t = sb_add_span(sb, nb, 0, nb);
+            if (!t) { free(nb); return; }
+            sb->tail_cap = C1_CHUNK;
+        }
+        size_t room = sb->tail_cap - t->n, k = n < room ? n : room;
+        memcpy(t->own + t->n, s, k);
+        t->n += k; s += k; n -= k;
+    }
+}
+
+/* 消えない文字列（ランタイムの原文）は、写さずに参照だけを足す */
+static void sb_ref(c1_sb_t *sb, const char *s) {
+    if (!sb->oom) (void)sb_add_span(sb, s, strlen(s), NULL);
+}
+
+static void sb_free(c1_sb_t *sb) {
+    for (int i = 0; i < sb->n; i++) free(sb->spans[i].own);
+    free(sb->spans);
+    memset(sb, 0, sizeof *sb);
+}
+
+/* src の塊を dst の後ろへ移す（写さない） */
+static void sb_move(c1_sb_t *dst, c1_sb_t *src) {
+    for (int i = 0; i < src->n && !dst->oom; i++) {
+        if (sb_add_span(dst, src->spans[i].p, src->spans[i].n, src->spans[i].own))
+            src->spans[i].own = NULL;
+    }
+    sb_free(src);
 }
 
 static void sb_puts(c1_sb_t *sb, const char *s) {
@@ -1501,14 +1534,14 @@ static bool build_cray1_asm(const sgcc_unit_t *unit, bool include_rt,
     bool ok = !diag->has_error;
     if (ok) {
         if (include_rt) {
-            sb_puts(out, kCray1Crt0Asm);
+            sb_ref(out, kCray1Crt0Asm);
             sb_puts(out, "\n");
         }
-        sb_putn(out, cg.text.data ? cg.text.data : "", cg.text.len);
-        sb_putn(out, cg.data.data ? cg.data.data : "", cg.data.len);
+        sb_move(out, &cg.text);
+        sb_move(out, &cg.data);
         if (include_rt) {
             sb_puts(out, "\n");
-            sb_puts(out, kCray1RtAsm);
+            sb_ref(out, kCray1RtAsm);
             sb_puts(out, "\n.ALIGN0\n__heap_start:\n    .WORD 0\n");
         }
         if (out->oom) {
@@ -1517,8 +1550,8 @@ static bool build_cray1_asm(const sgcc_unit_t *unit, bool include_rt,
         }
     }
 
-    free(cg.text.data);
-    free(cg.data.data);
+    sb_free(&cg.text);
+    sb_free(&cg.data);
     free(cg.consts);
     free(cg.sw_cases);
     free(cg.sret_slots);
@@ -1530,13 +1563,14 @@ static bool tcray1_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     (void)opts;
     c1_sb_t asm_buf = {0};
     bool ok = build_cray1_asm(unit, false, &asm_buf, diag);
-    if (ok && out && asm_buf.len > 0) {
-        if (fwrite(asm_buf.data, 1, asm_buf.len, out) != asm_buf.len) {
+    for (int i = 0; ok && out && i < asm_buf.n; i++) {
+        const cray1_span_t *s = &asm_buf.spans[i];
+        if (fwrite(s->p, 1, s->n, out) != s->n) {
             sgcc_error(diag, NULL, 0, "cray1: write error");
             ok = false;
         }
     }
-    free(asm_buf.data);
+    sb_free(&asm_buf);
     return ok;
 }
 
@@ -1545,16 +1579,15 @@ static bool tcray1_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     (void)opts;
     c1_sb_t full_asm = {0};
     if (!build_cray1_asm(unit, true, &full_asm, diag)) {
-        free(full_asm.data);
+        sb_free(&full_asm);
         return false;
     }
 
     uint8_t *bin = NULL;
     size_t bin_sz = 0;
     char aerr[256] = {0};
-    int np = cray1_assemble_buffer(full_asm.data ? full_asm.data : "",
-                                   &bin, &bin_sz, aerr, sizeof(aerr));
-    free(full_asm.data);
+    int np = cray1_assemble_spans(full_asm.spans, full_asm.n, &bin, &bin_sz, aerr, sizeof(aerr));
+    sb_free(&full_asm);
     if (np < 0 || !bin) {
         sgcc_error(diag, NULL, 0, "cray1 assemble error: %s", aerr);
         free(bin);

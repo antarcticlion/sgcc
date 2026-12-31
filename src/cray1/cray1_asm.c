@@ -15,33 +15,41 @@ static uint32_t asm_hash(const char *s) {
 typedef struct { char name[96]; int64_t val; } EquSym;
 
 typedef struct {
-    Label *labels; int nlabels; int cap_labels; int hash_head[ASM_HASH_SZ]; bool hash_init;
+    Label **label_blk; int nlabels; int nblk; int hash_head[ASM_HASH_SZ]; bool hash_init;
     EquSym *equs; int nequs; int cap_equs;
     uint16_t *parcels; int pc; int cap_parcels;
+    bool count_only; // パス 1: 番地を数えるだけで、中身は溜めない
+    bool oom;
     bool has_pending_byte; uint8_t pending_byte;
 } AsmState;
+// ラベル表は小さな塊で持つ（1 本の表を倍々に伸ばすと、数百 KB の連続領域がいる）
+#define LABEL_BLK 128
+#define LABEL(st, i) ((st)->label_blk[(i) / LABEL_BLK][(i) % LABEL_BLK])
 
 static void asm_free(AsmState *st) {
     if (!st) return;
-    free(st->labels); free(st->equs); free(st->parcels); free(st);
+    for (int i = 0; i < st->nblk; i++) free(st->label_blk[i]);
+    free(st->label_blk); free(st->equs); free(st->parcels); free(st);
 }
 
 static int add_label(AsmState *st, const char *name, uint32_t parcel_addr) {
     if (!st->hash_init) { for (int i = 0; i < ASM_HASH_SZ; i++) st->hash_head[i] = -1; st->hash_init = true; }
     uint32_t h = asm_hash(name);
-    for (int i = st->hash_head[h]; i >= 0; i = st->labels[i].next_hash) {
-        if (strcmp(st->labels[i].name, name) == 0) { st->labels[i].parcel_addr = parcel_addr; return 0; }
+    for (int i = st->hash_head[h]; i >= 0; i = LABEL(st, i).next_hash) {
+        if (strcmp(LABEL(st, i).name, name) == 0) { LABEL(st, i).parcel_addr = parcel_addr; return 0; }
     }
-    if (st->nlabels >= st->cap_labels) {
-        int ncap = st->cap_labels ? st->cap_labels * 2 : 1024;
-        Label *nl = (Label *)realloc(st->labels, (size_t)ncap * sizeof(Label));
-        if (!nl) return -1;
-        st->labels = nl; st->cap_labels = ncap;
+    if (st->nlabels >= st->nblk * LABEL_BLK) {
+        Label **nb = (Label **)realloc(st->label_blk, (size_t)(st->nblk + 1) * sizeof(*nb));
+        if (!nb) { st->oom = true; return -1; }
+        st->label_blk = nb;
+        nb[st->nblk] = (Label *)malloc(LABEL_BLK * sizeof(Label));
+        if (!nb[st->nblk]) { st->oom = true; return -1; }
+        st->nblk++;
     }
     int idx = st->nlabels++;
-    strncpy(st->labels[idx].name, name, 95); st->labels[idx].name[95] = '\0';
-    st->labels[idx].parcel_addr = parcel_addr;
-    st->labels[idx].next_hash = st->hash_head[h];
+    strncpy(LABEL(st, idx).name, name, 95); LABEL(st, idx).name[95] = '\0';
+    LABEL(st, idx).parcel_addr = parcel_addr;
+    LABEL(st, idx).next_hash = st->hash_head[h];
     st->hash_head[h] = idx;
     return 0;
 }
@@ -83,9 +91,9 @@ static void strip_comment(char *s) {
 static int find_label(const AsmState *st, const char *name, uint64_t *out, ValMode mode) {
     if (!st->hash_init) return 0;
     uint32_t h = asm_hash(name);
-    for (int i = st->hash_head[h]; i >= 0; i = st->labels[i].next_hash) {
-        if (strcmp(st->labels[i].name, name) == 0) {
-            uint64_t p = st->labels[i].parcel_addr;
+    for (int i = st->hash_head[h]; i >= 0; i = LABEL(st, i).next_hash) {
+        if (strcmp(LABEL(st, i).name, name) == 0) {
+            uint64_t p = LABEL(st, i).parcel_addr;
             if (mode == VAL_WORD) *out = p >> 2;
             else if (mode == VAL_BYTE) *out = p << 1;
             else *out = p;
@@ -184,24 +192,29 @@ static inline uint16_t enc1_jk(int gh, int i, int jk) {
 
 static int ensure_parcel_cap(AsmState *st, int extra) {
     if (st->pc + extra <= st->cap_parcels) return 0;
-    int ncap = st->cap_parcels ? st->cap_parcels * 2 : 4096;
-    while (ncap < st->pc + extra) ncap *= 2;
+    int ncap = st->cap_parcels * 2;
+    if (ncap < st->pc + extra) ncap = st->pc + extra;
     uint16_t *np = (uint16_t *)realloc(st->parcels, (size_t)ncap * sizeof(uint16_t));
-    if (!np) return -1;
+    if (!np) { st->oom = true; return -1; }
     st->parcels = np; st->cap_parcels = ncap;
     return 0;
 }
 
+static void put_parcel(AsmState *st, uint16_t p) {
+    if (st->count_only) { st->pc++; return; }
+    if (ensure_parcel_cap(st, 1) == 0) st->parcels[st->pc++] = p;
+}
+
 static void flush_pending_byte(AsmState *st) {
     if (st->has_pending_byte) {
-        if (ensure_parcel_cap(st, 1) == 0) st->parcels[st->pc++] = (uint16_t)((uint16_t)st->pending_byte << 8);
+        put_parcel(st, (uint16_t)((uint16_t)st->pending_byte << 8));
         st->has_pending_byte = false; st->pending_byte = 0;
     }
 }
 
 static void emit1(AsmState *st, uint16_t p) {
     flush_pending_byte(st);
-    if (ensure_parcel_cap(st, 1) == 0) st->parcels[st->pc++] = p;
+    put_parcel(st, p);
 }
 static void emit2(AsmState *st, int gh, int i, uint32_t exp) {
     emit1(st, enc1_jk(gh, i, (int)((exp >> 16) & 0x3F)));
@@ -212,7 +225,7 @@ static void emit_byte(AsmState *st, uint8_t b) {
     else {
         uint16_t p = (uint16_t)(((uint16_t)st->pending_byte << 8) | b);
         st->has_pending_byte = false; st->pending_byte = 0;
-        if (ensure_parcel_cap(st, 1) == 0) st->parcels[st->pc++] = p;
+        put_parcel(st, p);
     }
 }
 static void emit_word64(AsmState *st, uint64_t w) {
@@ -242,13 +255,6 @@ static int tokenize(char *line, char *toks[], int max_toks) {
         }
     }
     return n;
-}
-
-static char *dup_string(const char *s) {
-    size_t len = strlen(s);
-    char *c = (char *)malloc(len + 1);
-    if (c) memcpy(c, s, len + 1);
-    return c;
 }
 
 static void emit_escaped_string(AsmState *st, const char *quoted, bool nul_term, bool pad_word) {
@@ -281,14 +287,44 @@ static void emit_escaped_string(AsmState *st, const char *quoted, bool nul_term,
 
 static int check_reg(int r, bool *ok) { if (r < 0) { *ok = false; return 0; } return r; }
 
-static int assemble_pass(AsmState *st, const char *src, int pass, char *err_buf, size_t err_size) {
-    char *copy = dup_string(src);
-    if (!copy) return -1;
+// 断片の列から 1 行ずつ取り出す（書き換えてよい写しを返す）
+typedef struct {
+    const cray1_span_t *spans; int nspans, si; size_t off;
+    char *buf; size_t cap;
+} LineReader;
+
+static char *next_line(AsmState *st, LineReader *r) {
+    size_t len = 0;
+    bool got = false, done = false;
+    while (!done && r->si < r->nspans) {
+        const cray1_span_t *s = &r->spans[r->si];
+        if (r->off >= s->n) { r->si++; r->off = 0; continue; }
+        const char *b = s->p + r->off;
+        const char *nl = (const char *)memchr(b, '\n', s->n - r->off);
+        size_t n = nl ? (size_t)(nl - b) : s->n - r->off;
+        if (len + n + 1 > r->cap) {
+            size_t nc = r->cap ? r->cap * 2 : 1024;
+            while (nc < len + n + 1) nc *= 2;
+            char *nb = (char *)realloc(r->buf, nc);
+            if (!nb) { st->oom = true; return NULL; }
+            r->buf = nb; r->cap = nc;
+        }
+        memcpy(r->buf + len, b, n);
+        len += n; r->off += n + (nl ? 1u : 0u);
+        got = true; done = nl != NULL;
+    }
+    if (!got) return NULL;
+    r->buf[len] = '\0';
+    return r->buf;
+}
+
+static int assemble_pass(AsmState *st, const cray1_span_t *spans, int nspans, int pass,
+                         char *err_buf, size_t err_size) {
+    LineReader rd = { .spans = spans, .nspans = nspans };
     st->pc = 0; st->has_pending_byte = false; st->pending_byte = 0;
-    int lineno = 0; char *line = copy;
-    while (line) {
-        char *nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
+    st->count_only = (pass == 1);
+    int lineno = 0; char *line;
+    while ((line = next_line(st, &rd)) != NULL) {
         lineno++;
         strip_comment(line);
         char *t = trim(line);
@@ -304,7 +340,7 @@ static int assemble_pass(AsmState *st, const char *src, int pass, char *err_buf,
                 *colon = '\0';
                 char *lbl = trim(t);
                 flush_pending_byte(st);
-                if (pass == 1 && add_label(st, lbl, (uint32_t)st->pc) != 0) { free(copy); return -1; }
+                if (pass == 1 && add_label(st, lbl, (uint32_t)st->pc) != 0) { free(rd.buf); return -1; }
                 t = trim(colon + 1);
             } else break;
         }
@@ -431,41 +467,55 @@ static int assemble_pass(AsmState *st, const char *src, int pass, char *err_buf,
                 else if (strcmp(op, "VST") == 0 && nt >= 3) emit1(st, enc1(0177, 0, check_reg(parse_reg(toks[1], 'V'), &ok), check_reg(parse_reg(toks[2], 'A'), &ok)));
                 else {
                     if (err_buf) snprintf(err_buf, err_size, "Line %d: unknown/invalid instruction '%s'", lineno, op);
-                    free(copy); return -1;
+                    free(rd.buf); return -1;
                 }
                 if (!ok) {
                     if (err_buf) snprintf(err_buf, err_size, "Line %d: undefined label or invalid operand in '%s'", lineno, op);
-                    free(copy); return -1;
+                    free(rd.buf); return -1;
                 }
             }
         }
-        line = nl ? (nl + 1) : NULL;
     }
     flush_pending_byte(st);
-    free(copy);
-    return 0;
+    free(rd.buf);
+    return st->oom ? -1 : 0;
+}
+
+int cray1_assemble_spans(const cray1_span_t *spans, int nspans, uint8_t **out_buf, size_t *out_size,
+                         char *err_buf, size_t err_size) {
+    if (!spans || !out_buf || !out_size) return -1;
+    AsmState *st = (AsmState *)calloc(1, sizeof(AsmState));
+    int rc = -1;
+    if (st) {
+        rc = assemble_pass(st, spans, nspans, 1, err_buf, err_size);
+        if (rc == 0) rc = ensure_parcel_cap(st, st->pc + 4) == 0 ? 0 : -1; // 大きさが決まったので 1 回で取る
+        if (rc == 0) rc = assemble_pass(st, spans, nspans, 2, err_buf, err_size);
+        if (rc == 0) { while (st->pc & 3) emit1(st, 0); }
+    }
+    if (!st || st->oom) {
+        if (err_buf) snprintf(err_buf, err_size, "out of memory");
+        rc = -1;
+    }
+    if (rc != 0) { asm_free(st); return rc; }
+    int nparcels = st->pc;
+    // 同じ領域の中で上位バイト先頭へ並べ替え、そのまま渡す
+    uint8_t *buf = (uint8_t *)st->parcels;
+    for (int i = 0; i < nparcels; i++) {
+        uint16_t v = st->parcels[i];
+        buf[i * 2] = (uint8_t)(v >> 8);
+        buf[i * 2 + 1] = (uint8_t)(v & 0xFFu);
+    }
+    st->parcels = NULL;
+    asm_free(st);
+    *out_buf = buf; *out_size = (size_t)nparcels * 2;
+    return nparcels;
 }
 
 int cray1_assemble_buffer(const char *src, uint8_t **out_buf, size_t *out_size,
                           char *err_buf, size_t err_size) {
-    if (!src || !out_buf || !out_size) return -1;
-    AsmState *st = (AsmState *)calloc(1, sizeof(AsmState));
-    if (!st) return -1;
-    int rc = assemble_pass(st, src, 1, err_buf, err_size);
-    if (rc == 0) rc = assemble_pass(st, src, 2, err_buf, err_size);
-    if (rc != 0) { asm_free(st); return rc; }
-    while (st->pc & 3) emit1(st, 0);
-    size_t bytes = (size_t)st->pc * 2;
-    uint8_t *buf = (uint8_t *)malloc(bytes ? bytes : 1);
-    if (!buf) { asm_free(st); return -1; }
-    for (int i = 0; i < st->pc; i++) {
-        buf[i * 2] = (uint8_t)(st->parcels[i] >> 8);
-        buf[i * 2 + 1] = (uint8_t)(st->parcels[i] & 0xFFu);
-    }
-    int nparcels = st->pc;
-    asm_free(st);
-    *out_buf = buf; *out_size = bytes;
-    return nparcels;
+    if (!src) return -1;
+    cray1_span_t one = { src, strlen(src), NULL };
+    return cray1_assemble_spans(&one, 1, out_buf, out_size, err_buf, err_size);
 }
 
 #ifndef SGNANO_SGX
