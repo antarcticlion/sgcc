@@ -6079,7 +6079,10 @@ static sgcc_x86_64_rt_hook_fn g_x86_64_rt_hook = NULL;
 void sgcc_x86_64_register_rt_hook(sgcc_x86_64_rt_hook_fn fn) { g_x86_64_rt_hook = fn; }
 static sgcc_m6809_rt_hook_fn g_m6809_rt_hook = NULL;
 void sgcc_m6809_register_rt_hook(sgcc_m6809_rt_hook_fn fn) { g_m6809_rt_hook = fn; }
+static sgcc_vax_rt_hook_fn g_vax_rt_hook = NULL;
+void sgcc_vax_register_rt_hook(sgcc_vax_rt_hook_fn fn) { g_vax_rt_hook = fn; }
 
+static uint32_t rd32le(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 static void wr32le_i386(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
     p[1] = (uint8_t)((v >> 8) & 0xFFu);
@@ -7045,10 +7048,101 @@ static bool el_link_x86_exe(elink_ctx_t *L, const char *out_path) {
     return ok;
 }
 
+// ---- VAX（素の像 "SGVAX" と 4.3BSD の a.out）----
+// 素の像は 0x1000 から、a.out は 0 から。a.out の text は 1024 の倍数まで詰め物を入れ、data を続ける
+static bool el_link_vax(elink_ctx_t *L, const char *out_path) {
+    const bool bsd = strcmp(L->target_name, "vax-bsd") == 0;
+    const char *const fmt = L->opts ? L->opts->fmt_name : NULL;
+    const bool omagic = bsd && fmt && strcmp(fmt, "omagic") == 0;
+    const uint32_t page = (bsd && !omagic) ? 1024u : 4u, base = bsd ? 0u : 0x1000u;
+    for (int i = 0; i < L->nobjs; i++)
+        if (L->objs[i] && L->objs[i]->machine != SGCC_ELF_MACHINE_VAX) {
+            el_err(L, "vax: input object has wrong machine for target '%s'", L->target_name);
+            return false;
+        }
+    if (L->script && L->script->nsec > 0) {
+        el_err(L, "vax: SECTIONS is not supported (the script may only set symbols and ENTRY)");
+        return false;
+    }
+    if (L->script && !sgcc_link_layout(L->script, NULL, 0, L->diag)) return false;
+    uint64_t at = base;
+    uint32_t etext = base, edata = base, bss = base;
+    for (int cat = 0; cat <= 4; cat++) { // 実行・読み取り専用 -> 書き込み -> bss
+        for (int i = 0; i < L->nsec; i++)
+            if (el_sec_cat(&L->secs[i]) == cat && !el_place_at(L, i, &at, 0x7FFF0000u, 4, "vax: the program is too large")) return false;
+        if (cat == 2) { at = (at + page - 1u) & ~(uint64_t)(page - 1u); etext = (uint32_t)at; }
+        if (cat == 3) { at = (at + page - 1u) & ~(uint64_t)(page - 1u); edata = bss = (uint32_t)at; }
+    }
+    const uint32_t end = (uint32_t)((at + 3u) & ~(uint64_t)3u), file = edata - base;
+    if (file == 0) { el_err(L, "vax: nothing to link"); return false; }
+    if (!el_collect_globals(L) || !el_add_xsym(L, "__bss_start", bss, false, false) || !el_add_xsym(L, "__bss_end", end, false, false) ||
+        !el_add_xsym(L, "_etext", etext, false, false) || !el_add_xsym(L, "_edata", edata, false, false) ||
+        !el_add_xsym(L, "_end", end, false, false)) return false;
+    const char *const en = sgcc_link_entry(L->script);
+    uint32_t entry = 0, stack = 0;
+    if (!el_find_sym_value(L, (en && *en) ? en : "_start", &entry, -1)) {
+        el_err(L, "vax: entry point '%s' is not defined", (en && *en) ? en : "_start");
+        return false;
+    }
+    if (L->script) (void)sgcc_link_symbol(L->script, "__stack_size", &stack);
+    uint8_t *const mem = (uint8_t *)calloc(1, (size_t)file + 4u);
+    if (!mem) { el_err(L, "vax: out of memory"); return false; }
+    for (int i = 0; i < L->nsec; i++) {
+        const elink_sec_t *const s = &L->secs[i];
+        if (!s->is_bss && s->size && s->data) memcpy(mem + (s->vma - base), s->data, s->size);
+    }
+    bool ok = true;
+    for (int oi = 0; ok && oi < L->nobjs; oi++)
+        for (int ri = 0; ok && L->objs[oi] && ri < L->objs[oi]->nrel; ri++) {
+            const sgcc_elf_obj_t *const o = L->objs[oi];
+            const __typeof__(o->rels[0]) *const r = &o->rels[ri];
+            const uint32_t t = r->type;
+            const unsigned w = (t == SGCC_ELF_R_VAX_32 || t == SGCC_ELF_R_VAX_PC32) ? 4u
+                             : (t == SGCC_ELF_R_VAX_16 || t == SGCC_ELF_R_VAX_PC16) ? 2u : 1u;
+            const int li = (r->sec >= 0 && r->sec < o->nsec) ? L->secmap[oi][r->sec] : -1;
+            const char *nm = "?";
+            uint32_t v = 0;
+            bool ic = false, ifn = false;
+            ok = false;
+            if (li < 0 || L->secs[li].is_bss || (uint64_t)r->off + w > L->secs[li].size) { el_err(L, "vax: bad relocation"); break; }
+            if (t < SGCC_ELF_R_VAX_32 || t > SGCC_ELF_R_VAX_PC8) { el_err(L, "vax: unknown relocation type %u", (unsigned)t); break; }
+            if (!el_resolve_sym(L, oi, r->sym, &v, &ic, &ifn, &nm)) { el_err(L, "vax: undefined reference to '%s'", nm); break; }
+            const uint32_t P = L->secs[li].vma + r->off;
+            v += (uint32_t)r->addend - (t >= SGCC_ELF_R_VAX_PC32 ? P : 0u);
+            const uint32_t half = w == 4u ? 0u : 1u << (8u * w - 1u);
+            if (half && v + half >= 2u * half) { el_err(L, "vax: relocation to '%s' is out of range", nm); break; }
+            for (unsigned k = 0; k < w; k++) mem[P - base + k] = (uint8_t)(v >> (8u * k));
+            ok = true;
+        }
+    uint8_t h[1024] = {0};
+    uint32_t hl = 32;
+    if (bsd) { // a_magic, a_text, a_data, a_bss, a_syms, a_entry, a_trsize, a_drsize
+        const uint32_t f[6] = {omagic ? 0407u : 0413u, etext, edata - etext, end - edata, 0, entry};
+        for (unsigned k = 0; k < 6u; k++) wr32le_i386(h + 4u * k, f[k]);
+        if (!omagic) hl = 1024;
+    } else {
+        memcpy(h, "SGVAX", 5);
+        h[6] = 1;
+        const uint32_t f[5] = {base, entry, file, end - edata, stack};
+        for (unsigned k = 0; k < 5u; k++) wr32le_i386(h + 8u + 4u * k, f[k]);
+    }
+    if (ok) {
+        FILE *const fp = fopen(out_path, "wb");
+        ok = fp && fwrite(h, 1, hl, fp) == hl && fwrite(mem, 1, file, fp) == file;
+        if (fp && fclose(fp) != 0) ok = false;
+        if (!ok) el_err(L, "vax: cannot write output file");
+    }
+    ok = ok && el_write_map(L, L->opts ? L->opts->map_path : NULL, L->target_name, end - base, hl + file, entry) &&
+         el_write_linked_disasm(L, L->opts ? L->opts->disasm_out : NULL, L->target_name, FDIS_VAX, mem, base, file, entry);
+    free(mem);
+    return ok;
+}
+
 static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
     if (strcmp(L->target_name, "x86-exe") == 0) return el_link_x86_exe(L, out_path);
     if (sgcc_target_is_x86_64(L->tgt)) return el_link_x86_64(L, out_path);
     if (sgcc_name_is_6809(L->target_name)) return el_link_6809(L, out_path);
+    if (sgcc_name_is_vax(L->target_name)) return el_link_vax(L, out_path);
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
     if (strcmp(L->target_name, "x86") == 0) return el_link_x86(L, out_path);
     if (strcmp(L->target_name, "i386") == 0 || strcmp(L->target_name, "i486") == 0 ||
@@ -7137,7 +7231,8 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
         use_nobjs = nobjs + 1;
     }
     const bool is_09 = sgcc_name_is_6809(tgt->name) && g_m6809_rt_hook;
-    if (((sgcc_target_is_x86_64(tgt) && g_x86_64_rt_hook) || is_09) && !sgcc_elf_defines(objs, nobjs, "_start")) {
+    const bool is_vax = sgcc_name_is_vax(tgt->name) && g_vax_rt_hook;
+    if (((sgcc_target_is_x86_64(tgt) && g_x86_64_rt_hook) || is_09 || is_vax) && !sgcc_elf_defines(objs, nobjs, "_start")) {
         char **und = NULL;
         int nund = 0;
         if (!sgcc_elf_collect_undefined(objs, nobjs, &und, &nund)) {
@@ -7154,9 +7249,10 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
         uint32_t rt_l = 0;
         const bool rok = is_09 ? g_m6809_rt_hook((flags & SGCC_ELF_M09_OS9) != 0u, sgcc_elf_defines(objs, nobjs, "__sgcc_start_main"),
                                                  (const char *const *)und, n, &rt_b, &rt_l, diag)
+                         : is_vax ? g_vax_rt_hook((const char *const *)und, n, &rt_b, &rt_l, diag)
                                : g_x86_64_rt_hook((const char *const *)und, n, &rt_b, &rt_l, diag);
         sgcc_elf_free_names(und, n);
-        if (rok) cpu_rt = sgcc_elf_parse_memory(rt_b, rt_l, is_09 ? "<6809-rt>" : "<x86-64-rt>", diag);
+        if (rok) cpu_rt = sgcc_elf_parse_memory(rt_b, rt_l, is_09 ? "<6809-rt>" : is_vax ? "<vax-rt>" : "<x86-64-rt>", diag);
         free(rt_b);
         if (!cpu_rt) return false;
         all_objs = (sgcc_elf_obj_t **)malloc((size_t)(nobjs + 1) * sizeof(*all_objs));
@@ -7218,6 +7314,9 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
         if (type == SGCC_ELF_R_M09_16) return "R_M09_16";
         if (type == SGCC_ELF_R_M09_PC16) return "R_M09_PC16";
         if (type == SGCC_ELF_R_M09_OSREF) return "R_M09_OSREF";
+    } else if (machine == SGCC_ELF_MACHINE_VAX) {
+        static const char *const k[] = {"R_VAX_32", "R_VAX_16", "R_VAX_8", "R_VAX_PC32", "R_VAX_PC16", "R_VAX_PC8"};
+        if (type >= 1u && type <= 6u) return k[type - 1u];
     } else if (machine == SGCC_ELF_MACHINE_HITAC10) {
         if (type == SGCC_ELF_R_H10_WORD16) return "R_H10_WORD16";
         if (type == SGCC_ELF_R_H10_BYTE16) return "R_H10_BYTE16";
@@ -7237,6 +7336,7 @@ static bool el_cpu_for_machine(uint16_t machine, uint32_t flags, fdis_cpu_t *cpu
     if (machine == SGCC_ELF_MACHINE_Z80) { *cpu = FDIS_Z80; return true; }
     if (machine == SGCC_ELF_MACHINE_68000) { *cpu = FDIS_68000; return true; }
     if (machine == SGCC_ELF_MACHINE_6809) { *cpu = FDIS_6809; return true; }
+    if (machine == SGCC_ELF_MACHINE_VAX) { *cpu = FDIS_VAX; return true; }
     return false;
 }
 
@@ -7269,12 +7369,19 @@ static bool el_disasm_obj_other(const sgcc_elf_obj_t *o, fdis_cpu_t cpu,
                 s->name, (unsigned)s->size);
         const uint8_t *p = s->data;
         for (uint32_t i = 0; i < s->size;) {
+            bool mask = false;
             for (int y = 0; y < o->nsym; y++) {
                 if (o->syms[y].shndx != (uint16_t)si || !o->syms[y].name ||
                     !*o->syms[y].name) continue;
                 uint32_t v = o->syms[y].value;
                 if (cpu == FDIS_M33) v &= ~1u;
                 if (v == i) fprintf(out, "%s:\n", o->syms[y].name);
+                if (v == i && cpu == FDIS_VAX && o->syms[y].type == SGCC_ELFT_FUNC) mask = true;
+            }
+            if (mask && s->size - i >= 2u) { // VAX の関数の先頭は入口マスク
+                fprintf(out, "  %08X: %02X %02X  .word 0x%x\n", (unsigned)i, p[i], p[i + 1u], (unsigned)(p[i] | (p[i + 1u] << 8)));
+                i += 2u;
+                continue;
             }
             fdis_insn_t in;
             memset(&in, 0, sizeof in);
@@ -7355,6 +7462,21 @@ static bool el_write_linked_disasm(elink_ctx_t *L, const char *path,
                 uint32_t v = L->gsyms[g].value;
                 if (cpu == FDIS_M33) v &= ~1u;
                 if (v == a) fprintf(fp, "%s:\n", L->gsyms[g].name);
+            }
+            if (cpu == FDIS_VAX) { // 関数の先頭は入口マスク。static の関数は名前もここで出す
+                bool mask = false;
+                for (int oi = 0; oi < L->nobjs; oi++)
+                    for (int y = 0; L->objs[oi] && y < L->objs[oi]->nsym; y++) {
+                        const __typeof__(L->objs[oi]->syms[0]) *const sy = &L->objs[oi]->syms[y];
+                        if (sy->type != SGCC_ELFT_FUNC || sy->value != i || sy->shndx >= L->objs[oi]->nsec || L->secmap[oi][sy->shndx] != idx[k]) continue;
+                        mask = true;
+                        if (sy->bind == SGCC_ELFB_LOCAL && sy->name) fprintf(fp, "%s:\n", sy->name);
+                    }
+                if (mask && s->size - i >= 2u) {
+                    fprintf(fp, "  %08X: %02X %02X  .word 0x%x\n", (unsigned)a, p[i], p[i + 1u], (unsigned)(p[i] | (p[i + 1u] << 8)));
+                    i += 2u;
+                    continue;
+                }
             }
             fdis_insn_t in;
             memset(&in, 0, sizeof in);
@@ -7460,6 +7582,32 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
             if (i & 1u) i++;
         }
         return true;
+    }
+    // VAX: sgcc の素の像と、4.3BSD の a.out
+    {
+        const uint32_t w0 = len >= 32u ? rd32le(img) : 0u;
+        const bool flat = len > 32u && memcmp(img, "SGVAX", 6) == 0;
+        const bool aout = (w0 == 0407u || w0 == 0410u || w0 == 0413u) && !(rd32le(img + 4) & 3u) &&
+                          rd32le(img + 20) < rd32le(img + 4) && (uint64_t)rd32le(img + 4) + rd32le(img + 8) + 32u <= len;
+        if (flat || aout) {
+            const uint32_t at = aout && w0 == 0413u ? 1024u : 32u, base = flat ? rd32le(img + 8) : 0u;
+            const uint32_t n = flat ? rd32le(img + 16) : rd32le(img + 4), entry = rd32le(img + (flat ? 12 : 20));
+            fprintf(out, "; sgcc VAX %s disassembly: %s\n; entry 0x%08X\n", flat ? "flat image" : "a.out", path, (unsigned)entry);
+            for (uint32_t i = 0; i < n && at + i < len;) {
+                if (base + i == entry && n - i >= 2u) { // 入口マスク
+                    fprintf(out, "  %08X: %02X %02X  .word 0x%x\n", (unsigned)(base + i), img[at + i], img[at + i + 1u],
+                            (unsigned)(img[at + i] | (img[at + i + 1u] << 8)));
+                    i += 2u;
+                    continue;
+                }
+                fdis_insn_t in;
+                const uint32_t left = (n - i < len - at - i) ? n - i : len - at - i;
+                el_print_insn(out, FDIS_VAX, base + i, img + at + i, left);
+                fdis_decode(FDIS_VAX, img + at + i, left, base + i, &in);
+                i += in.len ? in.len : 1u;
+            }
+            return true;
+        }
     }
     // 6809: OS-9 のモジュール（87CD）と sgcc のフラットイメージ
     if ((len >= 16u && img[0] == 0x87u && img[1] == 0xCDu) || (len > 16u && memcmp(img + 3, "SG6809", 6) == 0)) {

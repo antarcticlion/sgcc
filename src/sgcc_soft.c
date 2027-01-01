@@ -1766,7 +1766,7 @@ void sgcc_soft_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     c.tgt = u->target;
     c.id = 0;
     const bool x64 = sgcc_target_is_x86_64(u->target);
-    c.hw_fp = x64 || sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
+    c.hw_fp = x64 || sgcc_name_is_vax(u->target->name) || sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
     bool mem_need = (!x64 && soft_unit_needs(&c));
     soft_needs_t needs;
     memset(&needs, 0, sizeof needs);
@@ -1798,7 +1798,7 @@ bool sgcc_soft_build_runtime(sgcc_unit_t *u, const sgcc_opts_t *opts,
     c.diag = diag;
     c.tgt = u->target;
     c.id = 0;
-    c.hw_fp = sgcc_target_is_x86_64(u->target) || sgcc_x86_has_fpu(u->target, opts) ||
+    c.hw_fp = sgcc_target_is_x86_64(u->target) || sgcc_name_is_vax(u->target->name) || sgcc_x86_has_fpu(u->target, opts) ||
               sgcc_i386_has_fpu(u->target, opts);
     if (!soft_add_runtime(&c, true, need_math, need_stdio, opts)) return false;
     return !diag->has_error;

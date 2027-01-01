@@ -81,6 +81,7 @@ struct sgcc_target {
     bool is_little_endian;
     bool char_is_unsigned;
     uint64_t (*encode_fp64)(double v); // NULL なら IEEE-754 binary64
+    uint32_t (*encode_fp32)(double v); // NULL なら IEEE-754 binary32
     const char *out_ext; // 既定の出力の拡張子（".sgx" など）
     const char *const *predef_macros;
     bool (*emit_file)(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
@@ -238,10 +239,13 @@ extern const sgcc_target_t g_sgcc_target_68000;
 extern const sgcc_target_t g_sgcc_target_68000_os9;
 extern const sgcc_target_t g_sgcc_target_6809;
 extern const sgcc_target_t g_sgcc_target_6809_os9;
+extern const sgcc_target_t g_sgcc_target_vax;     // 素の像
+extern const sgcc_target_t g_sgcc_target_vax_bsd; // 4.3BSD の a.out
 // ヘッダは宣言だけで、実体をコンパイラが用意する変数。-c ではどの .o も弱い定義を持ち、リンクで 1 つになる
 static inline bool sgcc_is_shared_var(const char *nm) {
     return strcmp(nm, "errno") == 0 || strcmp(nm, "_sgcc_sig_tbl") == 0;
 }
+static inline bool sgcc_name_is_vax(const char *nm) { return nm && strncmp(nm, "vax", 3) == 0 && (nm[3] == 0 || nm[3] == '-'); }
 static inline bool sgcc_name_is_6809(const char *nm) { return nm && nm[0] == '6' && nm[1] == '8' && nm[2] == '0' && nm[3] == '9'; }
 extern const sgcc_target_t g_sgcc_target_68000_human;
 extern const sgcc_target_t g_sgcc_target_68000_cpm;

@@ -226,7 +226,7 @@ static bool compile_c_object(const char *in_path, const sgcc_target_t *tgt,
     sgcc_fold_ucn(pp);
     sgcc_tok_t *tok = sgcc_tokenize(pp, in_path, diag);
     if (!tok) { free(pp); return false; }
-    sgcc_parse_set_hw_fp(sgcc_target_is_x86_64(tgt) || sgcc_x86_has_fpu(tgt, &co) || sgcc_i386_has_fpu(tgt, &co));
+    sgcc_parse_set_hw_fp(sgcc_target_is_x86_64(tgt) || sgcc_name_is_vax(tgt->name) || sgcc_x86_has_fpu(tgt, &co) || sgcc_i386_has_fpu(tgt, &co));
     sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, diag);
     sgcc_free_tokens(tok);
     free(pp);
@@ -344,7 +344,7 @@ static int run_object_flow(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
         rt->n_reach_roots = nunds;
         sgcc_opts_t ropts = eff;
         ropts.emit_object = true;
-        bool r_hw_fp = sgcc_target_is_x86_64(tgt) || sgcc_x86_has_fpu(tgt, &ropts) || sgcc_i386_has_fpu(tgt, &ropts);
+        bool r_hw_fp = sgcc_target_is_x86_64(tgt) || sgcc_name_is_vax(tgt->name) || sgcc_x86_has_fpu(tgt, &ropts) || sgcc_i386_has_fpu(tgt, &ropts);
         rt->x86_hw_fp = r_hw_fp;
         sgcc_parse_set_hw_fp(r_hw_fp);
         if (!sgcc_soft_build_runtime(rt, &ropts, need_math, need_stdio, &diag)) {
@@ -402,13 +402,13 @@ static int sgcc_main_impl(int argc, char **argv) {
         if (!a) continue;
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             sgcc_puts("Usage: sgcc [OPTIONS] <file.c> [file.o ...]\n"
-                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370 / a.689 / a.os9)\n"
+                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370 / a.689 / a.os9 / a.vax / a.out)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
-                      "  --cpu=<name>          x86: 8086/186/286/v20/v30/v25/v35/v33/v53; ia32: 386/486/486sx/586/pentium-mmx/686/p2/p3/k6-2/k6-2+/k6-3/athlon/athlon-xp/pentium4/prescott/ct386/ibm386slc/ibm486slc2/bluelightning/cyrix-mii/via-c3/via-c7/via-nano/kaixian; x86-64: athlon64/athlon64-sse3/k10/bobcat/bdver1/nocona/core2/penryn/nehalem/westmere/x86-64-v2; 6502: 6502/65c02; hitac10: ext/basic; 6809: 6809/6309\n"
+                      "  --cpu=<name>          x86: 8086/186/286/v20/v30/v25/v35/v33/v53; ia32: 386/486/486sx/586/pentium-mmx/686/p2/p3/k6-2/k6-2+/k6-3/athlon/athlon-xp/pentium4/prescott/ct386/ibm386slc/ibm486slc2/bluelightning/cyrix-mii/via-c3/via-c7/via-nano/kaixian; x86-64: athlon64/athlon64-sse3/k10/bobcat/bdver1/nocona/core2/penryn/nehalem/westmere/x86-64-v2; 6502: 6502/65c02; hitac10: ext/basic; 6809: 6809/6309; vax: vax/microvax/cvax/vax780\n"
                       "  --fpu=<name>          x86: none (default), 8087, 287; ia32: 387/486/586/686 (default except 486sx), none\n"
                       "  --model=<name>        x86 memory model: tiny (.COM), small/compact/medium/large/huge (MZ .EXE), small/compact/medium/large (Win16 NE)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
-                      "  --fmt=flat|vagc       i386: flat binary (--fmt=flat); agc: used words only or full 36-bank rope\n"
+                      "  --fmt=flat|vagc|omagic  i386: flat binary (--fmt=flat); agc: used words only or full 36-bank rope; vax-bsd: 0407 a.out\n"
                       "  --list-targets        List available target backends\n"
                       "  -I<dir>               Add include search directory\n"
                       "  -D<NAME>[=<VAL>]      Define preprocessor macro\n"
@@ -504,8 +504,8 @@ static int sgcc_main_impl(int argc, char **argv) {
         } else if (strcmp(a, "-E") == 0) {
             opts.preprocess_only = true;
         } else if (strncmp(a, "--fmt=", 6) == 0) {
-            if (strcmp(a + 6, "flat") != 0 && strcmp(a + 6, "vagc") != 0) {
-                sgcc_errf("sgcc: --fmt must be flat or vagc\n");
+            if (strcmp(a + 6, "flat") != 0 && strcmp(a + 6, "vagc") != 0 && strcmp(a + 6, "omagic") != 0) {
+                sgcc_errf("sgcc: --fmt must be flat, vagc or omagic\n");
                 return 1;
             }
             opts.fmt_name = a + 6;
@@ -580,6 +580,10 @@ static int sgcc_main_impl(int argc, char **argv) {
         sgcc_errf("sgcc: --fmt=vagc is only supported for --target=agc\n");
         return 1;
     }
+    if (opts.fmt_name && strcmp(opts.fmt_name, "omagic") == 0 && agc_tgt && agc_tgt != &g_sgcc_target_vax_bsd) {
+        sgcc_errf("sgcc: --fmt=omagic is only supported for --target=vax-bsd\n");
+        return 1;
+    }
     if (is_agc || is_s370) {
         if (opts.linker_script) {
             sgcc_errf("sgcc: %s target does not support -T linker script\n", agc_tgt->name);
@@ -608,8 +612,9 @@ static int sgcc_main_impl(int argc, char **argv) {
           (is_agc || is_s370 || sgcc_target_find(opts.target_name) == &g_sgcc_target_cray1 ||
            sgcc_target_find(opts.target_name) == &g_sgcc_target_hitac10 ||
            sgcc_target_find(opts.target_name) == &g_sgcc_target_6809 ||
-           sgcc_target_find(opts.target_name) == &g_sgcc_target_6809_os9))) {
-        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, --target=hitac10, --target=6809, or --target=6809-os9\n");
+           sgcc_target_find(opts.target_name) == &g_sgcc_target_6809_os9 ||
+           sgcc_name_is_vax(sgcc_target_find(opts.target_name) ? sgcc_target_find(opts.target_name)->name : NULL)))) {
+        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, --target=hitac10, --target=6809, --target=6809-os9, --target=vax, or --target=vax-bsd\n");
         return 1;
     }
 
@@ -799,6 +804,8 @@ static int sgcc_main_impl(int argc, char **argv) {
                     }
                 } else if (pm == SGCC_ELF_MACHINE_6809) {
                     tn = (pf & SGCC_ELF_M09_OS9) ? "6809-os9" : "6809";
+                } else if (pm == SGCC_ELF_MACHINE_VAX) {
+                    tn = "vax";
                 } else if (pm == SGCC_ELF_MACHINE_HITAC10) {
                     tn = "hitac10";
                     if (!opts.cpu_name)
@@ -913,7 +920,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 1;
     }
 
-    sgcc_parse_set_hw_fp(sgcc_target_is_x86_64(tgt) || sgcc_x86_has_fpu(tgt, &opts) || sgcc_i386_has_fpu(tgt, &opts));
+    sgcc_parse_set_hw_fp(sgcc_target_is_x86_64(tgt) || sgcc_name_is_vax(tgt->name) || sgcc_x86_has_fpu(tgt, &opts) || sgcc_i386_has_fpu(tgt, &opts));
     char *const split = n_in_paths > 1 ? sgcc_split_statics(tok, pp_src, 0) : NULL;
     sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, &diag);
     sgcc_free_tokens(tok);

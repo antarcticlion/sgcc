@@ -14,7 +14,7 @@ import tempfile
 
 from test_sgcc_agc import EXE, Bench
 
-TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10", "6809", "6809-os9")
+TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10", "6809", "6809-os9", "vax", "vax-bsd")
 
 PROGS = {
     # 構造体の右辺値のメンバー。k ? a : b を int とみなして、代入・引数・戻り値も一部しか写していなかった

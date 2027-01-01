@@ -25,6 +25,22 @@ int putchar(int c);
 
 #if SGCC_IO & 3
 #define IO_RAW 25
+/* double の中身。IO_HI の下の IO_FB ビットと IO_LO が仮数、その上が指数 */
+#ifdef __SGCC_VAX__ /* D_floating: 16 ビットの組が逆順。1.f の形にそろえて読む */
+static u32 __sgcc_io_swap(const u8 *p) { return ((u32)p[1] << 24) | ((u32)p[0] << 16) | ((u32)p[3] << 8) | (u32)p[2]; }
+#define IO_HI(x) __sgcc_io_swap((const u8 *)&(x))
+#define IO_LO(x) __sgcc_io_swap((const u8 *)&(x) + 4)
+#define IO_FB 23
+#define IO_EM 0xFFu
+#define IO_BIAS 129
+#else
+#define IO_HI(x) __sgcc_rt_hi(&(x))
+#define IO_LO(x) __sgcc_rt_lo(&(x))
+#define IO_FB 20
+#define IO_EM 0x7FFu
+#define IO_BIAS 1023
+#endif
+#define IO_FM ((1UL << IO_FB) - 1u)
 
 static void __sgcc_io_ch(char *buf, unsigned int cap, unsigned int *pos, int ch) {
     if (buf) {
@@ -128,7 +144,7 @@ static void __sgcc_io_arg64(va_list *app, u32 *hi, u32 *lo) {
 }
 #if SGCC_IO & 1
 static void __sgcc_io_argdouble(va_list *app, double *dst) {
-#if defined(SGCC_HOST_VA) || defined(__SGCC_X86_64__) || ((defined(__SGCC_X86__) || defined(__SGCC_I386__)) && defined(__SGCC_FPU__) && __SGCC_FPU__)
+#if defined(SGCC_HOST_VA) || defined(__SGCC_X86_64__) || defined(__SGCC_VAX__) || ((defined(__SGCC_X86__) || defined(__SGCC_I386__)) && defined(__SGCC_FPU__) && __SGCC_FPU__)
     *dst = va_arg(*app, double);
 #else
     const unsigned char *p = (const unsigned char *)(*app);
@@ -160,9 +176,9 @@ static void __sgcc_io_masklo(u32 *ph, u32 *pl, int k) {
 static void __sgcc_io_rawdigits_fb(double ax, char *digs, int *exp10) {
     int i;
     if (ax == 0.0) return;
-    u32 h = __sgcc_rt_hi(&ax);
-    int raw_e = (int)((h >> 20) & 0x7FFu);
-    int be = raw_e == 0 ? -1022 : raw_e - 1023;
+    u32 h = IO_HI(ax);
+    int raw_e = (int)((h >> IO_FB) & IO_EM);
+    int be = raw_e == 0 ? 1 - IO_BIAS : raw_e - IO_BIAS;
     int ed = be / 4 + be / 32 + be / 64 + be / 256;
     if (ed > 300L) ed = 300L;
     if (ed < -300L) ed = -300L;
@@ -190,12 +206,12 @@ static void __sgcc_io_rawdigits(double ax, char *digs, int *exp10) {
     digs[IO_RAW + 1] = 0;
     *exp10 = 0;
     if (ax == 0.0) return;
-    u32 h = __sgcc_rt_hi(&ax), l = __sgcc_rt_lo(&ax);
-    int raw_e = (int)((h >> 20) & 0x7FFu);
+    u32 h = IO_HI(ax), l = IO_LO(ax);
+    int raw_e = (int)((h >> IO_FB) & IO_EM);
     if (raw_e == 0) { __sgcc_io_rawdigits_fb(ax, digs, exp10); return; }
-    u32 mh = (h & 0xFFFFFu) | 0x100000u, ml = l;
-    int bexp = raw_e - 1023 - 52;
-    if (bexp >= 0 && bexp <= 11) {
+    u32 mh = (h & IO_FM) | (1UL << IO_FB), ml = l;
+    int bexp = raw_e - IO_BIAS - 32 - IO_FB;
+    if (bexp >= 0 && bexp <= 31 - IO_FB) {
         u32 vh = mh, vl = ml;
         int bs = (int)bexp;
         if (bs > 0) { vh = (vh << bs) | (vl >> (32 - bs)); vl <<= bs; }
@@ -209,7 +225,7 @@ static void __sgcc_io_rawdigits(double ax, char *digs, int *exp10) {
         int k = -bexp;
         if (k > 60) { __sgcc_io_rawdigits_fb(ax, digs, exp10); return; }
         u32 ivh = 0u, ivl = 0u;
-        if (k < 53) {
+        if (k <= 32 + IO_FB) {
             if (k >= 32) { ivh = 0u; ivl = mh >> (k - 32); }
             else { ivh = mh >> k; ivl = (ml >> k) | (mh << (32 - k)); }
         }
@@ -348,11 +364,15 @@ static void __sgcc_io_strip(char *s, int exp_mode) {
 /* %f/%e/%g/%a の本体。数値を out に作り、長さを返す。 */
 static int __sgcc_io_float(char *out, int cap, double x, char conv, int prec,
                            int alt, int plus, int space) {
-    u32 hi = __sgcc_rt_hi(&x), lo = __sgcc_rt_lo(&x);
+    u32 hi = IO_HI(x), lo = IO_LO(x);
     int neg = (int)(hi >> 31);
-    u32 eh = (hi >> 20) & 0x7FFu;
+    u32 eh = (hi >> IO_FB) & IO_EM;
+#ifdef __SGCC_VAX__
+    int is_nan = 0, is_inf = 0;
+#else
     int is_nan = (eh == 0x7FFu) && ((hi & 0xFFFFFu) | lo) != 0u;
     int is_inf = (eh == 0x7FFu) && ((hi & 0xFFFFFu) | lo) == 0u;
+#endif
     int o = 0;
     if (neg) out[o++] = '-';
     else if (plus) out[o++] = '+';
@@ -374,7 +394,7 @@ static int __sgcc_io_float(char *out, int cap, double x, char conv, int prec,
     char lc = (char)(upper ? conv + 32 : conv);
     if (lc == 'a') {
         int e = (int)eh;
-        u32 fh = hi & 0xFFFFFu, fl = lo;
+        u32 fh = hi & IO_FM, fl = lo;
         if ((hi & 0x7FFFFFFFu) == 0u && lo == 0u) {
             out[o++] = '0'; out[o++] = upper ? 'X' : 'x'; out[o++] = '0';
             out[o++] = (upper ? 'P' : 'p'); out[o++] = '+'; out[o++] = '0';
@@ -389,28 +409,35 @@ static int __sgcc_io_float(char *out, int cap, double x, char conv, int prec,
             }
             e = ee;
         } else {
-            e -= 1023;
+            e -= IO_BIAS;
         }
+#ifdef __SGCC_VAX__
+        fh = (fh << 1) | (fl >> 31); /* 55 ビットを 16 進 14 桁に */
+        fl <<= 1;
+#define IO_HN 6
+#else
+#define IO_HN 5
+#endif
         out[o++] = '0'; out[o++] = upper ? 'X' : 'x'; out[o++] = '1';
         char *dp = out + o;
         char *d = dp;
         *d++ = '.';
         int i;
-        for (i = 0; i < 13; i++) {
+        for (i = 0; i < IO_HN + 8; i++) {
             u32 nib;
-            if (i < 5) nib = (fh >> (16 - i * 4)) & 15u;
-            else nib = (fl >> (28 - (i - 5) * 4)) & 15u;
+            if (i < IO_HN) nib = (fh >> ((IO_HN - 1) * 4 - i * 4)) & 15u;
+            else nib = (fl >> (28 - (i - IO_HN) * 4)) & 15u;
             *d++ = (char)(nib < 10u ? '0' + nib : (upper ? 'A' : 'a') + (nib - 10u));
         }
         if (prec < 0) {
             while (d > dp + 1 && d[-1] == '0') d--;
             if (d == dp + 1) d = dp;
-        } else if (prec > 13) {
+        } else if (prec > IO_HN + 8) {
             while (d - (dp + 1) < prec) *d++ = '0';
         } else {
             char *g = dp + 1 + prec;
-            int up = (prec < 13) && (*g >= '8');
-            if (prec < 13) d = g;
+            int up = (prec < IO_HN + 8) && (*g >= '8');
+            if (prec < IO_HN + 8) d = g;
             if (up) {
                 char *k = d - 1;
                 while (k >= dp + 1) {

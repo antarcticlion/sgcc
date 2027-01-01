@@ -1880,7 +1880,7 @@ static sgcc_node_t *parse_builtin_va_arg(parser_t *p, int line) {
                ty->kind == TY_LLONG || ty->kind == TY_COMPLEX ||
                (!hw_fp && (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE));
         align = 1u;
-        if (sgcc_target_is_i386(p->unit->target)) {
+        if (sgcc_target_is_i386(p->unit->target) || sgcc_name_is_vax(tname)) { // 4 バイト単位で積む
             step = aggr ? 4u : (((ty->size > 0 ? (unsigned int)ty->size : 4u) + 3u) & ~3u);
         } else {
             step = aggr ? (unsigned int)(p->unit->target ? p->unit->target->ptr_size : 2)
@@ -3331,6 +3331,7 @@ static void parse_ginit_into(parser_t *p, sgcc_obj_t *g, sgcc_type_t *ty, uint8_
             if (buf && off + 8 <= g->init_len) write_scalar_val(p, buf + off, 8, (int64_t)bits);
         } else {
             uint32_t bits = sgcc_f64_to_f32_bits(dv);
+            if (p->unit->target && p->unit->target->encode_fp32) bits = p->unit->target->encode_fp32(dv);
             if (buf && off + 4 <= g->init_len) write_scalar_val(p, buf + off, 4, (int64_t)bits);
         }
         while (extra_parens-- > 0) expect(p, ")");
@@ -3962,7 +3963,7 @@ void sgcc_args_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     if (strcmp(u->target->name, "m33-sgx") == 0 ||
         strcmp(u->target->name, "hitac10") == 0) return;
     if (sgcc_target_is_x86_exe(u->target) || sgcc_target_is_i386(u->target) ||
-        sgcc_target_is_x86_64(u->target)) return;
+        sgcc_target_is_x86_64(u->target) || sgcc_name_is_vax(u->target->name)) return;
     sgcc_obj_t *main_fn = NULL;
     for (sgcc_obj_t *g = u->globals; g; g = g->next) {
         if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0) {
@@ -4097,7 +4098,7 @@ static const char *lc_file_src(const char *tn) {
                       (strncmp(tn, "kaixian", 7) == 0) ||
                       (strncmp(tn, "athlon", 6) == 0) || (strncmp(tn, "prescott", 8) == 0) ||
                       sgcc_name_is_x86_64(tn) ||
-                      (strcmp(tn, "s370") == 0) || sgcc_name_is_6809(tn) ||
+                      (strcmp(tn, "s370") == 0) || sgcc_name_is_6809(tn) || sgcc_name_is_vax(tn) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
 }
@@ -4109,7 +4110,7 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     const bool isx86 = ((strncmp(tn, "x86", 3) == 0) && !sgcc_name_is_x86_64(tn));
     const bool isi386 = (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target));
     if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 && !isi386 &&
-        (strcmp(tn, "s370") != 0) && !is68 && !sgcc_name_is_6809(tn))
+        (strcmp(tn, "s370") != 0) && !is68 && !sgcc_name_is_6809(tn) && !sgcc_name_is_vax(tn))
         return;
     const char *const file_src = lc_file_src(tn);
     // オブジェクト（-c）には足さず、要る組だけを覚える（リンクのときに 1 回だけ足す。

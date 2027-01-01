@@ -699,6 +699,7 @@ static const char *xct386_name(uint8_t op2) {
 
 #include "fdis_x64.inc"
 #include "fdis_6809.inc"
+#include "fdis_vax.inc"
 
 static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                       fdis_insn_t *o, bool is32, fdis_cpu_t cpu) {
@@ -4252,6 +4253,7 @@ const char *fdis_cpu_label(fdis_cpu_t cpu) {
     case FDIS_AGC: return "AGC";
     case FDIS_S370: return "S/370";
     case FDIS_6809: return "6809";
+    case FDIS_VAX: return "VAX";
     default: return "?";
     }
 }
@@ -4271,6 +4273,8 @@ fdis_cpu_t fdis_cpu_detect(const char *name, const uint8_t *p, uint32_t n) {
         return FDIS_68000;
     if ((n >= 2u && p[0] == 0x87u && p[1] == 0xCDu) || (n >= 10u && memcmp(p + 3, "SG6809", 6) == 0))
         return FDIS_6809; // OS-9/6809 のモジュール、sgcc のフラットイメージ
+    if (n >= 8u && memcmp(p, "SGVAX", 6) == 0) return FDIS_VAX; // sgcc の素の像
+    if (fdis_vax_aout(p, n)) return FDIS_VAX;                    // 4.3BSD の a.out
     if (ci_eq_str(ext, "sgx") || ci_eq_str(ext, "elf"))
         return FDIS_M33;
     if (n >= 4 && p[0] == 'S' && p[1] == 'G' && p[2] == 'X' && p[3] == '1')
@@ -4307,6 +4311,14 @@ uint32_t fdis_entry_off(fdis_cpu_t cpu, const uint8_t *p, uint32_t n) {
         if (pc >= 13u && pc < n) return pc;
     }
     if (cpu == FDIS_6809 && n > 16u && memcmp(p + 3, "SG6809", 6) == 0) return 16u;
+    if (cpu == FDIS_VAX && n > 34u && memcmp(p, "SGVAX", 6) == 0) { // 入口マスクの次
+        const uint32_t pc = vax_le(p + 12, 4) - vax_le(p + 8, 4);
+        return pc < n - 34u ? 34u + pc : 32u;
+    }
+    if (cpu == FDIS_VAX && fdis_vax_aout(p, n)) {
+        const uint32_t at = (p[0] == 0x0Bu ? 1024u : 32u) + 2u + vax_le(p + 20, 4);
+        return at < n ? at : 32u;
+    }
     if (cpu == FDIS_68000 && n >= 8u) {
         uint32_t pc = ((uint32_t)p[4] << 24) | ((uint32_t)p[5] << 16) |
                       ((uint32_t)p[6] << 8) | (uint32_t)p[7];
@@ -4342,6 +4354,7 @@ bool fdis_decode(fdis_cpu_t cpu, const uint8_t *p, uint32_t n, uint32_t addr,
     if (cpu == FDIS_AGC) return decagc(p, n, addr, out);
     if (cpu == FDIS_S370) return decs370(p, n, addr, out);
     if (cpu == FDIS_6809) return dec6809(p, n, addr, out);
+    if (cpu == FDIS_VAX) return decvax(p, n, addr, out);
     if (cpu == FDIS_X86) {
         if (!decx86(p, n, addr, out)) {
             out->len = 1;
