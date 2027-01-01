@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from memcopy_src import MEMCOPY_BIG_C, MEMCOPY_C
+
 MODELS = ("tiny", "small", "compact", "medium", "large", "huge")
 SHORTHAND = {
     "tiny": "-mt",
@@ -452,7 +454,8 @@ char *pb = &B[39999u];
 
 
 def object_tests(sgcc, run_mz, td, check):
-    src = {"a.h": OBJ_H, "oa.c": OBJ_A, "ob.c": OBJ_B, "ha.c": OBJ_HUGE_A, "hb.c": OBJ_HUGE_B}
+    src = {"a.h": OBJ_H, "oa.c": OBJ_A, "ob.c": OBJ_B, "ha.c": OBJ_HUGE_A, "hb.c": OBJ_HUGE_B,
+           "copies.c": MEMCOPY_C, "copybig.c": MEMCOPY_BIG_C}
     for n, t in src.items():
         with open(os.path.join(td, n), "w", encoding="utf-8") as f:
             f.write(t)
@@ -467,6 +470,11 @@ def object_tests(sgcc, run_mz, td, check):
 
     for model in MODELS:
         ext = "com" if model == "tiny" else "exe"
+        for opt in ("-O0", "-Os"):
+            r = cc("--target=x86", f"--model={model}", opt, "copies.c", "-o", "c." + ext)
+            check(r.returncode == 0, f"copies {model} {opt}: {r.stderr.strip()}")
+            if r.returncode == 0:
+                run(f"copies {model} {opt}", "c." + ext, "copies ok\n", 0)
         for opt in ("-O0", "-Os"):
             if opt == "-O0" and model in ("tiny", "small", "compact"):
                 continue  # 近いコードの 64KB に近いので -Os だけ
@@ -484,6 +492,10 @@ def object_tests(sgcc, run_mz, td, check):
             check(r.returncode == 0, f"two .c files {model} {opt}: {r.stderr.strip()}")
             if r.returncode == 0:
                 run(f"two .c files {model} {opt}", "m." + ext, OBJ_OUT, 3)
+    r = cc("--target=x86-exe", "--model=huge", "copybig.c", "-o", "big.exe")
+    check(r.returncode == 0, f"copies over 64 KB, huge: {r.stderr.strip()}")
+    if r.returncode == 0:
+        run("copies over 64 KB, huge", "big.exe", "0000\n", 0)
     for s in ("ha", "hb"):
         r = cc("--target=x86-exe", "--model=huge", "-c", s + ".c", "-o", s + ".o")
         check(r.returncode == 0, f"-c huge {s}: {r.stderr.strip()}")

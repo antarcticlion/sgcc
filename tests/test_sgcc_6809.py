@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+from memcopy_src import MEMCOPY_C
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGETS = ("6809", "6809-os9")
 OPTS = ("-O0", "-O1", "-Os")
@@ -205,12 +207,14 @@ def main():
         w("lib.c", LIB_C)
         w("misc.c", MISC_C)
         w("arith.c", ARITH_C)
+        w("copies.c", MEMCOPY_C)
         for tgt in TARGETS:
             ext = ".os9" if tgt == "6809-os9" else ".689"
             argv = ("x", "yy") if ext == ".os9" else ()
             for opt in OPTS:
                 for name, want, rc, av in (("lib", LIB_OUT + LIB_END[tgt], 3, argv), ("misc", MISC_OUT, 33, ()),
-                                           ("arith", ARITH_OUT, 121, ())):
+                                           ("arith", ARITH_OUT, 121, ()),
+                                           ("copies", "copies ok\n", 0, ())):
                     r = cc(f"--target={tgt}", opt, name + ".c", "-o", name + ext)
                     ok, why = run(name + ext, want, rc, argv=av) if r.returncode == 0 else (False, r.stderr[:300])
                     check(f"{name} {tgt} {opt}", ok, why)

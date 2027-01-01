@@ -204,7 +204,7 @@ typedef struct {
     bool need_cmp;
     bool need_putchar, need_puts, need_putint, need_exit, need_abort;
     bool need_strlen, need_strcmp, need_strcpy, need_strncpy;
-    bool need_memcpy_func, need_memset, need_memcmp;
+    bool need_memcpy_func, need_memmove, need_memset, need_memcmp;
     bool need_gfx;
     bool need_bdos; // __sgcc_bdos（libc の CP/M 呼び出し。2026-12-18）
     sgcc_vm_t *vm;
@@ -942,6 +942,7 @@ static void mark_builtin(tz80_ctx_t *c, const char *name) {
     else if (strcmp(name, "strcpy") == 0) c->need_strcpy = true;
     else if (strcmp(name, "strncpy") == 0) c->need_strncpy = true;
     else if (strcmp(name, "memcpy") == 0) c->need_memcpy_func = true;
+    else if (strcmp(name, "memmove") == 0) c->need_memmove = true;
     else if (strcmp(name, "memset") == 0) c->need_memset = true;
     else if (strcmp(name, "memcmp") == 0) c->need_memcmp = true;
     else if (is_gfx_name(name)) c->need_gfx = true;
@@ -954,6 +955,7 @@ static bool is_builtin_name(const char *name) {
            strcmp(name, "strlen") == 0 || strcmp(name, "strcmp") == 0 ||
            strcmp(name, "strcpy") == 0 || strcmp(name, "strncpy") == 0 ||
            strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0 ||
+           strcmp(name, "memmove") == 0 ||
            strcmp(name, "memcmp") == 0 || is_gfx_name(name) ||
            strcmp(name, "__sgcc_bdos") == 0;
 }
@@ -1556,47 +1558,33 @@ static void emit_helper_shift(tz80_ctx_t *c, int w, int kind) {
     e_rts(c);
 }
 
+// (dst) <- (src) を ZP_OP バイト。back なら、先が元より高い番地のとき後ろから写す
+static void emit_block_copy(tz80_ctx_t *c, uint8_t src, uint8_t dst, bool back) {
+    char done[48];
+    new_label_name(c, done);
+    b8(&c->img, 0xEDu); b8(&c->img, 0x4Bu); emit_zp_addr(c, ZP_OP); // LD BC,(ZP_OP)
+    b8(&c->img, 0x78u); b8(&c->img, 0xB1u); // LD A,B / OR C
+    emit_br8(c, OP_BEQ, done, 0);
+    e_ld_hl_zp(c, src);
+    e_ld_de_zp(c, dst);
+    if (back) {
+        static const uint8_t k_back[] = {
+            0x7D, 0x93, 0x7C, 0x9A, // LD A,L / SUB E / LD A,H / SBC A,D
+            0x30, 0x0A,             // JR NC,+10（元のほうが高いか同じ）
+            0x09, 0x2B, 0xEB,       // ADD HL,BC / DEC HL / EX DE,HL
+            0x09, 0x2B, 0xEB,       // ADD HL,BC / DEC HL / EX DE,HL
+            0xED, 0xB8, 0x18, 0x02, // LDDR / JR +2
+        };
+        for (size_t i = 0; i < sizeof k_back; i++) b8(&c->img, k_back[i]);
+    }
+    b8(&c->img, 0xEDu); b8(&c->img, 0xB0u); // LDIR
+    define_label(c, done);
+}
+
 static void emit_helper_memcpy(tz80_ctx_t *c) {
     sym_define(c, "__tz80_memcpy", c->img.len);
     // 入力: RES = コピー元、PTR = コピー先、OP = バイト数（16 ビット）
-    // TMP0..1 = 元のカーソル、TMP2..3 = 先のカーソル
-    e_lda_zp(c, ZP_RES);
-    e_sta_zp(c, ZP_TMP);
-    e_lda_zp(c, ZP_RES + 1);
-    e_sta_zp(c, ZP_TMP + 1);
-    e_lda_zp(c, ZP_PTR);
-    e_sta_zp(c, (uint8_t)(ZP_TMP + 2));
-    e_lda_zp(c, ZP_PTR + 1);
-    e_sta_zp(c, (uint8_t)(ZP_TMP + 3));
-    char loop[48], done[48], s1[48], s2[48], s3[48];
-    new_label_name(c, loop);
-    new_label_name(c, done);
-    new_label_name(c, s1);
-    new_label_name(c, s2);
-    new_label_name(c, s3);
-    define_label(c, loop);
-    e_lda_zp(c, ZP_OP);
-    e_ora_zp(c, ZP_OP + 1);
-    emit_br8(c, OP_BEQ, done, 0);
-    e_ldy_imm(c, 0);
-    e_lda_ind_y(c, ZP_TMP);
-    e_sta_ind_y(c, (uint8_t)(ZP_TMP + 2));
-    e_inc_zp(c, ZP_TMP);
-    emit_br8(c, OP_BNE, s1, 0);
-    e_inc_zp(c, ZP_TMP + 1);
-    define_label(c, s1);
-    e_inc_zp(c, (uint8_t)(ZP_TMP + 2));
-    emit_br8(c, OP_BNE, s2, 0);
-    e_inc_zp(c, (uint8_t)(ZP_TMP + 3));
-    define_label(c, s2);
-    e_lda_zp(c, ZP_OP);
-    e_test_a(c);
-    emit_br8(c, OP_BNE, s3, 0);
-    e_dec_zp(c, ZP_OP + 1);
-    define_label(c, s3);
-    e_dec_zp(c, ZP_OP);
-    emit_jmp(c, loop);
-    define_label(c, done);
+    emit_block_copy(c, ZP_RES, ZP_PTR, false);
     e_rts(c);
 }
 
@@ -2056,27 +2044,13 @@ static void emit_builtin_strncpy(tz80_ctx_t *c) {
     e_rts(c);
 }
 
-static void emit_builtin_memcpy_func(tz80_ctx_t *c) {
-    if (user_defines_func(c, "memcpy")) return;
-    sym_define(c, "memcpy", c->img.len);
+static void emit_builtin_memcpy_func(tz80_ctx_t *c, const char *name) { // memcpy / memmove
+    if (user_defines_func(c, name)) return;
+    sym_define(c, name, c->img.len);
     emit_load_sp_ptr(c, 0, ZP_PTR);
     emit_load_sp_ptr(c, 2, ZP_TMP);
     emit_load_sp_word(c, 4, ZP_OP);
-    char loop[48], done[48];
-    new_label_name(c, loop);
-    new_label_name(c, done);
-    define_label(c, loop);
-    e_lda_zp(c, ZP_OP);
-    e_ora_zp(c, ZP_OP + 1);
-    emit_br8(c, OP_BEQ, done, 0);
-    e_ldy_imm(c, 0);
-    e_lda_ind_y(c, ZP_TMP);
-    e_sta_ind_y(c, ZP_PTR);
-    emit_inc_ptr(c, ZP_PTR);
-    emit_inc_ptr(c, ZP_TMP);
-    emit_dec_word(c, ZP_OP);
-    emit_jmp(c, loop);
-    define_label(c, done);
+    emit_block_copy(c, ZP_TMP, ZP_PTR, strcmp(name, "memmove") == 0);
     emit_ptr_arg_to_res(c, 0);
     e_rts(c);
 }
@@ -2348,7 +2322,8 @@ static void emit_runtime_helpers(tz80_ctx_t *c) {
     if (c->need_strcmp) emit_builtin_strcmp(c);
     if (c->need_strcpy) emit_builtin_strcpy(c);
     if (c->need_strncpy) emit_builtin_strncpy(c);
-    if (c->need_memcpy_func) emit_builtin_memcpy_func(c);
+    if (c->need_memcpy_func) emit_builtin_memcpy_func(c, "memcpy");
+    if (c->need_memmove) emit_builtin_memcpy_func(c, "memmove");
     if (c->need_memset) emit_builtin_memset(c);
     if (c->need_memcmp) emit_builtin_memcmp(c);
     if (c->need_gfx) emit_gfx_builtins(c);
@@ -3067,7 +3042,7 @@ static void free_z80_ctx(tz80_ctx_t *c) {
 static bool tz80_is_builtin_sym(const char *n) {
     static const char *const names[] = {
         "putchar", "puts", "putint", "strlen", "strcmp", "strcpy",
-        "strncpy", "memcpy", "memset", "memcmp", "exit", "abort", NULL
+        "strncpy", "memcpy", "memmove", "memset", "memcmp", "exit", "abort", NULL
     };
     for (int i = 0; names[i]; i++) if (strcmp(n, names[i]) == 0) return true;
     return strncmp(n, "gfx_", 4) == 0;

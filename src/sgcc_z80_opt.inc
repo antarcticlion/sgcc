@@ -20,7 +20,7 @@ enum { // 補助ルーチン。並びは k_zo_rt と同じ
     ZR_SHL16, ZR_SHR16, ZR_SAR16, ZR_SCMP16, ZR_AND16, ZR_OR16, ZR_XOR16,
     ZR_PUSH32, ZR_PUSH16, ZR_PUSH8, ZR_DROP, ZR_ARGS, ZR_ENTER, ZR_LEAVE, ZR_JPHL,
     ZR_SW16, ZR_SW8,
-    ZR_PUTCHAR, ZR_PUTS, ZR_STRLEN, ZR_STRCMP, ZR_STRCPY, ZR_MEMCPY, ZR_MEMSET, ZR_MEMCMP,
+    ZR_PUTCHAR, ZR_PUTS, ZR_STRLEN, ZR_STRCMP, ZR_STRCPY, ZR_MEMCPY, ZR_MEMMOVE, ZR_MEMSET, ZR_MEMCMP,
     ZR_BDOS, ZR_COPY8,
     ZR_N
 };
@@ -216,6 +216,10 @@ static const zo_rt_t k_zo_rt[ZR_N] = {
         {ZR_N, ZR_N, ZR_N}, 0},
     [ZR_MEMCPY] = {"__z80_memcpy",
         "ld a,b\nor c\nret z\npush hl\nex de,hl\nldir\npop hl\nret", {ZR_N, ZR_N, ZR_N}, 0},
+    [ZR_MEMMOVE] = {"__z80_memmove",
+        "ld a,b\nor c\nret z\npush hl\nex de,hl\nld a,l\nsub e\nld a,h\nsbc a,d\njr nc,_f\nadd hl,bc\n"
+        "dec hl\nex de,hl\nadd hl,bc\ndec hl\nex de,hl\nlddr\npop hl\nret\n_f:\nldir\npop hl\nret",
+        {ZR_N, ZR_N, ZR_N}, 0},
     [ZR_MEMSET] = {"__z80_memset",
         "ld a,b\nor c\nret z\npush hl\nld (hl),e\ndec bc\nld a,b\nor c\njr z,_x\nld d,h\nld e,l\n"
         "inc de\nldir\n_x:\npop hl\nret", {ZR_N, ZR_N, ZR_N}, 0},
@@ -1739,6 +1743,7 @@ static bool zo_builtin(tz80_ctx_t *c, const sgcc_node_t *n) { // レジスタで
     static const struct { const char *name; uint8_t argc; uint8_t rt; } k_b[] = {
         {"putchar", 1, ZR_PUTCHAR}, {"puts", 1, ZR_PUTS}, {"strlen", 1, ZR_STRLEN},
         {"strcmp", 2, ZR_STRCMP}, {"strcpy", 2, ZR_STRCPY}, {"memcpy", 3, ZR_MEMCPY},
+        {"memmove", 3, ZR_MEMMOVE},
         {"memset", 3, ZR_MEMSET}, {"memcmp", 3, ZR_MEMCMP}, {"__sgcc_bdos", 2, ZR_BDOS},
     };
     if (c->object_mode || c->link_mode || user_defines_func(c, n->func_name)) return false;

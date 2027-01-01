@@ -237,7 +237,7 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 - 16 ビットのスモールモデル（CS=DS=ES=SS、near 16 ビットポインタ、`int` 16 ビット、`long` 32 ビット）の `.COM` を出力します。先頭が 0x100 です。
 - `--cpu` は `8086`（既定）・`186`・`286`。`--fpu` は `none`（既定）・`8087`・`287`。`--fpu` を指定すると x87 の `float`/`double` 四則・比較・変換を生成します。
 - 引数は右から左へスタックへ積み、呼ぶ側が片づけます。戻り値は 16 ビットが `AX`、32 ビットが `DX:AX`、浮動小数点が x87 の `ST0`。`BP`/`SP` 以外のレジスタは呼び出しで壊れてよい約束です。
-- 組み込みランタイム: `putchar`・`puts`・`putint`・`printf`（`%c %s %d %u %x %X %o`、`l` 修飾）・`exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memset`/`memcmp`。32 ビットの乗除算・シフトはランタイム補助。`float`/`double`/`long long`/`_Complex` を使うと、ソフトウェア実行時（`__sgcc_*`、`printf` の浮動小数点など）がリンク時に加わります。
+- 組み込みランタイム: `putchar`・`puts`・`putint`・`printf`（`%c %s %d %u %x %X %o`、`l` 修飾）・`exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memmove`/`memset`/`memcmp`。32 ビットの乗除算・シフトはランタイム補助。`float`/`double`/`long long`/`_Complex` を使うと、ソフトウェア実行時（`__sgcc_*`、`printf` の浮動小数点など）がリンク時に加わります。
 - **制限**: `malloc`/`calloc`/`realloc` の実体（0 を返すスタブ）、`fopen` などファイル I/O、`argc`/`argv` の実値、DOS `.EXE`/NE/PE、386 以降の命令。入出力は comrun の `INT 21h` 経由です。ソフト実行時を含むプログラムは `.COM` の上限（60KB 弱）に収める必要があります（x86 の詳細は [comrun_x86_guide.md](comrun_x86_guide.md)）。
 
 ### 5.3 `6502` / `65C02`（CP/M-65 再配置可能 `.COM`）
@@ -246,7 +246,7 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 - 出力は CP/M-65 の再配置可能 `.COM`: 7 バイトの頭（ZP 使用 32 バイト、TPA ページ数、再配置表の位置、`4C 00 00`）＋コード・データ＋ソフトウェアスタック 1024 バイト＋ 2 本の 4 ビット再配置表（ZP 参照用と絶対番地上位バイト用）。起動コードが pblock（165 バイト）の後ろまで TPA ページ数に含めます。
 - `--cpu=65c02` ではゼロページの 0 クリアに `STZ` を使うなど 65C02 命令を出します。`--cpu=6502` は NMOS 命令だけです。65816 はエラーになります。
 - 引数は右から左へソフトウェアスタックへ積み、呼ぶ側が片づけます。戻り値はゼロページの RES 経由。
-- 組み込みランタイム: `putchar`・`puts`（CR LF）・`putint`（符号付き 10 進）・`exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memset`/`memcmp`。`float`/`double`/`long long`/`_Complex` と `printf` はソフトウェア実行時（`__sgcc_*`）をリンク時に加えて扱います。
+- 組み込みランタイム: `putchar`・`puts`（CR LF）・`putint`（符号付き 10 進）・`exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memmove`/`memset`/`memcmp`。`float`/`double`/`long long`/`_Complex` と `printf` はソフトウェア実行時（`__sgcc_*`）をリンク時に加えて扱います。
 - **制限**: `argc`/`argv` の読み取り、`malloc` の実体、ファイル I/O、65816。コード生成とソフト実行時は大きくなりやすく、実行時を含めて最大 0xFD00 バイト・253 ページに収める必要があります（詳細は [comrun_6502_guide.md](comrun_6502_guide.md)）。
 
 ### 5.4 `z80`（CP/M-80 `.COM`）
@@ -267,7 +267,7 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 | `68000-cpm` | `0x601A` ヘッダ（テキスト・データ・BSS・シンボル・開始番地 0・再配置フラグ）、再配置語の組 | `TRAP #2` BDOS（2 文字出力・0 システムリセットなど）、`TRAP #3` BIOS |
 | `68000-os9` | `0x4AFC` モジュールヘッダ（パリティ・CRC・`M$Exec`・`M$IData`・`M$IRef`）、位置独立コード（PC 相対 `d16`、データは `d16(A6)`） | `TRAP #0` の `I$Write`（0x8A）と `F$Exit`（0x06）ほか |
 
-- 組み込みランタイム: `putchar`・`puts`（CR LF）・`putint`（符号付き 32 ビット）・`exit`/`_exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memset`/`memcmp`。`malloc` などは 0 を返すスタブです。`float`/`double`/`long long`/`_Complex` と `printf` はソフトウェア実行時（`__sgcc_*`）をリンク時に加えて扱います。
+- 組み込みランタイム: `putchar`・`puts`（CR LF）・`putint`（符号付き 32 ビット）・`exit`/`_exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memmove`/`memset`/`memcmp`。`malloc` などは 0 を返すスタブです。`float`/`double`/`long long`/`_Complex` と `printf` はソフトウェア実行時（`__sgcc_*`）をリンク時に加えて扱います。
 - **制限**: `argc`/`argv`（0/NULL）、`malloc` の実体・ファイル I/O、68010 以降の命令・FPU・MMU。`-T` はフラット画像（`68000`）専用で、非フラットではエラーです。
 - **グラフィックブリッジ**（`<gfx.h>`）はフラット画像（`68000`）だけで使えます。非フラットではコンパイルエラーになります。
 - OS-9/68K の位置独立コードでは、データの合計を 64KB 以内に収める必要があります。コードの大きさに決まりはありません。PC 相対の 16 ビットで届かない先（±32KB の外）へは、初期化データの終わりに置く飛び先の表（1 本 6 バイトの `JMP` 絶対番地。`M$IRef` で直す）を通して飛ぶので、そのぶんデータ領域を使います（詳細は [comrun_68000_guide.md](comrun_68000_guide.md)）。

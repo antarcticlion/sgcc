@@ -210,7 +210,7 @@ typedef struct {
     bool need_putchar, need_puts, need_putint;
     bool need_exit, need_underscore_exit, need_abort;
     bool need_strlen, need_strcmp, need_strcpy, need_strncpy;
-    bool need_memcpy_func, need_memset, need_memcmp;
+    bool need_memcpy_func, need_memmove, need_memset, need_memcmp;
     bool need_gfx;
     bool need_sys; // __sgcc_f_*・__sgcc_bdos（libc の下回り。2026-12-19）
 } t68_ctx_t;
@@ -857,6 +857,7 @@ static void mark_builtin(t68_ctx_t *c, const char *name) {
     else if (strcmp(name, "strcpy") == 0) c->need_strcpy = true;
     else if (strcmp(name, "strncpy") == 0) c->need_strncpy = true;
     else if (strcmp(name, "memcpy") == 0) c->need_memcpy_func = true;
+    else if (strcmp(name, "memmove") == 0) c->need_memmove = true;
     else if (strcmp(name, "memset") == 0) c->need_memset = true;
     else if (strcmp(name, "memcmp") == 0) c->need_memcmp = true;
     else if (is_gfx_name(name)) c->need_gfx = true;
@@ -869,6 +870,7 @@ static bool is_builtin_name(const char *name) {
            strcmp(name, "strlen") == 0 || strcmp(name, "strcmp") == 0 ||
            strcmp(name, "strcpy") == 0 || strcmp(name, "strncpy") == 0 ||
            strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0 ||
+           strcmp(name, "memmove") == 0 ||
            strcmp(name, "memcmp") == 0 || is_gfx_name(name) ||
            is_sys_name(name);
 }
@@ -1598,21 +1600,19 @@ static void emit_helper_sdiv32(t68_ctx_t *c) {
 
 static void emit_helper_memcpy_regs(t68_ctx_t *c) {
     sym_define(c, "__m68k_memcpy_regs", c->img.len);
-    // 入力 A0=先, A1=元, D0=バイト数、出力 D0=先頭の番地
-    e_move_an_dn(c, R_D2, R_A0);
-    char l_loop[48], l_done[48];
-    new_label_name(c, l_loop);
-    new_label_name(c, l_done);
-    e_tst_l_dn(c, R_D0);
-    e_jcc(c, CC_EQ, l_done);
-    define_label(c, l_loop);
-    e_move_an_postinc_dn(c, 1, R_A1, R_D1);
-    e_move_dn_an_postinc(c, 1, R_D1, R_A0);
-    e_subq_l_dn(c, 1, R_D0);
-    e_jcc(c, CC_NE, l_loop);
-    define_label(c, l_done);
-    e_move_dn_dn(c, R_D0, R_D2);
-    e_rts(c);
+    // 入力 A0=先, A1=元, D0=バイト数、出力 D0=先頭の番地（D1・D2・A0・A1 を壊す）
+    // 先と元の偶奇が同じなら MOVE.L で（32 バイト、4 バイト）、違えば 4 バイトずつ展開した
+    // MOVE.B で写す。低い番地から順に写す
+    static const uint16_t k_copy[] = {
+        0x2408u, 0x2209u, 0xB541u, 0xE249u, 0x653Eu, 0x7220u, 0xB081u, 0x6526u,
+        0x0802u, 0x0000u, 0x6704u, 0x10D9u, 0x5380u, 0x9081u, 0x6514u, 0x20D9u,
+        0x20D9u, 0x20D9u, 0x20D9u, 0x20D9u, 0x20D9u, 0x20D9u, 0x20D9u, 0x9081u,
+        0x64ECu, 0xD081u, 0x6006u, 0x0802u, 0x0000u, 0x660Cu, 0x5980u, 0x6518u,
+        0x20D9u, 0x5980u, 0x64FAu, 0x6010u, 0x5980u, 0x650Cu, 0x10D9u, 0x10D9u,
+        0x10D9u, 0x10D9u, 0x5980u, 0x64F4u, 0x5880u, 0x6706u, 0x10D9u, 0x5380u,
+        0x66FAu, 0x2002u, 0x4E75u,
+    };
+    for (size_t i = 0; i < sizeof(k_copy) / sizeof(k_copy[0]); i++) w16(c, k_copy[i]);
 }
 
 static void emit_builtin_stubs(t68_ctx_t *c) {
@@ -1899,6 +1899,36 @@ static void emit_builtin_memcpy(t68_ctx_t *c) {
     e_movea_d16an_an(c, R_A5, 12, R_A1);
     e_move_d16an_dn(c, 4, R_A5, 16, R_D0);
     e_jsr(c, "__m68k_memcpy_regs");
+    emit_leave_frame(c);
+}
+
+static void emit_builtin_memmove(t68_ctx_t *c) {
+    if (user_defines_func(c, "memmove")) return;
+    sym_define(c, "memmove", c->img.len);
+    emit_enter_frame(c, 0);
+    e_movea_d16an_an(c, R_A5, 8, R_A0);
+    e_movea_d16an_an(c, R_A5, 12, R_A1);
+    e_move_d16an_dn(c, 4, R_A5, 16, R_D0);
+    char l_back[48];
+    new_label_name(c, l_back);
+    w16(c, 0x2208u); // MOVE.L A0,D1
+    w16(c, 0x9289u); // SUB.L A1,D1
+    w16(c, 0xB280u); // CMP.L D0,D1
+    e_jcc(c, CC_CS, l_back); // 先 - 元（符号なし）が長さより小さい
+    e_jsr(c, "__m68k_memcpy_regs");
+    emit_leave_frame(c);
+    define_label(c, l_back);
+    // 後ろから写す。分け方は __m68k_memcpy_regs と同じ
+    static const uint16_t k_back[] = {
+        0xD1C0u, 0xD3C0u, 0x2408u, 0x2209u, 0xB541u, 0xE249u, 0x6532u, 0x0C80u,
+        0x0000u, 0x0008u, 0x652Au, 0x0802u, 0x0000u, 0x6704u, 0x1121u, 0x5380u,
+        0x7210u, 0x9081u, 0x650Cu, 0x2121u, 0x2121u, 0x2121u, 0x2121u, 0x9081u,
+        0x64F4u, 0xD081u, 0x5980u, 0x6518u, 0x2121u, 0x5980u, 0x64FAu, 0x6010u,
+        0x5980u, 0x650Cu, 0x1121u, 0x1121u, 0x1121u, 0x1121u, 0x5980u, 0x64F4u,
+        0x5880u, 0x6706u, 0x1121u, 0x5380u, 0x66FAu,
+    };
+    for (size_t i = 0; i < sizeof(k_back) / sizeof(k_back[0]); i++) w16(c, k_back[i]);
+    e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
     emit_leave_frame(c);
 }
 
@@ -2210,7 +2240,7 @@ static void mark_addr_taken(t68_ctx_t *c) {
 
 static void emit_runtime_helpers(t68_ctx_t *c) {
     mark_addr_taken(c);
-    if (c->need_memcpy_func) c->need_copy_helper = true;
+    if (c->need_memcpy_func || c->need_memmove) c->need_copy_helper = true;
     if (c->need_putint) c->need_udiv = true;
     if (c->need_sdiv) c->need_udiv = true;
     define_label(c, "__trap15");
@@ -2228,6 +2258,7 @@ static void emit_runtime_helpers(t68_ctx_t *c) {
     if (c->need_strcpy) emit_builtin_strcpy(c);
     if (c->need_strncpy) emit_builtin_strncpy(c);
     if (c->need_memcpy_func) emit_builtin_memcpy(c);
+    if (c->need_memmove) emit_builtin_memmove(c);
     if (c->need_memset) emit_builtin_memset(c);
     if (c->need_memcmp) emit_builtin_memcmp(c);
     if (c->need_gfx) emit_gfx_builtins(c);
@@ -3118,7 +3149,7 @@ static void m68k_build_reach(const sgcc_unit_t *u, m68k_reach_t *r, bool all_glo
 static bool t68_is_builtin_sym(const char *n) {
     static const char *const names[] = {
         "putchar", "puts", "putint", "strlen", "strcmp", "strcpy",
-        "strncpy", "memcpy", "memset", "memcmp", "exit", "abort", NULL
+        "strncpy", "memcpy", "memmove", "memset", "memcmp", "exit", "abort", NULL
     };
     for (int i = 0; names[i]; i++) if (strcmp(n, names[i]) == 0) return true;
     return strncmp(n, "gfx_", 4) == 0;

@@ -583,10 +583,11 @@ static void x86_emit_dyn_runtime(x86_ctx_t *c) {
         dr_leave_ret(b, fc);
     }
 
-    // ---- Public: memcpy (also __x86_far_memcpy) ----
+    // ---- Public: memcpy (also __x86_far_memcpy). near のデータでは memmove も同じ入口 ----
     const uint32_t L_memcpy = b->len;
     x86_dyn_rt_add(c, "memcpy", L_memcpy);
     if (fd) x86_dyn_rt_add(c, "__x86_far_memcpy", L_memcpy);
+    else    x86_dyn_rt_add(c, "memmove", L_memcpy);
     {
         dr_enter(b);
         xb_push_reg(b, R_SI);
@@ -600,30 +601,76 @@ static void x86_emit_dyn_runtime(x86_ctx_t *c) {
             dr_lds_r_bp8(b, R_SI, (int8_t)(ab + 4));
             dr_mov_r_bp8(b, R_CX, (int8_t)(ab + 8));
             dr_mov_r_bp8(b, R_BX, (int8_t)(ab + 10));
+            xb8(b, 0xFCu); // CLD
+            // どちらのセグメントの終わりも越えない長さずつ REP MOVSW で写す
+            const uint32_t lp = b->len;
+            xb_mov_rr(b, R_AX, R_CX);
+            xb_alu_rr(b, 0x09u, R_AX, R_BX);
+            const uint32_t jz_d = xb_jcc_placeholder(b, 4);
+            static const uint8_t k_chunk[] = {
+                0x89u, 0xF0u,               // MOV AX, SI
+                0x39u, 0xF8u,               // CMP AX, DI
+                0x73u, 0x02u,               // JAE +2
+                0x89u, 0xF8u,               // MOV AX, DI
+                0xF7u, 0xD8u,               // NEG AX（セグメントの終わりまで。0 は 64 KB）
+                0x75u, 0x03u,               // JNZ +3
+                0xB8u, 0xFEu, 0xFFu,        // MOV AX, 0FFFEh
+                0x09u, 0xDBu,               // OR BX, BX
+                0x75u, 0x06u,               // JNZ +6
+                0x39u, 0xC1u,               // CMP CX, AX
+                0x73u, 0x02u,               // JAE +2
+                0x89u, 0xC8u,               // MOV AX, CX
+                0x29u, 0xC1u,               // SUB CX, AX
+                0x83u, 0xDBu, 0x00u,        // SBB BX, 0
+                0x91u,                      // XCHG AX, CX
+                0xD1u, 0xE9u,               // SHR CX, 1
+                0xF3u, 0xA5u,               // REP MOVSW
+                0x11u, 0xC9u,               // ADC CX, CX
+                0xF3u, 0xA4u,               // REP MOVSB
+                0x91u,                      // XCHG AX, CX
+            };
+            for (size_t i = 0; i < sizeof k_chunk; i++) xb8(b, k_chunk[i]);
+            if (!ne) { // 終わりに着いたら次の 64 KB へ（NE のセグメントは 64 KB まで）
+                static const uint8_t k_next[] = {
+                    0x09u, 0xF6u, 0x75u, 0x07u,               // OR SI, SI / JNZ +7
+                    0x8Cu, 0xD8u, 0x05u, 0x00u, 0x10u,        // MOV AX, DS / ADD AX, 1000h
+                    0x8Eu, 0xD8u,                             // MOV DS, AX
+                    0x09u, 0xFFu, 0x75u, 0x07u,               // OR DI, DI / JNZ +7
+                    0x8Cu, 0xC0u, 0x05u, 0x00u, 0x10u,        // MOV AX, ES / ADD AX, 1000h
+                    0x8Eu, 0xC0u,                             // MOV ES, AX
+                };
+                for (size_t i = 0; i < sizeof k_next; i++) xb8(b, k_next[i]);
+            }
+            const uint32_t jlp = xb_jmp_placeholder(b);
+            xb_patch_rel16(b, jlp, lp);
+            xb_patch_jcc16(b, jz_d, b->len);
         } else {
-            xb8(b, 0x1Eu); xb8(b, 0x07u);
+            xb8(b, 0x1Eu); xb8(b, 0x07u); // PUSH DS / POP ES
             dr_mov_r_bp8(b, R_DI, ab);
             dr_mov_r_bp8(b, R_SI, (int8_t)(ab + 2));
             dr_mov_r_bp8(b, R_CX, (int8_t)(ab + 4));
-            xb_alu_rr(b, 0x31u, R_BX, R_BX);
+            static const uint8_t k_near[] = {
+                0x89u, 0xF8u,               // MOV AX, DI
+                0x29u, 0xF0u,               // SUB AX, SI
+                0x39u, 0xC8u,               // CMP AX, CX
+                0x72u, 0x0Bu,               // JB 後ろから
+                0xFCu,                      // CLD
+                0xD1u, 0xE9u,               // SHR CX, 1
+                0xF3u, 0xA5u,               // REP MOVSW
+                0x11u, 0xC9u,               // ADC CX, CX
+                0xF3u, 0xA4u,               // REP MOVSB
+                0xEBu, 0x11u,               // JMP 終わり
+                0xFDu,                      // 後ろから: STD
+                0x01u, 0xCEu, 0x4Eu,        // ADD SI, CX / DEC SI
+                0x01u, 0xCFu, 0x4Fu,        // ADD DI, CX / DEC DI
+                0xD1u, 0xE9u,               // SHR CX, 1
+                0x73u, 0x01u, 0xA4u,        // JNC +1 / MOVSB
+                0x4Eu, 0x4Fu,               // DEC SI / DEC DI
+                0xF3u, 0xA5u,               // REP MOVSW
+                0xFCu,                      // CLD
+            };
+            for (size_t i = 0; i < sizeof k_near; i++) xb8(b, k_near[i]);
         }
-        uint32_t lp = b->len;
-        xb_mov_rr(b, R_AX, R_CX);
-        xb_alu_rr(b, 0x09u, R_AX, R_BX);
-        uint32_t jz_d = xb_jcc_placeholder(b, 4);
-        xb8(b, 0x8Au); xb8(b, 0x04u);                // MOV AL, DS:[SI]
-        xb8(b, 0x26u); xb8(b, 0x88u); xb8(b, 0x05u); // MOV ES:[DI], AL
-        if (fd) {
-            dr_inc_far(b, R_SI, true, ne);
-            dr_inc_far(b, R_DI, false, ne);
-        } else {
-            xb8(b, 0x46u); xb8(b, 0x47u);
-        }
-        xb8(b, 0x83u); xb8(b, 0xE9u); xb8(b, 1);
-        xb8(b, 0x83u); xb8(b, 0xDBu); xb8(b, 0);
-        uint32_t jlp = xb_jmp_placeholder(b);
-        xb_patch_rel16(b, jlp, lp);
-        xb_patch_jcc16(b, jz_d, b->len);
         xb8(b, 0x07u); // POP ES
         xb8(b, 0x1Fu); // POP DS
         dr_mov_r_bp8(b, R_AX, ab);

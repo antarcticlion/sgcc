@@ -366,6 +366,7 @@ typedef struct {
     uint32_t addr_rt_strcpy;
     uint32_t addr_rt_strncpy;
     uint32_t addr_rt_memcpy;
+    uint32_t addr_rt_memmove;
     uint32_t addr_rt_memset;
     uint32_t addr_rt_memcmp;
     uint32_t addr_rt_fabs;
@@ -1874,6 +1875,7 @@ static const struct { const char *n; size_t off; } kR[] = {
     {"strcpy", offsetof(m33_ctx_t, addr_rt_strcpy)},
     {"strncpy", offsetof(m33_ctx_t, addr_rt_strncpy)},
     {"memcpy", offsetof(m33_ctx_t, addr_rt_memcpy)},
+    {"memmove", offsetof(m33_ctx_t, addr_rt_memmove)},
     {"memset", offsetof(m33_ctx_t, addr_rt_memset)},
     {"memcmp", offsetof(m33_ctx_t, addr_rt_memcmp)},
     {"fabs", offsetof(m33_ctx_t, addr_rt_dfabs)},
@@ -1948,6 +1950,7 @@ static void rt_select(m33_ctx_t *c) {
     rt_need(c->addr_rt_calloc, &c->addr_rt_memset);
     rt_need(c->addr_rt_realloc, &c->addr_rt_malloc);
     rt_need(c->addr_rt_realloc, &c->addr_rt_memcpy);
+    rt_need(c->addr_rt_memmove, &c->addr_rt_memcpy);
     rt_need(c->addr_rt_realloc, &c->addr_rt_free);
     rt_need(c->addr_rt_abort, &c->addr_rt_exit);
     rt_need(c->addr_rt_sdiv64, &c->addr_rt_udiv64);
@@ -2348,27 +2351,38 @@ static void emit_startup_and_runtime(m33_ctx_t *c, uint32_t *out_entry_off,
     }
 
     // 15. memcpy(void *dst, const void *src, size_t n)
+    // 16 バイト以上で、先と元の 4 バイト境界からのずれが同じなら LDM / STM で 16 バイトずつ、
+    // ずれが違えば 4 バイトずつ展開した LDRB / STRB で写す。低い番地から順に写すので、
+    // 先が元より低ければ重なっていてもよい（memmove が使う）
     if (c->addr_rt_memcpy != 0) {
         align4(&c->img);
         c->addr_rt_memcpy = c->img.len;
-        emit16(&c->img, 0xB510u); // PUSH {r4, lr}
-        emit16(&c->img, 0x4604u); // MOV r4, r0
-        uint32_t lp_mc = c->img.len;
-        emit16(&c->img, 0x2A00u); // CMP r2, #0
-        uint32_t j_mc = c->img.len;
-        emit32_inst(&c->img, 0xF000u, 0x8000u);
-        emit16(&c->img, 0x780Bu); // LDRB r3, [r1, #0]
-        emit16(&c->img, 0x7003u); // STRB r3, [r0, #0]
-        emit16(&c->img, 0x3001u);
-        emit16(&c->img, 0x3101u);
-        emit16(&c->img, 0x3A01u);
-        uint32_t b_mc = c->img.len;
-        emit32_inst(&c->img, 0xF000u, 0x9000u);
-        uint32_t lbl_mc = c->img.len;
-        patch_bcond_w(&c->img, j_mc, lbl_mc, COND_EQ);
-        patch_bw(&c->img, b_mc, lp_mc, false);
-        emit16(&c->img, 0x4620u); // MOV r0, r4
-        emit16(&c->img, 0xBD10u);
+        static const uint16_t k_memcpy[] = {
+            0xB501u, 0xEA90u, 0x0301u, 0x2A10u, 0xD321u, 0x079Bu, 0xD111u, 0x0783u, 0xD005u, 0xF811u,
+            0x3B01u, 0xF800u, 0x3B01u, 0x3A01u, 0xE7F7u, 0xB470u, 0x3A10u, 0xD303u, 0xC978u, 0xC078u,
+            0x3A10u, 0xD2FBu, 0x3210u, 0xBC70u, 0xE00Du, 0x3A04u, 0x780Bu, 0x7003u, 0x784Bu, 0x7043u,
+            0x788Bu, 0x7083u, 0x78CBu, 0x70C3u, 0x3104u, 0x3004u, 0x3A04u, 0xD2F3u, 0x3204u, 0x3A01u,
+            0xD304u, 0xF811u, 0x3B01u, 0xF800u, 0x3B01u, 0xE7F8u, 0xBD01u,
+        };
+        for (size_t i = 0; i < sizeof(k_memcpy) / sizeof(k_memcpy[0]); i++) emit16(&c->img, k_memcpy[i]);
+    }
+
+    // 15b. memmove: 先 - 元（符号なし）が長さ以上なら memcpy と同じ。ほかは後ろから写す
+    if (c->addr_rt_memmove != 0) {
+        align4(&c->img);
+        c->addr_rt_memmove = c->img.len;
+        emit16(&c->img, 0x1A43u); // SUBS r3, r0, r1
+        emit16(&c->img, 0x4293u); // CMP r3, r2
+        const uint32_t j_mv = c->img.len;
+        emit32_inst(&c->img, 0xF000u, 0x8000u); // BHS.W memcpy
+        patch_bcond_w(&c->img, j_mv, c->addr_rt_memcpy, COND_CS);
+        static const uint16_t k_back[] = {
+            0xB501u, 0x1880u, 0x1889u, 0x2A10u, 0xD316u, 0xEA90u, 0x0301u, 0x079Bu, 0xD112u, 0x0783u,
+            0xD005u, 0xF811u, 0x3D01u, 0xF800u, 0x3D01u, 0x3A01u, 0xE7F7u, 0xB470u, 0x3A10u, 0xD305u,
+            0xE931u, 0x0078u, 0xE920u, 0x0078u, 0x3A10u, 0xD2F9u, 0x3210u, 0xBC70u, 0x3A01u, 0xD304u,
+            0xF811u, 0x3D01u, 0xF800u, 0x3D01u, 0xE7F8u, 0xBD01u,
+        };
+        for (size_t i = 0; i < sizeof(k_back) / sizeof(k_back[0]); i++) emit16(&c->img, k_back[i]);
     }
 
     // 16. memcmp(const void *a, const void *b, size_t n)
@@ -2891,6 +2905,7 @@ static uint32_t resolve_sym(const m33_ctx_t *c, const char *name, bool *found, b
     if (strcmp(name, "strcpy") == 0)        { *is_func = true; return c->addr_rt_strcpy; }
     if (strcmp(name, "strncpy") == 0)       { *is_func = true; return c->addr_rt_strncpy; }
     if (strcmp(name, "memcpy") == 0)        { *is_func = true; return c->addr_rt_memcpy; }
+    if (strcmp(name, "memmove") == 0)       { *is_func = true; return c->addr_rt_memmove; }
     if (strcmp(name, "memset") == 0)        { *is_func = true; return c->addr_rt_memset; }
     if (strcmp(name, "memcmp") == 0)        { *is_func = true; return c->addr_rt_memcmp; }
     if (strcmp(name, "__sgcc_dtab_var") == 0) return c->addr_dtab_var;

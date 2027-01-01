@@ -43,7 +43,7 @@ static void plan_taken(sgcc_plan_t *p, const char *name) {
 static bool plan_leaf(const char *name) {
     static const char *const k_leaf[] = {
         "putchar", "puts", "putint", "printf", "strlen", "strcmp", "strcpy", "strncpy",
-        "memcpy", "memset", "memcmp", "exit", "_exit", "abort",
+        "memcpy", "memmove", "memset", "memcmp", "exit", "_exit", "abort",
     };
     if ((strncmp(name, "__sgcc_", 7) == 0) || (strncmp(name, "gfx_", 4) == 0)) return true;
     for (size_t i = 0; i < (sizeof(k_leaf) / sizeof(k_leaf[0])); i++) {

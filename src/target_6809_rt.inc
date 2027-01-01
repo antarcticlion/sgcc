@@ -75,10 +75,18 @@ static const m09_rt_t k_m09_rt[] = {
  ".3: LDX 2,S\n LDD 4,S\n LBRA __m09_ret4\n", NULL},
 // ---- メモリと文字列 ----
 // 先 X、長さ D、元は積む（呼ばれた側が片づける）。X は先のまま
-{"__m09_copy:\n PSHS X,Y,U\n LDU 8,S\n LSRA\n RORB\n TFR D,Y\n BCC .1\n LDA ,U+\n STA ,X+\n"
- ".1: LEAY ,Y\n BEQ .3\n.2: LDD ,U++\n STD ,X++\n LEAY -1,Y\n BNE .2\n"
- ".3: PULS X,Y,U\n LDD ,S++\n STD ,S\n RTS\n", NULL},
+{"__m09_copy:\n PSHS X,Y,U\n LDU 8,S\n TFR D,Y\n LSRB\n BCC .1\n LDA ,U+\n STA ,X+\n"
+ ".1: LSRB\n BCC .2\n LDA ,U+\n STA ,X+\n LDA ,U+\n STA ,X+\n"
+ ".2: LSRB\n BCC .3\n LDD ,U++\n STD ,X++\n LDD ,U++\n STD ,X++\n"
+ ".3: TFR Y,D\n LSRA\n RORB\n LSRA\n RORB\n LSRA\n RORB\n TFR D,Y\n LEAY ,Y\n BEQ .5\n"
+ ".4: LDD ,U\n STD ,X\n LDD 2,U\n STD 2,X\n LDD 4,U\n STD 4,X\n LDD 6,U\n STD 6,X\n"
+ " LEAU 8,U\n LEAX 8,X\n LEAY -1,Y\n BNE .4\n"
+ ".5: PULS X,Y,U\n LDD ,S++\n STD ,S\n RTS\n", NULL},
 {"memcpy:\n LDX 4,S\n PSHS X\n LDX 4,S\n LDD 8,S\n LBSR __m09_copy\n TFR X,D\n RTS\n", NULL},
+// 先 - 元（符号なし）が長さ以上なら memcpy と同じ。ほかは後ろから写す
+{"memmove:\n LDD 2,S\n SUBD 4,S\n CMPD 6,S\n LBHS memcpy\n PSHS Y,U\n LDD 10,S\n LDX 6,S\n LEAX D,X\n LDU 8,S\n LEAU D,U\n"
+ " LSRA\n RORB\n TFR D,Y\n BCC .1\n LDA ,-U\n STA ,-X\n.1: LEAY ,Y\n BEQ .3\n.2: LDD ,--U\n STD ,--X\n LEAY -1,Y\n BNE .2\n"
+ ".3: LDD 6,S\n PULS Y,U,PC\n", NULL},
 {"memset:\n PSHS Y\n LDX 4,S\n LDD 8,S\n LSRA\n RORB\n TFR D,Y\n LDB 7,S\n BCC .1\n STB ,X+\n"
  ".1: TFR B,A\n LEAY ,Y\n BEQ .3\n.2: STD ,X++\n LEAY -1,Y\n BNE .2\n.3: LDD 4,S\n PULS Y,PC\n", NULL},
 {"memcmp:\n PSHS Y,U\n LDX 6,S\n LDU 8,S\n LDY 10,S\n BEQ .2\n.1: LDB ,X+\n CMPB ,U+\n BNE .3\n LEAY -1,Y\n BNE .1\n"

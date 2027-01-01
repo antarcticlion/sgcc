@@ -102,6 +102,7 @@ typedef struct {
     bool need_strcpy;
     bool need_strncpy;
     bool need_memcpy;
+    bool need_memmove;
     bool need_memset;
     bool need_memcmp;
     bool need_exit;
@@ -415,6 +416,22 @@ static void e_store_typed(s370_cg_t *c, const sgcc_type_t *ty, int addr_reg, int
 }
 
 /* Copy n bytes from [src_reg] to [dst_reg] (clobbers R5, R7, R8; preserves R1 if not one of them) */
+// MVC d1(len,b1),d2(b2)（len は 1〜256）
+static void e_mvc(s370_cg_t *c, uint32_t len, int b1, uint16_t d1, int b2, uint16_t d2) {
+    b8(c, 0xD2u); b8(c, (uint8_t)(len - 1u));
+    b8(c, (uint8_t)((b1 << 4) | (d1 >> 8))); b8(c, (uint8_t)d1);
+    b8(c, (uint8_t)((b2 << 4) | (d2 >> 8))); b8(c, (uint8_t)d2);
+}
+
+// (b1) <- (b2)、len1 + 1 バイト（len1 は長さ - 1 の入ったレジスタで 0〜255）
+static void e_ex_mvc(s370_cg_t *c, int len1, int b1, int b2) {
+    /* +0: BALR 6,0 (R6=+2); +2: B 10(,6); +6: MVC 0(1,b1),0(b2); +12: EX len1,4(,6) */
+    e_balr(c, R6, 0);
+    e_bc(c, CC_ALL, R6, 10u);
+    e_mvc(c, 1u, b1, 0u, b2, 0u);
+    e_rx(c, 0x44u, len1, 0, R6, 4u);
+}
+
 static void e_copy_bytes(s370_cg_t *c, int dst_reg, int src_reg, uint32_t n) {
     if (n == 0u) return;
     if (n == 4u) {
@@ -429,23 +446,25 @@ static void e_copy_bytes(s370_cg_t *c, int dst_reg, int src_reg, uint32_t n) {
         e_st(c, R5, dst_reg, 4u);
         return;
     }
+    if (n <= 2048u) { // ループより短い
+        for (uint32_t at = 0u; at < n; at += 256u) {
+            e_mvc(c, (n - at) < 256u ? (n - at) : 256u, dst_reg, (uint16_t)at, src_reg, (uint16_t)at);
+        }
+        return;
+    }
     e_lr(c, R7, dst_reg);
     e_lr(c, R8, src_reg);
-    e_imm32(c, R5, n);
-    char l_lp[48], l_dn[48];
+    e_imm32(c, R5, n / 256u);
+    char l_lp[48];
     new_lbl(c, l_lp);
-    new_lbl(c, l_dn);
     sym_define_here(c, l_lp);
-    e_ltr(c, R5, R5);
-    e_jcc(c, CC_LE, l_dn);
-    e_ic(c, R0, R8, 0u);
-    e_stc(c, R0, R7, 0u);
-    e_la(c, R7, 0, R7, 1u);
-    e_la(c, R8, 0, R8, 1u);
+    e_mvc(c, 256u, R7, 0u, R8, 0u);
+    e_la(c, R7, 0, R7, 256u);
+    e_la(c, R8, 0, R8, 256u);
     e_la(c, R0, 0, 0, 1u);
     e_sr(c, R5, R0);
-    e_jmp(c, l_lp);
-    sym_define_here(c, l_dn);
+    e_jcc(c, CC_NE, l_lp);
+    if ((n % 256u) != 0u) e_mvc(c, n % 256u, R7, 0u, R8, 0u);
 }
 
 /* ---- Builtin recognition ---- */
@@ -478,7 +497,7 @@ static bool is_builtin_name(const char *name) {
     static const char *const k_names[] = {
         "putchar", "getchar", "puts", "putint",
         "strlen", "strcmp", "strcpy", "strncpy",
-        "memcpy", "memset", "memcmp",
+        "memcpy", "memmove", "memset", "memcmp",
         "exit", "_exit", "abort",
         "setjmp", "longjmp",
         "s370_wto", "s370_stidp", "s370_stck",
@@ -503,6 +522,7 @@ static void mark_builtin(s370_cg_t *c, const char *name) {
     else if (strcmp(name, "strcpy") == 0) c->need_strcpy = true;
     else if (strcmp(name, "strncpy") == 0) c->need_strncpy = true;
     else if (strcmp(name, "memcpy") == 0) c->need_memcpy = true;
+    else if (strcmp(name, "memmove") == 0) c->need_memmove = true;
     else if (strcmp(name, "memset") == 0) c->need_memset = true;
     else if (strcmp(name, "memcmp") == 0) c->need_memcmp = true;
     else if (strcmp(name, "exit") == 0) c->need_exit = true;
@@ -1409,6 +1429,26 @@ static void emit_rt_strncpy(s370_cg_t *c) {
     e_leave(c);
 }
 
+// (R4) <- (R5)、R7 バイト（R7 <= 0 なら何もしない）。MVC は 1 バイトずつ低い番地から写す
+static void emit_rt_mvc_loop(s370_cg_t *c, const char *l_dn) {
+    char l_lp[48], l_tl[48];
+    new_lbl(c, l_lp); new_lbl(c, l_tl);
+    e_ltr(c, R7, R7);
+    e_jcc(c, CC_LE, l_dn);
+    e_la(c, R0, 0, 0, 256u);
+    sym_define_here(c, l_lp);
+    e_cr(c, R7, R0);
+    e_jcc(c, CC_LE, l_tl);
+    e_mvc(c, 256u, R4, 0u, R5, 0u);
+    e_la(c, R4, 0, R4, 256u);
+    e_la(c, R5, 0, R5, 256u);
+    e_sr(c, R7, R0);
+    e_jmp(c, l_lp);
+    sym_define_here(c, l_tl);
+    e_bctr(c, R7, 0);
+    e_ex_mvc(c, R7, R4, R5);
+}
+
 static void emit_rt_memcpy(s370_cg_t *c) {
     align_img(c, 2u);
     sym_define_here(c, "memcpy");
@@ -1417,18 +1457,47 @@ static void emit_rt_memcpy(s370_cg_t *c) {
     e_l(c, R5, R11, 12u);
     e_l(c, R7, R11, 16u);
     e_lr(c, R1, R4);
-    char l_lp[48], l_dn[48];
-    new_lbl(c, l_lp); new_lbl(c, l_dn);
+    char l_dn[48];
+    new_lbl(c, l_dn);
+    emit_rt_mvc_loop(c, l_dn);
+    sym_define_here(c, l_dn);
+    e_leave(c);
+}
+
+static void emit_rt_memmove(s370_cg_t *c) {
+    align_img(c, 2u);
+    sym_define_here(c, "memmove");
+    e_enter(c, 0u);
+    e_l(c, R4, R11, 8u);
+    e_l(c, R5, R11, 12u);
+    e_l(c, R7, R11, 16u);
+    e_lr(c, R1, R4);
+    char l_fw[48], l_k[48], l_lp[48], l_dn[48];
+    new_lbl(c, l_fw); new_lbl(c, l_k); new_lbl(c, l_lp); new_lbl(c, l_dn);
+    e_lr(c, R3, R4);
+    e_slr(c, R3, R5);
+    e_ltr(c, R3, R3);
+    e_jcc(c, CC_EQ, l_fw); // 同じ番地（幅 0 では進まない）
+    e_clr(c, R3, R7);
+    e_jcc(c, CC_GE, l_fw); // 先 - 元（符号なし）が長さ以上なら、前から
+    // 重なる幅（256 まで）ごとに、後ろのかたまりから写す
+    e_la(c, R0, 0, 0, 256u);
+    e_cr(c, R3, R0);
+    e_jcc(c, CC_GE, l_k);
+    e_lr(c, R0, R3);
+    sym_define_here(c, l_k);
+    e_lr(c, R3, R0);
+    e_bctr(c, R3, 0);
     sym_define_here(c, l_lp);
-    e_ltr(c, R7, R7);
-    e_jcc(c, CC_LE, l_dn);
-    e_ic(c, R2, R5, 0u);
-    e_stc(c, R2, R4, 0u);
-    e_la(c, R4, 0, R4, 1u);
-    e_la(c, R5, 0, R5, 1u);
-    e_la(c, R0, 0, 0, 1u);
+    e_cr(c, R7, R0);
+    e_jcc(c, CC_LE, l_fw);
     e_sr(c, R7, R0);
+    e_la(c, R8, R7, R4, 0u);
+    e_la(c, R2, R7, R5, 0u);
+    e_ex_mvc(c, R3, R8, R2);
     e_jmp(c, l_lp);
+    sym_define_here(c, l_fw);
+    emit_rt_mvc_loop(c, l_dn);
     sym_define_here(c, l_dn);
     e_leave(c);
 }
@@ -1898,6 +1967,7 @@ static bool compile_unit(s370_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *dia
     if (c->need_strcpy)  emit_rt_strcpy(c);
     if (c->need_strncpy) emit_rt_strncpy(c);
     if (c->need_memcpy)  emit_rt_memcpy(c);
+    if (c->need_memmove) emit_rt_memmove(c);
     if (c->need_memset)  emit_rt_memset(c);
     if (c->need_memcmp)  emit_rt_memcmp(c);
     if (c->need_exit)    emit_rt_exit(c, "exit", true);
