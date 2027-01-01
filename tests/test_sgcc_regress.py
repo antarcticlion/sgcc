@@ -221,6 +221,24 @@ int main(void) {
 AGC_ONES_OUT = "5 250 -2\n-5 5 1\n16383 16383 16383 -16383\n96 96\n"
 
 
+# 32 ビットの int で、幅の狭い符号なしの型が混ざる演算。i386 で、比較・除算を符号なしでしていた。
+# 幅の狭い型を返す関数の値も、型の幅にそろえていなかった
+NARROW = r"""
+#include <stdio.h>
+int n = -5, m = 7, k = 1; unsigned short us = 17; unsigned char uc = 3; _Bool bo = 1; signed char h[2] = {42, 99};
+unsigned char ra(void) { return ~k; } unsigned short rb(void) { return ~k; } signed char rc(void) { return k + 200; }
+short rd(void) { return k + 40000; } _Bool re(void) { return k + 5; } unsigned char (*pa)(void) = ra;
+int main(void) {
+    printf("%d%d%d%d %d%d%d%d\n", n < us, n < uc, n < (unsigned short)m, n < (unsigned char)m, n >= us, n > us, us > n, n < bo);
+    printf("%d %d %d %d\n", n / us, n % uc, n / (unsigned short)m, n % (unsigned char)m);
+    printf("%d %d %d\n", (us - 30) < 0, (uc - 30) >> 1, (uc - 30) / 4);
+    printf("%u %u %d %d %u\n", (unsigned)ra() | 1, (unsigned)rb(), (unsigned)rc() == (unsigned)-55, (unsigned)rd() > 65535u, (unsigned)re());
+    printf("%d %d %.1f\n", ra() == 254, (unsigned)pa() > 255u, (double)ra());
+    printf("%d %d\n", (unsigned short)(-h[0]) / 29, (unsigned short)(~h[k]) % 47);
+    return 0;
+}
+"""
+
 # 関数の数と 1 つの長さ（32 バンクを越えて、ROM には入る大きさ）
 BANKED = {"agc": (96, 3), "agc-64k": (150, 8)}
 
@@ -288,15 +306,16 @@ def main():
 
         # この計算機で動くもの
         if platform.system() == "Linux" and platform.machine() == "x86_64":
-            h = b.host("rvalue")
-            for tgt in ("x86-64", "i386"):
+            b.write("narrow", NARROW)
+            for name, tgt in (("rvalue", "x86-64"), ("rvalue", "i386"), ("narrow", "x86-64"), ("narrow", "i386")):
+                h = b.host(name)
                 for opt in ("-O0", "-O1", "-Os"):
-                    out = os.path.join(td, "rvalue.out")
-                    r = sgcc(f"--target={tgt}", opt, os.path.join(td, "rvalue.c"), "-o", out)
+                    out = os.path.join(td, name + ".out")
+                    r = sgcc(f"--target={tgt}", opt, os.path.join(td, name + ".c"), "-o", out)
                     if r.returncode == 0:
                         os.chmod(out, 0o755)
                         r = b.run([out], 20)
-                    b.check((r.stdout, r.returncode) == (h.stdout, h.returncode), f"rvalue: {tgt} {opt} runs like the host")
+                    b.check((r.stdout, r.returncode) == (h.stdout, h.returncode), f"{name}: {tgt} {opt} runs like the host")
 
         b.write("byval", BYVAL)
         for tgt in ("agc", "agc-64k"):
