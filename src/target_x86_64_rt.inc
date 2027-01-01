@@ -286,10 +286,10 @@ static bool x64_rt_native(x64_ctx_t *c, const char *name) {
     const bool pe = (c->fmt == X64_FMT_PE);
     const int env = pe ? RCX : RDI, val = pe ? RDX : RSI;
     const int nk = pe ? 8 : 6;
-    if (strcmp(name, "errno") == 0) {
-        c->bss_len = (c->bss_len + 3u) & ~3u;
+    if (sgcc_is_shared_var(name)) {
+        c->bss_len = (c->bss_len + 7u) & ~7u;
         x64_def_sym(c, name, X64_SEC_BSS, c->bss_len, true);
-        c->bss_len += 4u;
+        c->bss_len += name[0] == 'e' ? 4u : 128u; // errno / 16 個のシグナルの表
         return true;
     }
     if (pe && strncmp(name, "__k32_", 6) == 0) {

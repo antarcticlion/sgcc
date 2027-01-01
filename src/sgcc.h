@@ -238,6 +238,10 @@ extern const sgcc_target_t g_sgcc_target_68000;
 extern const sgcc_target_t g_sgcc_target_68000_os9;
 extern const sgcc_target_t g_sgcc_target_6809;
 extern const sgcc_target_t g_sgcc_target_6809_os9;
+// ヘッダは宣言だけで、実体をコンパイラが用意する変数。-c ではどの .o も弱い定義を持ち、リンクで 1 つになる
+static inline bool sgcc_is_shared_var(const char *nm) {
+    return strcmp(nm, "errno") == 0 || strcmp(nm, "_sgcc_sig_tbl") == 0;
+}
 static inline bool sgcc_name_is_6809(const char *nm) { return nm && nm[0] == '6' && nm[1] == '8' && nm[2] == '0' && nm[3] == '9'; }
 extern const sgcc_target_t g_sgcc_target_68000_human;
 extern const sgcc_target_t g_sgcc_target_68000_cpm;
@@ -688,6 +692,12 @@ sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *
 // src は free する
 bool sgcc_parse_add_source(sgcc_unit_t *u, char *src, const char *filename,
                            const sgcc_names_t *need, const sgcc_opts_t *opts, sgcc_diag_t *diag);
+// 複数の .c を 1 つの単位にまとめるとき: ファイルの外の static な名前に「.s番号」を付けて分ける
+// （標準ヘッダの中はそのまま）。返した領域は、トークンを返したあとで free する
+char *sgcc_split_statics(sgcc_tok_t *tok, const char *text, int file_no);
+// 2 つ目からの .c（前処理ずみ）を足す
+bool sgcc_parse_add_user_source(sgcc_unit_t *u, const char *pp, const char *filename, int file_no,
+                                sgcc_diag_t *diag);
 bool sgcc_parse_add_program_source(sgcc_unit_t *u, const char *src, const char *filename,
                                    const sgcc_opts_t *opts, sgcc_diag_t *diag);
 // 非 M33 の main(int argc, char **argv) に、環境のコマンド行から argc/argv を渡す

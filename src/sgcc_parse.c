@@ -1281,6 +1281,50 @@ static sgcc_node_t *new_deref_of(parser_t *p, sgcc_node_t *ptr, int line) {
     return d;
 }
 
+static bool expr_has_side_effect(const sgcc_node_t *n);
+static bool ty_is_record(const sgcc_type_t *t) { return t && (t->kind == TY_STRUCT || t->kind == TY_UNION); }
+
+static sgcc_node_t *new_addr_of(parser_t *p, sgcc_node_t *n, int line) {
+    sgcc_node_t *a = new_node(p, ND_ADDR, line);
+    a->lhs = n;
+    a->ty = sgcc_ty_ptr(p->unit, n->ty);
+    return a;
+}
+
+// 構造体・共用体の値 n の番地を表す式。番地を持たない値（呼び出しなど）は一時変数に写す
+static sgcc_node_t *record_addr(parser_t *p, sgcc_node_t *n, int line) {
+    sgcc_node_t *pre = n;
+    sgcc_node_t *addr = NULL;
+    if (n->kind == ND_VAR || n->kind == ND_DEREF) return new_addr_of(p, n, line);
+    if (n->kind == ND_MEMBER) { // f().in のように、元が番地を持たないこともある
+        sgcc_node_t *d = new_deref_of(p, record_addr(p, n->lhs, line), line);
+        sgcc_node_t *m = new_node(p, ND_MEMBER, line);
+        m->lhs = d;
+        m->member = n->member;
+        m->ty = n->ty;
+        return new_addr_of(p, m, line);
+    }
+    if (n->kind == ND_COMMA) { // (e, a) の番地は (e, &a)
+        pre = n->lhs;
+        addr = record_addr(p, n->rhs, line);
+    } else if (n->kind == ND_ASSIGN && !expr_has_side_effect(n->lhs)) { // (a = b) の番地は (a = b, &a)
+        addr = new_addr_of(p, n->lhs, line);
+    } else if (n->kind == ND_ASSIGN) { // 左辺を 2 回計算しない: (t = &左辺, *t = b, t)
+        sgcc_node_t *t = new_temp_var(p, sgcc_ty_ptr(p->unit, n->lhs->ty), line);
+        sgcc_node_t *set = new_bin(p, ND_ASSIGN, t, new_addr_of(p, n->lhs, line), line);
+        sgcc_node_t *copy = new_bin(p, ND_ASSIGN, new_deref_of(p, new_var_node(p, t->var, line), line), n->rhs, line);
+        pre = new_bin(p, ND_COMMA, set, copy, line);
+        addr = new_var_node(p, t->var, line);
+    } else {
+        sgcc_node_t *t = new_temp_var(p, n->ty, line);
+        pre = new_bin(p, ND_ASSIGN, t, n, line);
+        addr = new_addr_of(p, new_var_node(p, t->var, line), line);
+    }
+    sgcc_node_t *c = new_bin(p, ND_COMMA, pre, addr, line);
+    sgcc_add_type(p->unit, c);
+    return c;
+}
+
 static void stmt_list_add(sgcc_node_t *head, sgcc_node_t **tail, sgcc_node_t *s) {
     (void)head;
     s->next = NULL;
@@ -1831,12 +1875,12 @@ static sgcc_node_t *parse_builtin_va_arg(parser_t *p, int line) {
         align = 1u;
         step = 8u;
     } else if (mem_abi) {
-        bool hw_fp = (p->unit && p->unit->x86_hw_fp);
+        bool hw_fp = p->unit->x86_hw_fp;
         aggr = ty->kind == TY_STRUCT || ty->kind == TY_UNION ||
                ty->kind == TY_LLONG || ty->kind == TY_COMPLEX ||
                (!hw_fp && (ty->kind == TY_FLOAT || ty->kind == TY_DOUBLE));
         align = 1u;
-        if (p->unit && sgcc_target_is_i386(p->unit->target)) {
+        if (sgcc_target_is_i386(p->unit->target)) {
             step = aggr ? 4u : (((ty->size > 0 ? (unsigned int)ty->size : 4u) + 3u) & ~3u);
         } else {
             step = aggr ? (unsigned int)(p->unit->target ? p->unit->target->ptr_size : 2)
@@ -2032,7 +2076,9 @@ static sgcc_node_t *parse_primary(parser_t *p) {
         // __func__（C99 6.4.2.2）: 関数名の文字列リテラルと同じ静的な char 配列
         if (id->len == 8 && memcmp(id->loc, "__func__", 8) == 0) {
             const char *fname = p->cur_func_name ? p->cur_func_name : "";
-            sgcc_obj_t *so = new_str_literal(p, fname, (int)strlen(fname) + 1);
+            char fn[256]; // まとめた翻訳で付けた「.s番号」は見せない
+            snprintf(fn, sizeof fn, "%.*s", (int)strcspn(fname, "."), fname);
+            sgcc_obj_t *so = new_str_literal(p, fn, (int)strlen(fn) + 1);
             sgcc_node_t *n = new_node(p, ND_VAR, line);
             n->var = so;
             return n;
@@ -2084,6 +2130,8 @@ static sgcc_node_t *parse_postfix(parser_t *p) {
         }
         if (consume(p, ".")) {
             sgcc_add_type(p->unit, n);
+            if (ty_is_record(n->ty) && (n->kind == ND_ASSIGN || n->kind == ND_COMMA))
+                n = new_deref_of(p, record_addr(p, n, line), line); // (a = b).x、(e, a).x
             sgcc_member_t *m = find_member(n->ty, p->tok);
             if (!m) {
                 sgcc_error(p->diag, p->file, p->tok->line, "no such struct/union member");
@@ -2425,6 +2473,15 @@ static sgcc_node_t *parse_cond(parser_t *p) {
         c->then_br = parse_expr(p);
         expect(p, ":");
         c->else_br = parse_cond(p);
+        sgcc_add_type(p->unit, c->then_br);
+        sgcc_add_type(p->unit, c->else_br);
+        if (ty_is_record(c->then_br->ty) && ty_is_record(c->else_br->ty)) {
+            // 構造体を選ぶ k ? a : b は *(k ? &a : &b) にする。どの CPU でも番地で扱える
+            const int line = c->line;
+            c->then_br = record_addr(p, c->then_br, line);
+            c->else_br = record_addr(p, c->else_br, line);
+            return new_deref_of(p, (sgcc_add_type(p->unit, c), c), line);
+        }
         return c;
     }
     return n;
@@ -2470,7 +2527,10 @@ static void emit_local_zero(parser_t *p, sgcc_node_t *lhs, sgcc_type_t *ty,
         z->ty = sgcc_ty_int(p->unit, false);
         z->ival = 0;
         sgcc_node_t *sz = new_node(p, ND_NUM, line);
-        sz->ty = sgcc_ty_int(p->unit, true);
+        // size_t の幅で渡す（x86 の遠いデータのモデルは、int が 2 バイトで size_t が 4 バイト）
+        const sgcc_target_t *tg = p->unit->target;
+        sz->ty = (tg && tg->int_size == 2 && tg->ptr_size == 4) ? sgcc_ty_long(p->unit, true)
+                                                               : sgcc_ty_int(p->unit, true);
         sz->ival = ty->size;
         sgcc_node_t *call = new_node(p, ND_CALL, line);
         call->func_name = xstrdup_p("memset");
@@ -3698,6 +3758,162 @@ sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *
 
 // 実行時ソース（ソフト浮動小数点など）を、すでに読んだユニットへ足す（sgcc_soft.c から呼ぶ）
 // own は src を free してよいとき（プリプロセスが済んだら返す）
+// tok から、釣り合う閉じかっこの次まで進める
+static sgcc_tok_t *skip_group(sgcc_tok_t *t) {
+    int d = 0;
+    for (; t->kind != TK_EOF; t = t->next) {
+        if (t->kind != TK_PUNCT) continue;
+        if (sgcc_tok_eq(t, "(") || sgcc_tok_eq(t, "[") || sgcc_tok_eq(t, "{")) d++;
+        else if ((sgcc_tok_eq(t, ")") || sgcc_tok_eq(t, "]") || sgcc_tok_eq(t, "}")) && --d <= 0) return t->next;
+    }
+    return t;
+}
+typedef struct {
+    sgcc_tok_t **v;
+    int n, cap;
+} tok_list_t;
+static void tok_list_add(tok_list_t *l, sgcc_tok_t *t) {
+    if (!t) return;
+    if (l->n >= l->cap) {
+        const int nc = l->cap ? l->cap * 2 : 64;
+        sgcc_tok_t **const nv = (sgcc_tok_t **)realloc(l->v, (size_t)nc * sizeof *nv);
+        if (!nv) return;
+        l->v = nv;
+        l->cap = nc;
+    }
+    l->v[l->n++] = t;
+}
+// static な宣言 1 つから名前を集める。次の宣言（または関数の本体）の前まで進める
+static sgcc_tok_t *static_names(sgcc_tok_t *t, tok_list_t *out) {
+    sgcc_tok_t *name = NULL;
+    bool done = false; // この宣言子の名前は決まった
+    while (t->kind != TK_EOF && !sgcc_tok_eq(t, "{")) {
+        const bool end = sgcc_tok_eq(t, ";");
+        if (end || sgcc_tok_eq(t, ",")) {
+            tok_list_add(out, name);
+            name = NULL;
+            done = false;
+            t = t->next;
+            if (end) return t;
+        } else if (sgcc_tok_eq(t, "__attribute__")) {
+            t = skip_group(t->next);
+        } else if (sgcc_tok_eq(t, "struct") || sgcc_tok_eq(t, "union") || sgcc_tok_eq(t, "enum")) {
+            t = t->next;
+            if (t->kind == TK_IDENT) t = t->next;
+            if (sgcc_tok_eq(t, "{")) t = skip_group(t);
+        } else if (sgcc_tok_eq(t, "=")) {
+            done = true;
+            for (t = t->next; t->kind != TK_EOF && !sgcc_tok_eq(t, ",") && !sgcc_tok_eq(t, ";");)
+                t = (sgcc_tok_eq(t, "(") || sgcc_tok_eq(t, "[") || sgcc_tok_eq(t, "{")) ? skip_group(t) : t->next;
+        } else if (sgcc_tok_eq(t, "(") && !done && sgcc_tok_eq(t->next, "*")) { // (*名前[3])(...) など
+            const sgcc_tok_t *const close = skip_group(t);
+            for (t = t->next; t != close && t->kind != TK_IDENT;) t = t->next;
+            if (t != close) name = t;
+            done = true;
+            while (t != close) t = t->next;
+        } else if (sgcc_tok_eq(t, "(") || sgcc_tok_eq(t, "[")) {
+            done = true;
+            t = skip_group(t);
+        } else {
+            if (t->kind == TK_IDENT && !done) name = t; // 型の名前のあとに来る最後の名前
+            t = t->next;
+        }
+    }
+    tok_list_add(out, name);
+    return t;
+}
+char *sgcc_split_statics(sgcc_tok_t *tok, const char *text, int file_no) {
+    tok_list_t nm = {0};
+    // 字句は本文の順に並ぶので、標準ヘッダの範囲の印を一緒にたどる
+    const char *q = text;
+    bool sys = false;
+#define TRACK_SYS(t) do { for (; q < (t)->loc; q++) { if (*q == SGCC_SYS_BEGIN) sys = true; else if (*q == SGCC_SYS_END) sys = false; } } while (0)
+    for (sgcc_tok_t *t = tok; t->kind != TK_EOF;) { // ファイルの外の宣言を 1 つずつ
+        bool st = false;
+        sgcc_tok_t *s = t;
+        TRACK_SYS(t);
+        while (s->kind != TK_EOF && !sgcc_tok_eq(s, ";") && !sgcc_tok_eq(s, "=")) {
+            if (sgcc_tok_eq(s, "static")) st = true;
+            if (sgcc_tok_eq(s, "{")) break;
+            s = sgcc_tok_eq(s, "(") ? skip_group(s) : s->next;
+        }
+        if (st && !sys) {
+            t = static_names(t, &nm);
+            if (sgcc_tok_eq(t, "{")) t = skip_group(t);
+            continue;
+        }
+        for (t = s; t->kind != TK_EOF && !sgcc_tok_eq(t, ";") && !sgcc_tok_eq(t, "{");) t = t->next;
+        if (sgcc_tok_eq(t, "{")) {
+            t = skip_group(t);
+            if (sgcc_tok_eq(s, "{")) continue; // 関数の本体か型の本体。後ろの宣言子は次の 1 周で読む
+        }
+        if (t->kind != TK_EOF) t = t->next;
+    }
+    const int n = nm.n;
+    size_t len = 0;
+    for (int i = 0; i < n; i++) len += (size_t)nm.v[i]->len + 16u;
+    char **const to = (char **)calloc((size_t)n + 1u, sizeof *to);
+    char *pool = (to && n > 0) ? (char *)malloc(len) : NULL;
+    char *w = pool;
+    for (int i = 0; pool && i < n; i++) {
+        to[i] = w;
+        w += snprintf(w, (size_t)nm.v[i]->len + 16u, "%.*s.s%d", nm.v[i]->len, nm.v[i]->loc, file_no) + 1;
+    }
+    q = text;
+    sys = false;
+    const sgcc_tok_t *prev = NULL;
+    int body = 0, depth = 0; // 構造体の本体の中（メンバーの名前は変えない）
+    for (sgcc_tok_t *t = tok; pool && t->kind != TK_EOF; prev = t, t = t->next) {
+        TRACK_SYS(t);
+        if (body > 0) {
+            if (sgcc_tok_eq(t, "{")) depth++;
+            else if (sgcc_tok_eq(t, "}") && --depth == 0) body = 0;
+            continue;
+        }
+        if (sgcc_tok_eq(t, "struct") || sgcc_tok_eq(t, "union")) {
+            const sgcc_tok_t *const b = t->next->kind == TK_IDENT ? t->next->next : t->next;
+            if (b && sgcc_tok_eq(b, "{")) body = 1;
+            continue;
+        }
+        if (sys || t->kind != TK_IDENT) continue;
+        if (prev && (sgcc_tok_eq(prev, ".") || sgcc_tok_eq(prev, "->") || sgcc_tok_eq(prev, "struct") ||
+                     sgcc_tok_eq(prev, "union") || sgcc_tok_eq(prev, "enum"))) continue; // メンバーとタグ
+        for (int i = 0; i < n; i++) {
+            // 変えたあとの字句は長さが違うので、もう一致しない
+            if (t->len == (int)strcspn(to[i], ".") && memcmp(t->loc, to[i], (size_t)t->len) == 0) {
+                t->loc = to[i];
+                t->len = (int)strlen(to[i]);
+                break;
+            }
+        }
+    }
+#undef TRACK_SYS
+    free(nm.v);
+    free(to);
+    return pool;
+}
+
+bool sgcc_parse_add_user_source(sgcc_unit_t *u, const char *pp, const char *filename, int file_no,
+                                sgcc_diag_t *diag) {
+    sgcc_tok_t *tok = sgcc_tokenize(pp, filename, diag);
+    if (!tok) return false;
+    char *const names = sgcc_split_statics(tok, pp, file_no);
+    parser_t p = {0};
+    p.unit = u;
+    p.diag = diag;
+    p.tok = tok;
+    p.file = filename;
+    p.str_id = u->str_id;
+    enter_scope(&p);
+    while (p.tok && p.tok->kind != TK_EOF && !diag->has_error) parse_toplevel(&p);
+    attrs_clear(&p);
+    while (p.scope) leave_scope(&p);
+    u->str_id = p.str_id;
+    sgcc_free_tokens(tok);
+    free(names);
+    return !diag->has_error;
+}
+
 static bool parse_add_source_impl(sgcc_unit_t *u, const char *src, char *own, const char *filename,
                                   const sgcc_names_t *need, const sgcc_opts_t *opts,
                                   sgcc_diag_t *diag, bool soft_rt_source) {

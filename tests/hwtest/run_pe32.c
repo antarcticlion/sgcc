@@ -390,7 +390,7 @@ static BOOL WAPI w32_GetClientRect(HWND hw, W32_RECT *r) {
 static int WAPI w32_FillRect(HDC hdc, const W32_RECT *r, HBRUSH br) { (void)hdc; (void)r; (void)br; return 1; }
 static int WAPI w32_DrawTextA(HDC hdc, const char *s, int n, W32_RECT *r, UINT fmt) {
     (void)hdc; (void)r; (void)fmt;
-    if (g_trace_api) printf("[USER32] DrawTextA(\"%.*s\")\n", n < 0 ? (int)strlen(s) : n, s ? s : "");
+    if (g_trace_api) printf("[USER32] DrawTextA(\"%.*s\")\n", n < 0 && s ? (int)strlen(s) : n, s ? s : "");
     return 16;
 }
 static HCURSOR WAPI w32_LoadCursorA(HINSTANCE hi, const char *nm) { (void)hi; (void)nm; return (HCURSOR)(uintptr_t)1; }

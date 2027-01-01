@@ -159,6 +159,7 @@ typedef struct {
     int opt;
     int near;       // 2 = 記号を PC 相対で読む・呼ぶ、1 = 呼ぶだけ、0 = 絶対番地
     bool too_far;   // near で届かなかった
+    bool long_jcc;  // pic: 条件分岐を「逆条件の短い分岐 + JMP d16(PC)」にする（32 KB を越える関数）
     bool no_tab;
     bool bare_rts;  // 出口が RTS だけ
     uint32_t *ol;   // 札の位置
@@ -455,6 +456,11 @@ static void e_jsr(t68_ctx_t *c, const char *sym) {
 }
 // cond が真なら sym へ飛ぶ（通常は逆条件の短い分岐で JMP 絶対を飛び越す）
 static void e_jcc(t68_ctx_t *c, int cc, const char *sym) {
+    if (c->pic && c->long_jcc) {
+        w16(c, (uint16_t)(0x6000u | ((uint32_t)(inv_cond(cc) & 15) << 8) | 4u));
+        e_jmp(c, sym);
+        return;
+    }
     if (c->pic) {
         w16(c, (uint16_t)(0x6000u | ((uint32_t)(cc & 15) << 8))); // Bcc.W
         uint32_t off = c->img.len;
@@ -2751,6 +2757,16 @@ static bool emit_cpm68k(t68_ctx_t *c, const char *out_path) {
 }
 
 // OS-9/68K のプログラムモジュール（4AFC、TRAP #0、位置独立）
+// 直す所の先のシンボル（無ければ代わりの実行時の関数）
+static sym_t *fix_target(t68_ctx_t *c, const fix_t *f) {
+    sym_t *s = sym_find(c, f->sym);
+    if ((!s || !s->defined) && f->sym) {
+        const char *alias = alias_for_undefined(f->sym);
+        if (alias) s = sym_find(c, alias);
+    }
+    return (s && s->defined) ? s : NULL;
+}
+
 static bool emit_os9_module(t68_ctx_t *c, const char *out_path) {
     // モジュール名（出力ファイルのベース名から拡張子を除く）
     char mname[64];
@@ -2785,6 +2801,56 @@ static bool emit_os9_module(t68_ctx_t *c, const char *out_path) {
     }
     int nref_code = 0, nref_data = 0;
     bool ok = true;
+    // 16 ビットの PC 相対で届かない先には、初期化データの終わりに飛び先の表を置く（sgcc_m68k_far_op）。
+    // 表のぶん .bss を後ろへずらす。コードの番地は変わらない
+    const uint32_t far_tab = c->data.len;
+    uint32_t *far_to = NULL;
+    int nfar = 0, cap_far = 0;
+    for (int i = 0; i < c->n_fixes; i++) {
+        const fix_t *f = &c->fixes[i];
+        const sym_t *sy = fix_target(c, f);
+        if (f->kind != M68K_FIX_PCREL16 || !sy || !sym_is_code(c, f->sym)) continue;
+        const uint32_t v = sy->addr + (uint32_t)f->addend;
+        const int64_t disp = (int64_t)v - (int64_t)f->off;
+        if (disp >= -32768 && disp <= 32767) continue;
+        if (!sgcc_m68k_far_op((uint16_t)((c->img.data[f->off - 2u] << 8) | c->img.data[f->off - 1u]))) {
+            continue; // 条件分岐は表を使えない（長い関数は long_jcc で作ってある）
+        }
+        int k = 0;
+        while (k < nfar && far_to[k] != v) k++;
+        if (k < nfar) continue;
+        if (nfar >= cap_far) {
+            cap_far = cap_far ? cap_far * 2 : 64;
+            uint32_t *na = (uint32_t *)realloc(far_to, (size_t)cap_far * sizeof *na);
+            if (!na) {
+                m68k_err(c->diag, 0, "68000: out of memory");
+                free(far_to); free(ref_code); free(ref_data);
+                return false;
+            }
+            far_to = na;
+        }
+        far_to[nfar++] = v;
+    }
+    if (nfar > 0) {
+        for (int k = 0; k < nfar; k++) {
+            bb16(&c->data, 0x4EF9u); // JMP 絶対番地
+            bb32(&c->data, code_file_off + far_to[k]);
+        }
+        while (c->data.len & 3u) bb8(&c->data, 0);
+        const uint32_t grow = c->data.len - far_tab;
+        for (int i = 0; i < c->n_syms; i++)
+            if (c->syms[i].defined && !sym_is_code(c, c->syms[i].name) && c->syms[i].addr >= far_tab)
+                c->syms[i].addr += grow;
+        data_total += grow;
+        uint32_t *na = (uint32_t *)realloc(ref_code, (size_t)(c->n_fixes + nfar) * sizeof *na);
+        if (na) ref_code = na;
+        if (!na || data_total > 0x10000u) {
+            m68k_err(c->diag, 0, na ? "68000: OS-9 data area is over 64 KB" : "68000: out of memory");
+            free(far_to); free(ref_code); free(ref_data);
+            return false;
+        }
+        for (int k = 0; k < nfar; k++) ref_code[nref_code++] = far_tab + (uint32_t)k * SGCC_M68K_FAR_SIZE + 2u;
+    }
     for (int i = 0; i < c->n_fixes && ok; i++) {
         fix_t *f = &c->fixes[i];
         sym_t *sy = sym_find(c, f->sym);
@@ -2807,6 +2873,15 @@ static bool emit_os9_module(t68_ctx_t *c, const char *out_path) {
                 break;
             }
             int64_t disp = (int64_t)sy->addr + f->addend - (int64_t)f->off;
+            const uint16_t op = (disp < -32768 || disp > 32767)
+                ? sgcc_m68k_far_op((uint16_t)((c->img.data[f->off - 2u] << 8) | c->img.data[f->off - 1u])) : 0;
+            if (op) {
+                int k = 0;
+                while (k < nfar - 1 && far_to[k] != sy->addr + (uint32_t)f->addend) k++;
+                be16_at(c->img.data + f->off - 2u, op);
+                be16_at(c->img.data + f->off, sgcc_m68k_far_disp(far_tab, k, op));
+                continue;
+            }
             if (disp < -32768 || disp > 32767) {
                 m68k_err(c->diag, 0,
                          "68000: OS-9 PC-relative branch out of range (%s)",
@@ -2867,6 +2942,7 @@ static bool emit_os9_module(t68_ctx_t *c, const char *out_path) {
             if (ref_data[i] > 0xFFFFu) { ok = false; break; }
         if (!ok) m68k_err(c->diag, 0, "68000: OS-9 pointer reference out of range");
     }
+    free(far_to);
     if (!ok) {
         free(ref_code); free(ref_data);
         return false;
@@ -3124,6 +3200,8 @@ static bool emit_object_68000(t68_ctx_t *c, uint8_t **out_data, uint32_t *out_le
         } else if (g && !g->is_func && !g->is_extern) {
             bind = g->is_static ? SGCC_ELFB_LOCAL : SGCC_ELFB_GLOBAL;
             type = SGCC_ELFT_OBJECT; sz = g->ty && g->ty->size > 0 ? (uint32_t)g->ty->size : 0u;
+        } else if (sgcc_is_shared_var(nm)) {
+            bind = SGCC_ELFB_WEAK; type = SGCC_ELFT_OBJECT;
         } else if (t68_is_internal_sym(nm)) {
             bind = SGCC_ELFB_LOCAL; type = SGCC_ELFT_NOTYPE;
         } else if (t68_is_builtin_sym(nm)) {
@@ -3242,9 +3320,19 @@ static bool t68_emit_near(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         uint32_t old = c.img.len;
         int fch = chunk_begin(&c, (g->section && *g->section) ? g->section : ".text",
                               g->name, 2, old, false);
+        const int nsym0 = c.n_syms, nfix0 = c.n_fixes;
         emit_function(&c, g);
+        if (c.pic && !diag->has_error && c.img.len - old > 0x7F00u) {
+            // 条件分岐が関数の端まで届かないかもしれない。この関数だけ長い形で作り直す
+            while (c.n_syms > nsym0) free(c.syms[--c.n_syms].name);
+            while (c.n_fixes > nfix0) free(c.fixes[--c.n_fixes].sym);
+            c.img.len = old;
+            c.long_jcc = true;
+            emit_function(&c, g);
+            c.long_jcc = false;
+        }
         chunk_finish(&c, fch, c.img.len - old);
-        sgcc_fn_emitted(unit, g);
+        if (near == 0) sgcc_fn_emitted(unit, g); // near > 0 は、届かなければもう一度この本体から作る
     }
     free(reach.names);
     if (!diag->has_error) {
@@ -3446,7 +3534,8 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           const char *out_path, uint8_t **out_data,
                           uint32_t *out_len, sgcc_diag_t *diag) {
     const bool o0 = ((opts == NULL) || (opts->opt_level == SGCC_O0));
-    for (int near = (o0 ? 0 : 2); ; near--) {
+    const bool pic = m68k_format_of(opts) == M68K_FMT_OS9; // near の形は使わない
+    for (int near = ((o0 || pic) ? 0 : 2); ; near--) {
         bool too_far = false;
         const bool ok = t68_emit_near(unit, opts, out_path, out_data, out_len, diag, near,
                                       &too_far);

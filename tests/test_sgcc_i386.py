@@ -577,6 +577,51 @@ ALL_MACROS = ["__SGCC_CT386__", "__SGCC_IBM_SLC__", "__IBM_386SLC__", "__IBM_486
               "__ZHAOXIN_SM3__", "__ZHAOXIN_SM4__", "__SM3__", "__SM4__"]
 
 
+# 複数の .c: 最初のファイルも読むこと、同じ名前の static が混ざらないこと、errno と signal の表が 1 つであること
+def test_multi_source(sgcc, run_pe32, native_elf, td):
+    print("=== 0. Several source files ===")
+    src = {"s1.c": """
+#include <stdio.h>
+#include <errno.h>
+#include <signal.h>
+struct v { int v; int f; };
+static int v = 1, w[3] = {4, 5, 6}, *pw = &w[1]; static int f(void);
+static int (*fp)(void) = f; static const char *const nm[] = {"a1", "b1"};
+int g(void); int h3(void); extern int shared; static int hit; static void on(int s) { hit = s; }
+static int f(void) { static int n = 100; struct v q = {.v = 1, .f = 2}; puts(__func__); return n++ + v + q.f; }
+int main(void) {
+  struct v t = {3, 4}, *tp = &t;
+  printf("%d %d %d\\n", v, t.v, tp->f); printf("%d\\n", *pw); printf("%d\\n", f()); printf("%d\\n", fp());
+  signal(SIGTERM, on); errno = 0;
+  printf("%s %d\\n", nm[1], g()); printf("%d %d %d %d\\n", h3(), shared, errno, hit == SIGTERM);
+  return 0;
+}
+""", "s2.c": """
+#include <stdio.h>
+#include <errno.h>
+#include <signal.h>
+struct v { char b[9]; }; static int v = 2; int shared = 77;
+static int f(void) { static int n = 200; return n + v; }
+static int h(void) { return 1; }
+static const char *const nm[] = {"a2", "b2"};
+int g(void) { errno = 5; raise(SIGTERM); printf("%s\\n", nm[0]); return f() * 100 + (int)sizeof(struct v) + h(); }
+""", "s3.c": "int h(void) { return 1000; }\nstatic int g(void) { return 3; }\nint h3(void) { return h() + g(); }\n"}
+    for n, t in src.items():
+        with open(os.path.join(td, n), "w") as fp:
+            fp.write(t)
+    want = "1 3 4\n5\nf\n103\nf\n104\na2\nb1 20210\n1003 77 5 1\n"
+    files = [os.path.join(td, n) for n in src]
+    for tgt, runner in (("i386", [] if native_elf else None), ("i386-pe", [run_pe32] if run_pe32 else None), ("i386-dos32", None)):
+        for opt in ("-O0", "-Os"):
+            out = os.path.join(td, "m." + tgt)
+            r = run_cmd([sgcc, "--target=" + tgt, opt, *files, "-o", out])
+            check(f"{tgt} {opt} three source files build", r.returncode == 0, r.stderr)
+            if r.returncode == 0 and runner is not None:
+                os.chmod(out, 0o755)
+                r = run_cmd([*runner, out])
+                check(f"{tgt} {opt} three source files run", r.stdout.replace("\r", "") == want, repr(r.stdout))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sgcc", default="build/sgcc")
@@ -596,6 +641,8 @@ def main():
         print(f"\n=== Summary: {PASSED} passed, {FAILED} failed ===")
         return 0 if FAILED == 0 else 1
 
+    with tempfile.TemporaryDirectory(prefix="sgcc_i386m_") as td:
+        test_multi_source(sgcc, run_pe32, native_elf, td)
     with tempfile.TemporaryDirectory(prefix="sgcc_i386_") as td:
         # ------------------------------------------------------------------
         # 1. Target registration & predefined macros

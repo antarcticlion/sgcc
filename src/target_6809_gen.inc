@@ -1805,7 +1805,7 @@ static int size_of(const type_t *t) {
     return t->size > 0 ? t->size : (ty_agg(t) ? 1 : 2);
 }
 // 変数への足し引き・ポインタとしての使い方を数えて、レジスタに置く得を見積もる
-typedef struct { sgcc_obj_t *v; int gain; } m09_cand_t;
+typedef struct { sgcc_obj_t *v; int gain, at; } m09_cand_t; // at: もとの順（同点のときも、どの機械でも同じ並びにする）
 static void count_ptr(const node_t *n, int w) { // cg_lo などは使い済みなので、得は stack_size に足す
     if (!n) return;
     if (n->kind == ND_DEREF || n->kind == ND_MEMBER) {
@@ -1846,7 +1846,7 @@ static void count_ptr(const node_t *n, int w) { // cg_lo などは使い済み�
 }
 static int cand_cmp(const void *a, const void *b) {
     const m09_cand_t *x = (const m09_cand_t *)a, *y = (const m09_cand_t *)b;
-    return (x->gain < y->gain) - (x->gain > y->gain);
+    return x->gain != y->gain ? (x->gain < y->gain) - (x->gain > y->gain) : x->at - y->at;
 }
 static bool is_param(const sgcc_obj_t *fn, const sgcc_obj_t *v) {
     for (const sgcc_obj_t *p = fn->params; p; p = p->next) if (p == v) return true;
@@ -1863,6 +1863,7 @@ static int pick_regs(m09_ctx_t *c, sgcc_obj_t *fn) {
     for (sgcc_obj_t *v = fn->locals; v; v = v->next) {
         if (v->cg_taken || ty_agg(v->ty) || vs(v->ty) != 2 || v->cg_uses < 2 || v->stack_size < 6) continue;
         cv[n].v = v;
+        cv[n].at = n;
         cv[n++].gain = v->stack_size + (v->ty->kind == TY_PTR ? 1 : 0);
     }
     qsort(cv, (size_t)n, sizeof *cv, cand_cmp);
@@ -1885,12 +1886,12 @@ static int pick_regs(m09_ctx_t *c, sgcc_obj_t *fn) {
     free(cv);
     return mask;
 }
-typedef struct { sgcc_obj_t *v; int w, size; } m09_slot_t;
+typedef struct { sgcc_obj_t *v; int w, size, at; } m09_slot_t;
 static int slot_cmp(const void *a, const void *b) {
     const m09_slot_t *x = (const m09_slot_t *)a, *y = (const m09_slot_t *)b;
     const bool bx = x->size > 8, by = y->size > 8;
     if (bx != by) return bx ? 1 : -1;
-    return (x->w < y->w) - (x->w > y->w);
+    return x->w != y->w ? (x->w < y->w) - (x->w > y->w) : x->at - y->at;
 }
 static void m09_func(m09_ctx_t *c, sgcc_obj_t *fn) {
     sgcc_scan_t sc;
@@ -1921,6 +1922,7 @@ static void m09_func(m09_ctx_t *c, sgcc_obj_t *fn) {
         if (v->reg || is_param(fn, v)) continue;
         if (c->opt > SGCC_O0 && v->cg_uses == 0) continue;
         sl[ns].v = v;
+        sl[ns].at = ns;
         sl[ns].w = v->cg_w;
         sl[ns++].size = size_of(v->ty);
     }

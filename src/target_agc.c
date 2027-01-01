@@ -600,6 +600,12 @@ static void gen_addr(agc_cg_t *c, const sgcc_node_t *n) {
         gen_expr(c, n->lhs);
         gen_addr(c, n->rhs);
         return;
+    case ND_STMT_EXPR: /* 複合リテラルのメンバー ((struct S){ 1, 2 }).x */
+        for (const sgcc_node_t *s = n->body; s; s = s->next) {
+            if (!s->next && s->kind == ND_EXPR_STMT) gen_addr(c, s->lhs);
+            else gen_stmt(c, s);
+        }
+        return;
     case ND_CALL:
     case ND_ASSIGN:
     case ND_COND: /* 構造体の値は番地で持つ（呼び出しの分は keep_struct_result） */
@@ -750,6 +756,27 @@ static bool never_negative(const sgcc_node_t *n) {
     default:
         return false;
     }
+}
+
+/* char も 1 語なので、memset の値は 8 ビットに丸めない（memset(p, -1, n) で int も char も -1 になる）。
+   書く先が unsigned char のときだけ、代入と同じに 0〜255 へ直す。t[0] に直した呼び出しの写しを作る */
+static const sgcc_node_t *memset_as_uchar(const sgcc_node_t *n, const char *fn, sgcc_node_t t[3]) {
+    if (strcmp(fn, "memset") != 0 || !n->args || !n->args->next) return n;
+    const sgcc_node_t *d = n->args;
+    while (d->kind == ND_CAST && d->lhs && sgcc_ty_is_ptr_like(d->ty) && sgcc_ty_is_ptr_like(d->lhs->ty)) d = d->lhs;
+    sgcc_type_t *e = d->ty ? d->ty->base : NULL;
+    while (e && e->kind == TY_ARRAY) e = e->base;
+    if (!e || e->kind != TY_CHAR || !e->is_unsigned) return n;
+    t[0] = *n;
+    t[1] = *n->args;
+    t[2] = *n->args->next;
+    t[0].args = &t[1];
+    t[1].next = &t[2];
+    t[2].kind = ND_CAST;
+    t[2].ty = e;
+    t[2].lhs = n->args->next;
+    t[2].rhs = NULL;
+    return &t[0];
 }
 
 /* ~x の形の式か。値でなくビットの並びを使うつもりで書かれている */
@@ -1090,6 +1117,8 @@ static bool try_emit_builtin_call(agc_cg_t *c, const sgcc_node_t *n) {
         return true;
     }
     if (strcmp(fn, "memset") == 0 && nargs >= 3) {
+        sgcc_node_t t[3];
+        if (memset_as_uchar(n, fn, t) != n) args[1] = &t[2];
         emit_eval_args_to_regs(c, NULL, args, 3);
         c->need_memset = true;
         emit_fixup(c, 000000u, c->lbl_memset);

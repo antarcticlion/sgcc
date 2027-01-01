@@ -898,16 +898,22 @@ int __sgcc_std_vsnprintf(char *buf, __sgcc_io_sz_t n, const char *fmt, va_list a
 int __sgcc_std_snprintf(char *buf, __sgcc_io_sz_t n, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    return __sgcc_fmt_core(buf, (unsigned int)(n > 0xFFFFu ? 0xFFFFu : n), fmt, ap);
+    const int r = __sgcc_fmt_core(buf, (unsigned int)(n > 0xFFFFu ? 0xFFFFu : n), fmt, ap);
+    va_end(ap);
+    return r;
 }
 int __sgcc_std_sprintf(char *buf, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    return __sgcc_fmt_core(buf, 0xFFFFu, fmt, ap);
+    const int r = __sgcc_fmt_core(buf, 0xFFFFu, fmt, ap);
+    va_end(ap);
+    return r;
 }
 #endif
 int __sgcc_std_printf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    return __sgcc_fmt_core((char *)0, 0u, fmt, ap);
+    const int r = __sgcc_fmt_core((char *)0, 0u, fmt, ap);
+    va_end(ap);
+    return r;
 }

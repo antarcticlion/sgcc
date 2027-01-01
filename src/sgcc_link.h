@@ -60,6 +60,10 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_MACHINE_M33 40u    // EM_ARM (ELF の ARM は Thumb 混在)
 #define SGCC_ELF_MACHINE_X86 3u     // EM_386（16 ビット DOS と 32 ビット i386 を e_flags で区別）
 #define SGCC_ELF_I386_32BIT 0x10000u // EM_386 の e_flags: 1 なら 32 ビット i386（0 は 16 ビット x86）
+#define SGCC_ELF_X86_MODEL_SHIFT 20   // 16 ビット x86 の e_flags: メモリモデル（0 = tiny の .COM。x86_model_t の順）
+#define SGCC_ELF_X86_MODEL(flags) (((flags) >> SGCC_ELF_X86_MODEL_SHIFT) & 7u)
+#define SGCC_ELF_X86_RT_SEC ".text.x86rt"    // 実行時。どのオブジェクトにも同じものが入り、リンカは 1 つだけ残す
+#define SGCC_ELF_X86_FP_SEC ".data.x86dg.fp" // 浮動小数点の定数。必ず DGROUP に置く
 #define SGCC_ELF_I386_CPU(flags) ((flags) & 0xFFu) // 同、CPU 種別（i386_elf_cpu_code の値）
 #define SGCC_ELF_I386_CPU_CT386 14u // C&T Super386: 0F F0..FE が MMX ではなく SuperState V 命令
 #define SGCC_ELF_I386_CPU_CYRIX 18u // Cyrix 6x86MX/MII: 0F 50..5E のメモリ形が SSE ではなく EMMI
@@ -77,6 +81,12 @@ enum {
     SGCC_ELF_R6502_BR8 = 4,     // 相対 8 ビット分岐
     SGCC_ELF_R6502_ZP = 5       // ZP 番地バイト（値は変えず ZP 再配置表へ）
 };
+// 16 ビット x86 の .EXE（sgcc 独自。20 = R_386_16、21 = R_386_PC16 に足す）
+enum {
+    SGCC_ELF_R_X86_SEG16 = 0x80, // 2 バイト: 記号のあるセグメント（MZ の再配置へ）
+    SGCC_ELF_R_X86_FAR32 = 0x81, // 4 バイト: off16:seg16
+    SGCC_ELF_R_X86_LDFAR = 0x82  // MOV AX,off16 / MOV DX,seg16 の off16 の位置（seg16 は 3 バイト後）
+};
 // Z80 (EM_Z80) の再配置。R_Z80_8=1 / R_Z80_16=2 に合わせ、上位バイトと
 // 相対 8 ビット分岐は sgcc 独自の番号にする。
 enum {
@@ -89,6 +99,20 @@ enum {
 #define SGCC_ELF_68K_FMT_MASK 0x3u
 // 68000 の再配置: R_68K_32=1, R_68K_PC16=5 は標準。A6 相対 d16 は sgcc 独自。
 enum { SGCC_ELF_R68K_A6D16 = 0x80 };
+// OS-9/68K: PC 相対の 16 ビットで届かない先へは、初期化データの終わりに置く飛び先の表（1 本 6 バイトの
+// JMP 絶対番地。番地は M$IRef で直る）を A6 相対で使う。命令の長さは変わらない。
+// op（番地の語の直前の語）を A6 相対の命令に直す。直せない命令（Bcc）は 0
+enum { SGCC_M68K_FAR_SIZE = 6 };
+static inline uint16_t sgcc_m68k_far_op(uint16_t op) {
+    if (op == 0x4EBAu) return 0x4EAEu;                                       // JSR d16(PC) -> JSR d16(A6)
+    if (op == 0x4EFAu) return 0x4EEEu;                                       // JMP d16(PC) -> JMP d16(A6)
+    if ((op & 0xF1FFu) == 0x41FAu) return (uint16_t)(0x206Eu | (op & 0x0E00u)); // LEA d16(PC),An -> MOVEA.L d16(A6),An
+    return 0;
+}
+// 表の k 本目を指す変位（LEA だったものは、JMP の中の番地そのものを読む）
+static inline uint16_t sgcc_m68k_far_disp(uint32_t table, int k, uint16_t far_op) {
+    return (uint16_t)(table + (uint32_t)k * SGCC_M68K_FAR_SIZE + ((far_op & 0xF1FFu) == 0x206Eu ? 2u : 0u) - 0x8000u);
+}
 // 6809 の再配置
 enum {
     SGCC_ELF_R_M09_16 = 1,   // 2 バイト絶対番地

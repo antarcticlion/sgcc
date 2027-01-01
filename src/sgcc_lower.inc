@@ -158,7 +158,7 @@ static sgcc_node_t *low_bf_read(low_ctx_t *c, sgcc_node_t *n) {
     }
     if ((w != 32) && (w < 64)) {
         v = low_bin(c, ND_BITAND, ut, v,
-                    low_num(c, ut, (((int64_t)1 << w) - 1), line), line);
+                    low_num(c, ut, (int64_t)(((uint64_t)1 << w) - 1u), line), line);
     }
     sgcc_node_t *se = low_node(c, ND_STMT_EXPR, line);
     if ((se == NULL) || (st == NULL)) return n;
@@ -215,7 +215,7 @@ static sgcc_node_t *low_bf_write(low_ctx_t *c, sgcc_node_t *n, bool need_value) 
         sgcc_node_t *v = low_var(c, t, line);
         if ((w != 32) && (w < 64)) {
             v = low_bin(c, ND_BITAND, ut, v,
-                        low_num(c, ut, (((int64_t)1 << w) - 1), line), line);
+                        low_num(c, ut, (int64_t)(((uint64_t)1 << w) - 1u), line), line);
         }
         tail->next = low_stmt(c, low_extend(c, v, ut, m, mem->ty, line));
     }

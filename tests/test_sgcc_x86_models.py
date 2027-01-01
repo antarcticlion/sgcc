@@ -381,6 +381,125 @@ int main(void) { return arr[0]; }
 '''
 
 
+# 分割コンパイル（-c とリンク）: 初期化子の番地・関数ポインタ・同名の static・errno と signal の共有
+OBJ_H = r"""
+struct P { int k; const char *nm; int (*fn)(int, int); long v; float d; };
+extern struct P tab[3]; extern int shared[5]; extern const char *names[]; extern long cnt; extern int zarr[300];
+int add(int, int); int mul(int, int); float scale(float, int); void fill(int *p, int n);
+int apply(int (*f)(int, int), int a, int b); int setbad(void); char *dupstr(const char *);
+"""
+OBJ_A = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <signal.h>
+#include "a.h"
+static int sub(int a, int b) { return a - b; }
+static int (*ops[])(int, int) = {add, sub, mul};
+int *mid = &shared[2];
+static int loc[40], hit;
+static void on(int s) { hit = s; }
+int main(void) {
+  int i, e; long t = 0; char *s;
+  for (i = 0; i < 3; i++) printf("%d %s %d %ld %d\n", tab[i].k, tab[i].nm, tab[i].fn(7, 3), tab[i].v, (int)(tab[i].d * 8));
+  for (i = 0; i < 3; i++) printf("%d ", ops[i](9, 4));
+  printf("%d %d\n", *mid, mid[-1]);
+  fill(zarr, 300); fill(loc, 40);
+  for (i = 0; i < 300; i++) t += zarr[i];
+  for (i = 0; i < 40; i++) t += loc[i];
+  printf("%ld %ld %s %d\n", t, cnt, names[1], (int)strlen(names[2]));
+  printf("%d %d %d\n", apply(add, 3, 4), apply(sub, 3, 4), (int)(scale(1.25f, 3) * 64));
+  s = dupstr("hello"); printf("%s\n", s); free(s);
+  errno = 0; signal(SIGTERM, on); e = setbad();
+  printf("%d %d %d\n", e, errno, hit == SIGTERM);
+  return 3;
+}
+"""
+OBJ_B = r"""
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <signal.h>
+#include "a.h"
+struct P tab[3] = {{1, "one", add, 100000L, 1.5f}, {2, "two", mul, -5L, 2.25f}, {3, "three", add, 7L, -3.125f}};
+int shared[5] = {10, 20, 30, 40, 50}; const char *names[] = {"x", "yy", "zzz"}; long cnt; int zarr[300];
+static int loc = 5;
+static int sub(int a, int b) { return a * 100 + b; }
+int add(int a, int b) { cnt++; return a + b; }
+int mul(int a, int b) { cnt += 2; return a * b; }
+float scale(float d, int n) { while (n--) d *= 1.5f; return d + loc + sub(0, 1); }
+void fill(int *p, int n) { int i; for (i = 0; i < n; i++) p[i] = i; }
+int apply(int (*f)(int, int), int a, int b) { return f(a, b); }
+int setbad(void) { raise(SIGTERM); errno = 33; return 7; }
+char *dupstr(const char *s) { char *p = malloc(strlen(s) + 1); strcpy(p, s); return p; }
+"""
+OBJ_OUT = ("1 one 10 100000 12\n2 two 21 -5 18\n3 three 10 7 -25\n13 5 36 30 20\n45630 7 yy 3\n"
+           "7 -1 654\nhello\n7 33 1\n")
+OBJ_HUGE_A = r"""
+#include <stdio.h>
+extern char A[40000], B[40000], H[100000L]; extern long HI[20000], *hp; extern char *pb;
+int main(void) { long i, t = 0;
+  for (i = 0; i < 40000L; i++) { A[i] = (char)i; B[i] = (char)(i >> 8); }
+  for (i = 0; i < 100000L; i++) H[i] = (char)(i >> 9);
+  for (i = 0; i < 100000L; i++) t += (unsigned char)H[i];
+  printf("%ld %ld %ld %ld %d\n", t, HI[0], HI[19999], *hp, (unsigned char)*pb); return 0; }
+"""
+OBJ_HUGE_B = r"""
+char A[40000], B[40000], H[100000L]; long HI[20000] = {11, [19999] = 22, [19000] = 33}; long *hp = &HI[19000];
+char *pb = &B[39999u];
+"""
+
+
+def object_tests(sgcc, run_mz, td, check):
+    src = {"a.h": OBJ_H, "oa.c": OBJ_A, "ob.c": OBJ_B, "ha.c": OBJ_HUGE_A, "hb.c": OBJ_HUGE_B}
+    for n, t in src.items():
+        with open(os.path.join(td, n), "w", encoding="utf-8") as f:
+            f.write(t)
+
+    def cc(*a):
+        return subprocess.run([sgcc, *a], capture_output=True, text=True, cwd=td)
+
+    def run(name, exe, out, rc):
+        if run_mz:
+            r = subprocess.run([run_mz, os.path.join(td, exe)], capture_output=True, text=True, timeout=60)
+            check((r.returncode, r.stdout) == (rc, out), f"{name}: rc={r.returncode} out={r.stdout!r}")
+
+    for model in MODELS:
+        ext = "com" if model == "tiny" else "exe"
+        for opt in ("-O0", "-Os"):
+            if opt == "-O0" and model in ("tiny", "small", "compact"):
+                continue  # 近いコードの 64KB に近いので -Os だけ
+            m = ["--target=x86", f"--model={model}", opt]
+            for s in ("oa", "ob"):
+                r = cc(*m, "-c", s + ".c", "-o", s + ".o")
+                check(r.returncode == 0, f"-c {model} {opt} {s}: {r.stderr.strip()}")
+            r = cc("oa.o", "ob.o", "-o", "o." + ext)
+            check(r.returncode == 0, f"link {model} {opt}: {r.stderr.strip()}")
+            if r.returncode == 0:
+                run(f"objects {model} {opt}", "o." + ext, OBJ_OUT, 3)
+            r = cc(*m, "oa.c", "ob.o", "-o", "m." + ext)
+            check(r.returncode == 0, f".c + .o {model} {opt}: {r.stderr.strip()}")
+            r = cc(*m, "oa.c", "ob.c", "-o", "m." + ext)
+            check(r.returncode == 0, f"two .c files {model} {opt}: {r.stderr.strip()}")
+            if r.returncode == 0:
+                run(f"two .c files {model} {opt}", "m." + ext, OBJ_OUT, 3)
+    for s in ("ha", "hb"):
+        r = cc("--target=x86-exe", "--model=huge", "-c", s + ".c", "-o", s + ".o")
+        check(r.returncode == 0, f"-c huge {s}: {r.stderr.strip()}")
+    r = cc("ha.o", "hb.o", "-o", "h.exe")
+    check(r.returncode == 0, f"link huge objects: {r.stderr.strip()}")
+    if r.returncode == 0:
+        run("huge objects", "h.exe", "9715680 11 22 33 156\n", 0)
+    cc("--target=x86-exe", "-c", "oa.c", "-o", "sa.o")
+    for what, objs, msg in (("mixed models", ["sa.o", "hb.o"], "mismatch"), ("no main", ["hb.o"], "main() is not defined"),
+                            ("duplicate", ["ha.o", "hb.o", "hb.o"], "duplicate symbol"), ("undefined", ["ha.o"], "undefined reference")):
+        r = cc(*objs, "-o", "x.exe")
+        check(r.returncode != 0 and msg in r.stderr, f"objects refused ({what}): {r.stderr.strip()!r}")
+    r = cc("--target=x86-ne", "-c", "oa.c", "-o", "x.o")
+    check(r.returncode != 0 and "does not support -c" in r.stderr, "x86-ne -c refused")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sgcc", required=True)
@@ -559,6 +678,26 @@ def main():
             check(r.returncode == 0, f"fpu {model} compile: {r.stderr.strip()}")
             if r.returncode == 0 and model != "tiny":
                 verify_mz_header(out_p, f"fpu-{model}", check)
+
+        # 9. -c とリンク
+        # 一部だけの初期化（残りを 0 で埋める memset の大きさは size_t の幅で渡す）
+        src_init = os.path.join(td, "init.c")
+        with open(src_init, "w") as f:
+            f.write("struct S { int x, y; long l; int a[3]; };\n"
+                    "struct S mk(int v) { struct S s = { v, 2, 70000L + v, { v, v * 2 } }; return s; }\n"
+                    "int main(void) { struct S a = mk(3), b = { 1 }; int z[40] = { 5 }, k = a.x;\n"
+                    "  return (k ? a : b).a[1] + (k ? b : a).y + (b = a).a[0] + z[0] + z[39] + (a.l == 70003L) + a.a[2]; }\n")
+        for model in MODELS:
+            tgt = "x86" if model == "tiny" else "x86-exe"
+            for opt in ("-O0", "-Os"):
+                out_p = os.path.join(td, "init" + (".com" if model == "tiny" else ".exe"))
+                r = subprocess.run([sgcc, f"--target={tgt}", f"--model={model}", opt, src_init, "-o", out_p], capture_output=True, text=True)
+                check(r.returncode == 0, f"partial init --model={model} {opt} builds {r.stderr.strip()[:120]}")
+                if r.returncode == 0 and run_mz:
+                    rr = subprocess.run([run_mz, out_p], capture_output=True, text=True, timeout=60)
+                    check(rr.returncode == 15, f"partial init --model={model} {opt} runs (rc={rr.returncode})")
+
+        object_tests(sgcc, run_mz, td, check)
 
         # 8. Unknown memory model rejected
         r_bad = subprocess.run([sgcc, "--target=x86", "--model=bogus", common_c,

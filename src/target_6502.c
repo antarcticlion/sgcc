@@ -3299,6 +3299,8 @@ static bool emit_object_6502(t6502_ctx_t *c, uint8_t **out_data,
             bind = g->is_static ? SGCC_ELFB_LOCAL : SGCC_ELFB_GLOBAL;
             type = SGCC_ELFT_OBJECT;
             csz = g->ty && g->ty->size > 0 ? (uint32_t)g->ty->size : 0u;
+        } else if (sgcc_is_shared_var(nm)) {
+            bind = SGCC_ELFB_WEAK; type = SGCC_ELFT_OBJECT;
         } else if (t6502_is_internal_sym(nm)) {
             bind = SGCC_ELFB_LOCAL;
             type = SGCC_ELFT_NOTYPE;

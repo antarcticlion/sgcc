@@ -913,7 +913,6 @@ static void emit_vm_native_function(tz80_ctx_t *c, sgcc_obj_t *fn,
     }
     free(is_target);
     if (c->diag->has_error) return;
-    if (is_target[0] && size == 0) { /* 起きない */ }
     // 末尾へ落ちたときもここで返す（通常は直前に RET がある）
     char epi[64];
     snprintf(epi, sizeof epi, ".__vmEpi%d", fi);

@@ -516,7 +516,7 @@ static int sgcc_main_impl(int argc, char **argv) {
             sgcc_errf("sgcc: unknown option '%s'\n", a);
             return 1;
         } else {
-            in_path = a;
+            if (!in_path) in_path = a; // 先頭。2 つ目からは in_paths で読む
             if (n_in_paths < 64) in_paths[n_in_paths++] = a;
             else { sgcc_errf("sgcc: too many input files\n"); return 1; }
         }
@@ -615,7 +615,7 @@ static int sgcc_main_impl(int argc, char **argv) {
 
     const sgcc_target_t *raw_tgt = opts.target_name ? sgcc_target_find(opts.target_name) : NULL;
     bool is_cray1 = (raw_tgt == &g_sgcc_target_cray1);
-    bool is_x86_exe_req = false;
+    bool is_x86_ne_req = false;
     if (raw_tgt && sgcc_target_is_x86(raw_tgt)) {
         sgcc_diag_t xdiag = {0};
         const sgcc_target_t *xtgt = sgcc_x86_select_target(raw_tgt, &opts, &xdiag);
@@ -623,8 +623,8 @@ static int sgcc_main_impl(int argc, char **argv) {
             sgcc_errf("sgcc: %s\n", xdiag.msg);
             return 1;
         }
-        is_x86_exe_req = sgcc_target_is_x86_exe(xtgt);
-        if (is_x86_exe_req) {
+        is_x86_ne_req = sgcc_target_is_x86_ne(xtgt);
+        if (sgcc_target_is_x86_exe(xtgt)) {
             if (opts.linker_script) {
                 sgcc_errf("sgcc: x86-exe target does not support -T linker script\n");
                 return 1;
@@ -637,13 +637,13 @@ static int sgcc_main_impl(int argc, char **argv) {
                 sgcc_errf("sgcc: x86-exe target does not support --disasm-out (use sgcc --disasm on .exe)\n");
                 return 1;
             }
-            if (opts.emit_object) {
-                sgcc_errf("sgcc: x86-exe target does not support -c ELF object output\n");
+            if (opts.emit_object && is_x86_ne_req) {
+                sgcc_errf("sgcc: x86-ne target does not support -c ELF object output\n");
                 return 1;
             }
-            for (int k = 0; k < n_in_paths; k++) {
+            for (int k = 0; is_x86_ne_req && k < n_in_paths; k++) {
                 if (sgcc_elf_is_elf_file(in_paths[k])) {
-                    sgcc_errf("sgcc: x86-exe target does not support ELF object input '%s'\n", in_paths[k]);
+                    sgcc_errf("sgcc: x86-ne target does not support ELF object input '%s'\n", in_paths[k]);
                     return 1;
                 }
             }
@@ -677,7 +677,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         }
     }
 
-    bool object_flow = !is_cray1 && !is_x86_exe_req && !is_i386_direct &&
+    bool object_flow = !is_cray1 && !is_x86_ne_req && !is_i386_direct &&
                        (opts.emit_object || n_in_paths > 1 || opts.map_path || opts.disasm_out);
     if (!object_flow && opts.linker_script && !opts.emit_asm_only &&
         (raw_tgt == &g_sgcc_target_hitac10 || raw_tgt == &g_sgcc_target_i386 ||
@@ -771,7 +771,10 @@ static int sgcc_main_impl(int argc, char **argv) {
                             eopts.fpu_name = (f == 0) ? "none" : (f >= 6u ? "686" : (f == 5u ? "586" : (f == 4u ? "486" : "387")));
                         }
                     } else {
-                        tn = "x86";
+                        static const char *const k_models[8] = {"tiny", "small", "compact", "medium", "large", "huge"};
+                        const char *const mn = k_models[SGCC_ELF_X86_MODEL(pf)];
+                        tn = SGCC_ELF_X86_MODEL(pf) ? "x86-exe" : "x86";
+                        if (!opts.model_name) eopts.model_name = mn;
                         if (!opts.cpu_name) {
                             unsigned c = pf & 0xFFu;
                             eopts.cpu_name = c == 0 ? "8086" : (c == 1 ? "186" : (c == 2 ? "286" :
@@ -824,6 +827,15 @@ static int sgcc_main_impl(int argc, char **argv) {
             otgt = sgcc_target_find(opts.target_name);
             if (!otgt) {
                 sgcc_errf("sgcc: unknown target '%s'\n", opts.target_name ? opts.target_name : "");
+                return 1;
+            }
+            eopts.target_name = otgt->name;
+        }
+        if (sgcc_target_is_x86(otgt)) { // --model でターゲットを選び直す
+            sgcc_diag_t xd = {0};
+            otgt = sgcc_x86_select_target(otgt, &eopts, &xd);
+            if (!otgt) {
+                sgcc_errf("sgcc: %s\n", xd.msg);
                 return 1;
             }
             eopts.target_name = otgt->name;
@@ -902,8 +914,10 @@ static int sgcc_main_impl(int argc, char **argv) {
     }
 
     sgcc_parse_set_hw_fp(sgcc_target_is_x86_64(tgt) || sgcc_x86_has_fpu(tgt, &opts) || sgcc_i386_has_fpu(tgt, &opts));
+    char *const split = n_in_paths > 1 ? sgcc_split_statics(tok, pp_src, 0) : NULL;
     sgcc_unit_t *unit = sgcc_parse(tok, in_path, tgt, &diag);
     sgcc_free_tokens(tok);
+    free(split);
     free(pp_src);
     if (!unit) {
         sgcc_errf("sgcc: %s\n", diag.msg);
@@ -916,7 +930,7 @@ static int sgcc_main_impl(int argc, char **argv) {
             char *extra_pp = sgcc_preprocess_file(in_paths[k], &opts, tgt, &diag);
             if (!extra_pp) break;
             sgcc_fold_ucn(extra_pp);
-            sgcc_parse_add_program_source(unit, extra_pp, in_paths[k], &opts, &diag);
+            sgcc_parse_add_user_source(unit, extra_pp, in_paths[k], k, &diag);
             free(extra_pp);
         }
     }
@@ -925,7 +939,7 @@ static int sgcc_main_impl(int argc, char **argv) {
             char *extra_pp = sgcc_preprocess_file(in_paths[k], &opts, tgt, &diag);
             if (!extra_pp) break;
             sgcc_fold_ucn(extra_pp);
-            sgcc_parse_add_program_source(unit, extra_pp, in_paths[k], &opts, &diag);
+            sgcc_parse_add_user_source(unit, extra_pp, in_paths[k], k, &diag);
             free(extra_pp);
         }
         if (!diag.has_error && !opts.emit_asm_only) {

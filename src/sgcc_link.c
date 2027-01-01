@@ -5210,6 +5210,41 @@ static bool el_m68k_human_cpm(elink_ctx_t *L, const char *out_path, bool human) 
     }
 }
 
+// 飛び先の表の何本目か（無ければ -1）
+static int el_os9_far_index(const uint32_t *to, int n, uint32_t target) {
+    for (int i = 0; i < n; i++)
+        if (to[i] == target) return i;
+    return -1;
+}
+
+// コードの置き場所が決まったところで、16 ビットの PC 相対で届かない先を重なりなく集める
+static bool el_os9_far_targets(elink_ctx_t *L, uint32_t **out, int *nout) {
+    int cap = 0;
+    for (int oi = 0; oi < L->nobjs; oi++) {
+        const sgcc_elf_obj_t *o = L->objs[oi];
+        for (int ri = 0; o && ri < o->nrel; ri++) {
+            const int rsec = o->rels[ri].sec;
+            if (o->rels[ri].type != 5u || rsec < 0 || rsec >= o->nsec || !(o->secs[rsec].flags & 2u)) continue;
+            const int li = L->secmap[oi][rsec];
+            uint32_t v = 0;
+            bool is_code = false, is_func = false;
+            if (li < 0 || !L->secs[li].is_exec ||
+                !el_resolve_sym(L, oi, o->rels[ri].sym, &v, &is_code, &is_func, NULL) || !is_code) continue;
+            v += (uint32_t)o->rels[ri].addend;
+            const int64_t d = (int64_t)v - (int64_t)(L->secs[li].vma + o->rels[ri].off);
+            if ((d >= -32768 && d <= 32767) || el_os9_far_index(*out, *nout, v) >= 0) continue;
+            if (*nout >= cap) {
+                cap = cap ? cap * 2 : 64;
+                uint32_t *na = (uint32_t *)realloc(*out, (size_t)cap * sizeof *na);
+                if (!na) { el_err(L, "68000: out of memory"); return false; }
+                *out = na;
+            }
+            (*out)[(*nout)++] = v;
+        }
+    }
+    return true;
+}
+
 static bool el_m68k_os9(elink_ctx_t *L, const char *out_path) {
     if (L->script) {
         el_err(L, "68000: linker script (-T) is only available for flat images");
@@ -5269,6 +5304,13 @@ static bool el_m68k_os9(elink_ctx_t *L, const char *out_path) {
         L->chunks[data_idx[k]].vma = L->chunks[data_idx[k]].lma = (uint32_t)v;
         data_cur = v + s->size;
     }
+    // 16 ビットの PC 相対で届かない先を集め、初期化データのあとに飛び先の表の場所を取る
+    uint32_t *far_to = NULL;
+    int nfar = 0;
+    if (ok) ok = el_collect_globals(L) && el_os9_far_targets(L, &far_to, &nfar);
+    const uint32_t far_tab = ((uint32_t)data_cur + 1u) & ~1u;
+    if (nfar > 0) data_cur = (uint64_t)far_tab + (uint64_t)nfar * SGCC_M68K_FAR_SIZE;
+    if (ok && data_cur > 0x10000u) { el_err(L, "68000: OS-9 data area is over 64 KB"); ok = false; }
     uint32_t data_loaded_len = (uint32_t)data_cur;
     uint32_t bss_start_off = (data_loaded_len + 3u) & ~3u;
     uint32_t bss_cur = bss_start_off;
@@ -5285,20 +5327,26 @@ static bool el_m68k_os9(elink_ctx_t *L, const char *out_path) {
     uint32_t data_total = (bss_cur + 3u) & ~3u;
     uint32_t data_block_len = data_loaded_len > 0 ? bss_start_off : 0u;
     free(code_idx); free(data_idx); free(bss_idx);
-    if (!ok) return false;
+    if (!ok) { free(far_to); return false; }
     if (data_total > 0x10000u) {
         el_err(L, "68000: OS-9 data area is over 64 KB");
+        free(far_to);
         return false;
     }
-    if (!el_collect_globals(L)) return false;
+    for (int i = 0; i < L->ngsyms; i++) { // 集めたときは .bss の場所が決まっていなかった
+        elink_sym_t *e = &L->gsyms[i];
+        if (e->sec_idx >= 0 && L->secs[e->sec_idx].is_bss) e->value += L->secs[e->sec_idx].vma;
+    }
     if (!el_add_xsym(L, "__bss_start", bss_start_off, false, false) ||
-        !el_add_xsym(L, "__bss_end", bss_cur, false, false))
+        !el_add_xsym(L, "__bss_end", bss_cur, false, false)) {
+        free(far_to);
         return false;
+    }
     uint32_t code_len = (uint32_t)code_cur;
     uint8_t *code = (uint8_t *)calloc(1, code_len > 0 ? code_len : 1);
     uint8_t *data = (uint8_t *)calloc(1, data_block_len > 0 ? data_block_len : 1);
     if (!code || !data) {
-        el_err(L, "68000: out of memory"); free(code); free(data); return false;
+        el_err(L, "68000: out of memory"); free(far_to); free(code); free(data); return false;
     }
     for (int i = 0; i < L->nsec; i++) {
         elink_sec_t *s = &L->secs[i];
@@ -5325,11 +5373,21 @@ static bool el_m68k_os9(elink_ctx_t *L, const char *out_path) {
     uint32_t entry = 0;
     if (!el_find_sym_value(L, "__start", &entry, startup_idx)) {
         el_err(L, "68000: startup symbol '__start' is not defined");
-        free(code); free(data); return false;
+        free(far_to); free(code); free(data); return false;
     }
-    int nrc = 0, caprc = 0, nrd = 0, caprd = 0;
+    int nrc = 0, caprc = nfar, nrd = 0, caprd = 0;
     uint32_t *ref_code = NULL, *ref_data = NULL;
     bool rok = true;
+    if (nfar > 0) {
+        ref_code = (uint32_t *)malloc((size_t)nfar * sizeof *ref_code);
+        if (!ref_code) { el_err(L, "68000: out of memory"); rok = false; }
+        for (int k = 0; k < nfar && rok; k++) {
+            uint32_t at = far_tab + (uint32_t)k * SGCC_M68K_FAR_SIZE;
+            wr16be_at(data + at, 0x4EF9u); // JMP 絶対番地
+            wr32be_at(data + at + 2u, code_file_off + far_to[k]);
+            ref_code[nrc++] = at + 2u;
+        }
+    }
     for (int oi = 0; oi < L->nobjs && rok; oi++) {
         sgcc_elf_obj_t *o = L->objs[oi];
         if (!o) continue;
@@ -5359,6 +5417,15 @@ static bool el_m68k_os9(elink_ctx_t *L, const char *out_path) {
                     el_err(L, "68000: PC-relative reference to data '%s'", en); rok = false; break;
                 }
                 int64_t d = (int64_t)sval + o->rels[ri].addend - (int64_t)P;
+                const int k = el_os9_far_index(far_to, nfar, sval + (uint32_t)o->rels[ri].addend);
+                if (k >= 0 && P >= 2u && P + 2u <= code_len && (d < -32768 || d > 32767)) {
+                    const uint16_t op = sgcc_m68k_far_op((uint16_t)((code[P - 2u] << 8) | code[P - 1u]));
+                    if (op) {
+                        wr16be_at(code + P - 2u, op);
+                        wr16be_at(code + P, sgcc_m68k_far_disp(far_tab, k, op));
+                        continue;
+                    }
+                }
                 if (P + 2u > code_len || d < -32768 || d > 32767) {
                     el_err(L, "68000: OS-9 PC-relative branch out of range (%s)", en); rok = false; break;
                 }
@@ -5427,6 +5494,7 @@ static bool el_m68k_os9(elink_ctx_t *L, const char *out_path) {
         for (int i = 1; i < nrd; i++) if (ref_data[i] != ref_data[w - 1]) ref_data[w++] = ref_data[i];
         nrd = w;
     }
+    free(far_to);
     if (!rok) { free(code); free(data); free(ref_code); free(ref_data); return false; }
     se_buf_t mod = {0};
     for (unsigned i = 0; i < 0x48u; i++) se_buf_byte(&mod, 0);
@@ -6654,7 +6722,331 @@ static bool el_link_6809(elink_ctx_t *L, const char *out_path) {
     return os9 ? el_m09_os9(L, out_path) : el_m09_flat(L, out_path);
 }
 
+// ---- 16 ビット DOS の .EXE（small / compact / medium / large / huge）----
+// 節の vma はセグメントの中の位置、lma はセグメント（読み込み先から数えたパラグラフ）
+#define XE_SEG_MAX 0xFFF0u
+typedef struct {
+    elink_ctx_t *L;
+    uint8_t *img;
+    uint32_t img_len, img_cap;
+    uint8_t *rel; // MZ の再配置表（4 バイトずつ）
+    uint32_t nrel, rel_cap;
+    bool far_code, far_data, huge, medium;
+    uint32_t dgroup; // DGROUP のパラグラフ
+    int rt;          // 残した実行時の節（-1 は無し）
+    uint32_t *thk;   // medium: CSEG0 に置く中継の行き先（節 << 16 | 位置）
+    uint32_t nthk, thk_at;
+} el_xe_t;
+typedef struct {
+    uint32_t para, off;
+    int sec; // コードの節。ほかは -1
+} el_xe_sym_t;
+
+static bool el_xe_room(uint8_t **p, uint32_t *cap, uint32_t need) {
+    if (need <= *cap) return true;
+    uint32_t nc = *cap ? *cap : 4096u;
+    while (nc < need) nc *= 2u;
+    uint8_t *const np = (uint8_t *)realloc(*p, nc);
+    if (!np) return false;
+    memset(np + *cap, 0, nc - *cap);
+    *p = np;
+    *cap = nc;
+    return true;
+}
+static bool el_xe_sym(const el_xe_t *x, int oi, uint32_t si, el_xe_sym_t *r, const char **en) {
+    elink_ctx_t *const L = x->L;
+    const sgcc_elf_obj_t *const o = L->objs[oi];
+    r->sec = -1;
+    *en = "?";
+    if (si == 0 || si >= (uint32_t)o->nsym) return false;
+    *en = o->syms[si].name ? o->syms[si].name : "?";
+    int li = -1;
+    uint32_t v = o->syms[si].value;
+    const bool local = o->syms[si].bind == SGCC_ELFB_LOCAL;
+    const uint16_t sh = o->syms[si].shndx;
+    if (local && sh >= 1 && sh < (uint16_t)o->nsec) li = L->secmap[oi][sh];
+    // 実行時の関数は、どれかのファイルが自分で定義していればそちらを使う
+    if (!local || (li >= 0 && strcmp(L->secs[li].orig_name, SGCC_ELF_X86_RT_SEC) == 0)) {
+        const elink_sym_t *const e = el_find_sym(L->gsyms, L->ngsyms, *en);
+        if (e && e->defined && e->sec_idx >= 0) {
+            li = e->sec_idx;
+            v = e->value - L->secs[li].vma;
+        } else if (!local) {
+            const elink_sym_t *const k = el_find_sym(L->xsyms, L->nxsyms, *en);
+            if (!k) return false;
+            r->para = k->value >> 16;
+            r->off = k->value & 0xFFFFu;
+            return true;
+        }
+    }
+    if (li < 0) return false;
+    r->para = L->secs[li].lma;
+    r->off = L->secs[li].vma + v;
+    if (L->secs[li].is_exec) r->sec = li;
+    return true;
+}
+// 節をセグメントへ詰める。入らなければ次のセグメント（split のとき）
+static bool el_xe_pack(el_xe_t *x, int i, bool split, uint32_t *base, uint32_t *off, uint32_t *end,
+                       const char *what) {
+    elink_sec_t *const s = &x->L->secs[i];
+    uint32_t at = (*off + 1u) & ~1u;
+    if (at + s->size > XE_SEG_MAX && split && at > 0u) {
+        *base = *end;
+        at = 0;
+    }
+    if (at + s->size > XE_SEG_MAX && !(x->huge && split && at == 0u)) {
+        el_err(x->L, "x86: %s is over 64KB (%lu bytes at '%s')", what, (unsigned long)at + s->size, s->owner);
+        return false;
+    }
+    s->vma = at;
+    s->lma = *base;
+    *off = at + s->size;
+    *end = *base + ((*off + 15u) >> 4);
+    if (*off > XE_SEG_MAX) { // 64KB を越える物の後ろには続けない
+        *base = *end;
+        *off = 0;
+    }
+    return true;
+}
+static int el_xe_thunk(el_xe_t *x, const el_xe_sym_t *r, bool add) {
+    const uint32_t key = ((uint32_t)r->sec << 16) | (r->off - x->L->secs[r->sec].vma);
+    for (uint32_t i = 0; i < x->nthk; i++)
+        if (x->thk[i] == key) return (int)i;
+    if (!add) return -1;
+    uint32_t *const nt = (uint32_t *)realloc(x->thk, (x->nthk + 1u) * sizeof *nt);
+    if (!nt) return -1;
+    x->thk = nt;
+    x->thk[x->nthk] = key;
+    return (int)x->nthk++;
+}
+static bool el_xe_mzrel(el_xe_t *x, uint32_t para, uint32_t off) {
+    if (x->nrel >= 0xFFFFu || !el_xe_room(&x->rel, &x->rel_cap, (x->nrel + 1u) * 4u)) {
+        el_err(x->L, "x86: too many MZ relocations");
+        return false;
+    }
+    wr16le_at(x->rel + x->nrel * 4u, (uint16_t)(off & 15u));
+    wr16le_at(x->rel + x->nrel * 4u + 2u, (uint16_t)(para + (off >> 4)));
+    x->nrel++;
+    return true;
+}
+// 全部の再配置をたどる。find のときは medium の中継の要る関数を集めるだけ
+static bool el_xe_relocs(el_xe_t *x, bool find) {
+    elink_ctx_t *const L = x->L;
+    for (int oi = 0; oi < L->nobjs; oi++) {
+        sgcc_elf_obj_t *const o = L->objs[oi];
+        for (int ri = 0; o && ri < o->nrel; ri++) {
+            const int rs = o->rels[ri].sec;
+            const int li = (rs >= 0 && rs < o->nsec) ? L->secmap[oi][rs] : -1;
+            if (li < 0) { el_err(L, "x86: bad relocation target section"); return false; }
+            const elink_sec_t *const ts = &L->secs[li];
+            if (strcmp(ts->orig_name, SGCC_ELF_X86_RT_SEC) == 0 && li != x->rt) continue; // 省いた実行時
+            const uint32_t type = o->rels[ri].type, at = o->rels[ri].off;
+            const int32_t add = o->rels[ri].addend;
+            el_xe_sym_t r;
+            const char *en;
+            if (!el_xe_sym(x, oi, o->rels[ri].sym, &r, &en)) {
+                el_err(L, "x86: undefined reference to '%s'", en);
+                return false;
+            }
+            const bool thunk = x->medium && type == 20u && r.sec >= 0 && r.sec != x->rt;
+            if (find) {
+                if (thunk && el_xe_thunk(x, &r, true) < 0) { el_err(L, "x86: out of memory"); return false; }
+                continue;
+            }
+            const uint32_t need = type == SGCC_ELF_R_X86_LDFAR ? 5u : (type == SGCC_ELF_R_X86_FAR32 ? 4u : 2u);
+            if (ts->is_bss || (uint64_t)at + need > ts->size) {
+                el_err(L, "x86: internal fixup out of range");
+                return false;
+            }
+            uint8_t *const p = x->img + ts->lma * 16u + ts->vma + at;
+            switch (type) {
+            case 20u: // R_386_16
+                if (thunk) r.off = x->thk_at + 5u * (uint32_t)el_xe_thunk(x, &r, false);
+                wr16le_at(p, (uint16_t)(r.off + (uint32_t)add));
+                break;
+            case 21u: // R_386_PC16
+                if (r.para != ts->lma) {
+                    el_err(L, "x86: near call to '%s' in another segment", en);
+                    return false;
+                }
+                wr16le_at(p, (uint16_t)(r.off + (uint32_t)add - (ts->vma + at)));
+                break;
+            case SGCC_ELF_R_X86_SEG16:
+                wr16le_at(p, (uint16_t)r.para);
+                if (!el_xe_mzrel(x, ts->lma, ts->vma + at)) return false;
+                break;
+            case SGCC_ELF_R_X86_FAR32:
+            case SGCC_ELF_R_X86_LDFAR: {
+                const int32_t off = (int32_t)r.off + add;
+                if (add != 0 && (x->huge || off < 0 || off > 0xFFFF)) {
+                    const uint32_t lin = r.para * 16u + (uint32_t)off;
+                    r.para = lin >> 4;
+                    r.off = lin & 15u;
+                } else {
+                    r.off = (uint32_t)off;
+                }
+                const uint32_t sp = type == SGCC_ELF_R_X86_LDFAR ? 3u : 2u;
+                wr16le_at(p, (uint16_t)r.off);
+                wr16le_at(p + sp, (uint16_t)r.para);
+                if (!el_xe_mzrel(x, ts->lma, ts->vma + at + sp)) return false;
+                break;
+            }
+            default:
+                el_err(L, "x86: unknown relocation type %u", (unsigned)type);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+static bool el_xe_link(el_xe_t *x, const char *out_path) {
+    elink_ctx_t *const L = x->L;
+    const unsigned pw = x->far_data ? 4u : 2u;
+    int startup = -1, nstart = 0;
+    uint32_t base = 0, off = 0, end = 0;
+#define XE_RT(i) (strcmp(L->secs[i].orig_name, SGCC_ELF_X86_RT_SEC) == 0)
+#define XE_SYM(n, para, o) el_add_xsym(L, (n), ((uint32_t)(para) << 16) | (uint32_t)(o), false, false)
+    for (int i = 0; i < L->nsec; i++) {
+        if (L->secs[i].is_startup) { startup = i; nstart++; }
+        if (x->rt < 0 && XE_RT(i)) x->rt = i;
+    }
+    if (nstart != 1) {
+        el_err(L, "x86: %s", nstart == 0 ? "main() is not defined" : "main() is defined more than once");
+        return false;
+    }
+    // 番地はまだ 0 のまま、名前だけを集めて中継の数を決める
+    static const char *const names[] = {"__x86_dgroup", "__x86_cseg0", "__x86_bss_start", "__x86_bss_words", "__x86_ebss",
+                                        "__x86_ebss_paras", "__x86_heap_start", "__x86_heap_cur", "__x86_heap_end",
+                                        "__bss_end", "stdin", "stdout", "stderr", "errno", "_sgcc_sig_tbl"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (!XE_SYM(names[i], 0, 0)) return false;
+    if (!el_collect_globals(L) || !el_xe_relocs(x, true)) return false;
+
+    // コード: 起動・実行時・中継・残り
+    if (!el_xe_pack(x, startup, false, &base, &off, &end, "startup code")) return false;
+    if (x->rt >= 0 && !el_xe_pack(x, x->rt, false, &base, &off, &end, "runtime code")) return false;
+    x->thk_at = off;
+    off += x->nthk * 5u;
+    end = (off + 15u) >> 4;
+    for (int i = 0; i < L->nsec; i++) {
+        if (!L->secs[i].is_exec || i == startup || i == x->rt) continue;
+        if (XE_RT(i)) {
+            L->secs[i].vma = L->secs[x->rt].vma;
+            continue;
+        }
+        if (!el_xe_pack(x, i, x->far_code, &base, &off, &end, "code segment")) return false;
+    }
+    // データ: DGROUP の先頭 16 バイトは NULL のために空ける。far の組み込み変数もここ
+    x->dgroup = base = end;
+    off = 16u;
+    const uint32_t biv = off;
+    if (x->far_data) off += 82u;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < L->nsec; i++) {
+            const elink_sec_t *const s = &L->secs[i];
+            if (s->is_exec || s->is_bss || (strcmp(s->orig_name, SGCC_ELF_X86_FP_SEC) == 0) != (pass == 0)) continue;
+            if (!el_xe_pack(x, i, pass == 1 && x->far_data, &base, &off, &end, "data segment")) return false;
+        }
+    }
+    if (((off + 15u) >> 4) + base > end) end = base + ((off + 15u) >> 4);
+    const uint32_t img_end = end;
+    uint32_t sp = 0xFFFEu, ss = x->dgroup, minalloc, bi = biv;
+    const uint32_t ebss = end;
+    if (x->far_data) {
+        base = end;
+        off = 0;
+    }
+    const uint32_t bss0 = (off + 1u) & ~1u;
+    for (int i = 0; i < L->nsec; i++)
+        if (L->secs[i].is_bss && !el_xe_pack(x, i, x->far_data, &base, &off, &end, "data + bss segment")) return false;
+    if (x->far_data) {
+        if (end + 0x0900u > 0x9000u) {
+            el_err(L, "x86: image + BSS exceeds DOS conventional memory (%lu KB)", (unsigned long)(end / 64u));
+            return false;
+        }
+        ss = end; // .bss の後ろに専用の 32KB
+        sp = 0x8000u;
+        minalloc = (end + 0x0800u - img_end) + 0x0100u;
+        if (!XE_SYM("__x86_heap_start", end + 0x0800u, 0) || !XE_SYM("__x86_ebss", ebss, 0) ||
+            !XE_SYM("__x86_ebss_paras", 0, end - ebss) || !XE_SYM("__x86_heap_cur", x->dgroup, biv + 78u) ||
+            !XE_SYM("__x86_heap_end", x->dgroup, biv + 80u) || !XE_SYM("__bss_end", x->dgroup, biv + 82u))
+            return false;
+    } else {
+        bi = (off + 1u) & ~1u;
+        off = bi + 40u;
+        if (off >= 0xF000u) {
+            el_err(L, "x86: data + bss is over the 64KB data segment (%lu bytes)", (unsigned long)off);
+            return false;
+        }
+        minalloc = 0x1000u - (img_end - x->dgroup);
+        if (!XE_SYM("__x86_bss_start", 0, bss0) || !XE_SYM("__x86_bss_words", 0, (off - bss0) / 2u) ||
+            !XE_SYM("__bss_end", x->dgroup, off))
+            return false;
+    }
+    if (!XE_SYM("__x86_dgroup", x->dgroup, 0) || !XE_SYM("stdin", x->dgroup, bi) || !XE_SYM("stdout", x->dgroup, bi + pw) ||
+        !XE_SYM("stderr", x->dgroup, bi + 2u * pw) || !XE_SYM("errno", x->dgroup, bi + 3u * pw) ||
+        !XE_SYM("_sgcc_sig_tbl", x->dgroup, bi + 3u * pw + 2u))
+        return false;
+    // 位置が決まったので、記号の表を作り直す
+    for (int i = 0; i < L->ngsyms; i++) free(L->gsyms[i].name);
+    L->ngsyms = 0;
+    if (!el_collect_globals(L)) return false;
+
+    x->img_len = img_end * 16u;
+    if (!el_xe_room(&x->img, &x->img_cap, x->img_len)) { el_err(L, "x86: out of memory"); return false; }
+    for (int i = 0; i < L->nsec; i++) {
+        const elink_sec_t *const s = &L->secs[i];
+        if (!s->is_bss && s->data && !(XE_RT(i) && i != x->rt)) memcpy(x->img + s->lma * 16u + s->vma, s->data, s->size);
+    }
+    for (uint32_t i = 0; i < x->nthk; i++) { // JMP FAR 行き先
+        const elink_sec_t *const s = &L->secs[x->thk[i] >> 16];
+        const uint32_t at = x->thk_at + 5u * i;
+        x->img[at] = 0xEAu;
+        wr16le_at(x->img + at + 1u, (uint16_t)(s->vma + (x->thk[i] & 0xFFFFu)));
+        wr16le_at(x->img + at + 3u, (uint16_t)s->lma);
+        if (!el_xe_mzrel(x, 0, at + 3u)) return false;
+    }
+    if (!el_xe_relocs(x, false)) return false;
+#undef XE_RT
+#undef XE_SYM
+
+    const uint32_t hl = (28u + x->nrel * 4u + 15u) & ~15u, total = hl + x->img_len;
+    uint8_t h[28] = {'M', 'Z'};
+    const struct { uint8_t at; uint32_t v; } f[] = {{2, total % 512u}, {4, (total + 511u) / 512u}, {6, x->nrel},
+                                                     {8, hl >> 4}, {10, minalloc}, {12, 0xFFFFu}, {14, ss}, {16, sp}, {24, 28u}};
+    for (size_t i = 0; i < sizeof f / sizeof f[0]; i++) wr16le_at(h + f[i].at, (uint16_t)f[i].v);
+    static const uint8_t pad[16] = {0};
+    FILE *const fp = fopen(out_path, "wb");
+    if (!fp) { el_err(L, "x86: cannot open output file for writing"); return false; }
+    bool ok = fwrite(h, 1, sizeof h, fp) == sizeof h;
+    ok = ok && (x->nrel == 0 || fwrite(x->rel, 4, x->nrel, fp) == x->nrel);
+    ok = ok && fwrite(pad, 1, hl - 28u - x->nrel * 4u, fp) == hl - 28u - x->nrel * 4u;
+    ok = ok && fwrite(x->img, 1, x->img_len, fp) == x->img_len;
+    ok = (fclose(fp) == 0) && ok;
+    if (!ok) el_err(L, "x86: cannot write output file");
+    return ok;
+}
+static bool el_link_x86_exe(elink_ctx_t *L, const char *out_path) {
+    const uint32_t model = L->objs[0] ? SGCC_ELF_X86_MODEL(L->objs[0]->flags) : 0u;
+    if (L->opts && (L->opts->linker_script || L->opts->map_path || L->opts->disasm_out)) {
+        el_err(L, "x86-exe target does not support -T, -Map or --disasm-out");
+        return false;
+    }
+    if (model < 1u || model > 5u) {
+        el_err(L, "x86: input object was not compiled for an .EXE memory model");
+        return false;
+    }
+    el_xe_t x = {.L = L, .rt = -1, .medium = (model == 3u), .far_code = (model >= 3u),
+                 .far_data = (model == 2u || model >= 4u), .huge = (model == 5u)};
+    const bool ok = el_xe_link(&x, out_path);
+    free(x.img);
+    free(x.rel);
+    free(x.thk);
+    return ok;
+}
+
 static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
+    if (strcmp(L->target_name, "x86-exe") == 0) return el_link_x86_exe(L, out_path);
     if (sgcc_target_is_x86_64(L->tgt)) return el_link_x86_64(L, out_path);
     if (sgcc_name_is_6809(L->target_name)) return el_link_6809(L, out_path);
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
@@ -6801,6 +7193,9 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
         if (type == 2) return "R_386_PC32";
         if (type == 20) return "R_386_16";
         if (type == 21) return "R_386_PC16";
+        if (type == SGCC_ELF_R_X86_SEG16) return "R_SGCC_SEG16";
+        if (type == SGCC_ELF_R_X86_FAR32) return "R_SGCC_FAR32";
+        if (type == SGCC_ELF_R_X86_LDFAR) return "R_SGCC_LDFAR";
     } else if (machine == SGCC_ELF_MACHINE_X86_64) {
         if (type == 1) return "R_X86_64_64";
         if (type == 2) return "R_X86_64_PC32";

@@ -153,7 +153,7 @@
   追加した。別名は `docs/notes/sgcc_68000.md` を参照。`-T` はフラット専用。
 - ランタイムの文字出力・終了は、フラットは `TRAP #15`、Human68k は F-line、CP/M-68K は
   `TRAP #2`、OS-9 は `TRAP #0` に分ける。局所変数のフレームポインタは全形式で `A5`。
-- OS-9 は位置独立コード（PC 相対の呼び出し/分岐 ±32KB、`d16(A6)` のデータ参照 64KB まで）、
+- OS-9 は位置独立コード（PC 相対の呼び出し/分岐 ±32KB（届かない先はデータ領域の飛び先の表を通す）、`d16(A6)` のデータ参照 64KB まで）、
   `M$IData` と 2 本の `M$IRef` 表、4AFC ヘッダのパリティと CRC を出す。
 - 共通ベンチマーク `apps/crossbench/crossbench.c`（テキスト）と
   `apps/crossbench/crossbench_gfx.c`（グラフィック、sgnano 専用）を追加。sgcc の

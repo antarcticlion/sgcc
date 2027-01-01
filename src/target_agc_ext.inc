@@ -694,7 +694,8 @@ static bool x_builtin_call(agc_cg_t *c, const sgcc_node_t *n, const char *fn) {
         int na = 0;
         for (const sgcc_node_t *a = n->args; a; a = a->next) na++;
         if (na < k_fns[i].min_args) return false;
-        (void)x_eval_args(c, n, NULL, k_fns[i].sig);
+        sgcc_node_t t[3];
+        (void)x_eval_args(c, memset_as_uchar(n, fn, t), NULL, k_fns[i].sig);
         x_tc(c, k_fns[i].id);
         return true;
     }
