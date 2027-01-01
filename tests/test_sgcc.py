@@ -121,7 +121,9 @@ def main():
         r = subprocess.run([exe, "--list-targets"], capture_output=True, text=True)
         check(r.returncode == 0 and "m33-sgx" in r.stdout, "--list-targets shows m33-sgx")
         r = subprocess.run([exe, "--version"], capture_output=True, text=True)
-        check(r.returncode == 0 and "sgcc" in r.stdout, "--version")
+        with open(os.path.join(REPO, "CMakeLists.txt"), encoding="utf-8") as f:
+            ver = re.search(r"project\(sgcc VERSION (\S+)", f.read()).group(1)
+        check(r.returncode == 0 and r.stdout.startswith(f"sgcc {ver} "), "--version matches CMakeLists.txt")
 
         # 2. 不明ターゲット拒否
         src_min = os.path.join(td, "min.c")

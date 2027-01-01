@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(sgcc VERSION 0.1.0 LANGUAGES C)
+project(sgcc VERSION 0.8.0 LANGUAGES C)
 
 option(SGCC_BUILD_SGX "Build sgcc.sgx for sgnano (RP2350B / ARM Cortex-M33)" OFF)
 option(SGCC_BUILD_TESTS "Build and register host unit tests" ON)
