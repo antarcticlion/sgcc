@@ -136,6 +136,7 @@ static bool decode_modrm32(const ucontext_t *uc, const uint8_t *code, uint32_t *
     return true;
 }
 
+#include "amd3dnow_emu.h"
 #include "ia32_vendor_emu.h"
 
 static void amd3dnow_sigill(int sig, siginfo_t *si, void *uctx) {
@@ -173,139 +174,8 @@ static void amd3dnow_sigill(int sig, siginfo_t *si, void *uctx) {
         if (is_mem) memcpy(&src64, (const void *)(uintptr_t)addr, 8);
         else        src64 = fpregs_get_mm(fp, rm);
 
-        float df[2], sf[2], rf[2];
-        int32_t di[2], si32[2], ri[2];
-        uint32_t ru[2];
-        memcpy(df, &dst64, 8); memcpy(sf, &src64, 8);
-        memcpy(di, &dst64, 8); memcpy(si32, &src64, 8);
         uint64_t res64 = dst64;
-        bool handled = true;
-
-        switch (suf) {
-        case 0x0C: // PI2FW
-            rf[0] = (float)(int16_t)(si32[0] & 0xFFFF);
-            rf[1] = (float)(int16_t)(si32[1] & 0xFFFF);
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x0D: // PI2FD
-            rf[0] = (float)si32[0];
-            rf[1] = (float)si32[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x1C: // PF2IW
-            for (int i = 0; i < 2; i++) {
-                float v = sf[i];
-                if (v >= 32767.0f) ri[i] = 32767;
-                else if (v <= -32768.0f) ri[i] = -32768;
-                else ri[i] = (int32_t)(int16_t)v;
-            }
-            memcpy(&res64, ri, 8);
-            break;
-        case 0x1D: // PF2ID
-            for (int i = 0; i < 2; i++) {
-                float v = sf[i];
-                if (v >= 2147483648.0f) ri[i] = 0x7FFFFFFF;
-                else if (v <= -2147483648.0f) ri[i] = (int32_t)0x80000000u;
-                else ri[i] = (int32_t)v;
-            }
-            memcpy(&res64, ri, 8);
-            break;
-        case 0x8A: // PFNACC
-            rf[0] = df[0] - df[1]; rf[1] = sf[0] - sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x8E: // PFPNACC
-            rf[0] = df[0] - df[1]; rf[1] = sf[0] + sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x90: // PFCMPGE
-            ru[0] = (df[0] >= sf[0]) ? 0xFFFFFFFFu : 0u;
-            ru[1] = (df[1] >= sf[1]) ? 0xFFFFFFFFu : 0u;
-            memcpy(&res64, ru, 8);
-            break;
-        case 0x94: // PFMIN
-            rf[0] = (df[0] < sf[0]) ? df[0] : sf[0];
-            rf[1] = (df[1] < sf[1]) ? df[1] : sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x96: // PFRCP
-            rf[0] = rf[1] = 1.0f / sf[0];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x97: // PFRSQRT
-            rf[0] = rf[1] = 1.0f / sqrtf(sf[0] < 0.0f ? -sf[0] : sf[0]);
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x9A: // PFSUB
-            rf[0] = df[0] - sf[0]; rf[1] = df[1] - sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0x9E: // PFADD
-            rf[0] = df[0] + sf[0]; rf[1] = df[1] + sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xA0: // PFCMPGT
-            ru[0] = (df[0] > sf[0]) ? 0xFFFFFFFFu : 0u;
-            ru[1] = (df[1] > sf[1]) ? 0xFFFFFFFFu : 0u;
-            memcpy(&res64, ru, 8);
-            break;
-        case 0xA4: // PFMAX
-            rf[0] = (df[0] > sf[0]) ? df[0] : sf[0];
-            rf[1] = (df[1] > sf[1]) ? df[1] : sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xA6: // PFRCPIT1
-            rf[0] = 2.0f - df[0] * sf[0]; rf[1] = 2.0f - df[1] * sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xA7: // PFRSQIT1
-            rf[0] = 0.5f * (3.0f - df[0] * sf[0]); rf[1] = 0.5f * (3.0f - df[1] * sf[1]);
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xAA: // PFSUBR
-            rf[0] = sf[0] - df[0]; rf[1] = sf[1] - df[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xAE: // PFACC
-            rf[0] = df[0] + df[1]; rf[1] = sf[0] + sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xB0: // PFCMPEQ
-            ru[0] = (df[0] == sf[0]) ? 0xFFFFFFFFu : 0u;
-            ru[1] = (df[1] == sf[1]) ? 0xFFFFFFFFu : 0u;
-            memcpy(&res64, ru, 8);
-            break;
-        case 0xB4: // PFMUL
-            rf[0] = df[0] * sf[0]; rf[1] = df[1] * sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xB6: // PFRCPIT2
-            rf[0] = df[0] * sf[0]; rf[1] = df[1] * sf[1];
-            memcpy(&res64, rf, 8);
-            break;
-        case 0xB7: { // PMULHRW
-            int16_t a[4], b[4], r[4];
-            memcpy(a, &dst64, 8); memcpy(b, &src64, 8);
-            for (int i = 0; i < 4; i++)
-                r[i] = (int16_t)(((int32_t)a[i] * (int32_t)b[i] + 0x8000) >> 16);
-            memcpy(&res64, r, 8);
-            break;
-        }
-        case 0xBB: // PSWAPD
-            ru[0] = (uint32_t)si32[1]; ru[1] = (uint32_t)si32[0];
-            memcpy(&res64, ru, 8);
-            break;
-        case 0xBF: { // PAVGUSB
-            uint8_t a[8], b[8], r[8];
-            memcpy(a, &dst64, 8); memcpy(b, &src64, 8);
-            for (int i = 0; i < 8; i++) r[i] = (uint8_t)(((unsigned)a[i] + (unsigned)b[i] + 1u) >> 1);
-            memcpy(&res64, r, 8);
-            break;
-        }
-        default:
-            handled = false;
-            break;
-        }
+        const bool handled = amd3dnow_op(suf, dst64, src64, &res64);
         if (handled) {
             fpregs_set_mm(fp, reg, res64);
             uc->uc_mcontext.gregs[REG_EIP] = (greg_t)(eip + pos);
@@ -520,7 +390,7 @@ static BOOL WAPI w32_GetClientRect(HWND hw, W32_RECT *r) {
 static int WAPI w32_FillRect(HDC hdc, const W32_RECT *r, HBRUSH br) { (void)hdc; (void)r; (void)br; return 1; }
 static int WAPI w32_DrawTextA(HDC hdc, const char *s, int n, W32_RECT *r, UINT fmt) {
     (void)hdc; (void)r; (void)fmt;
-    if (g_trace_api) printf("[USER32] DrawTextA(\"%.*s\")\n", n < 0 ? (int)strlen(s) : n, s ? s : "");
+    if (g_trace_api) printf("[USER32] DrawTextA(\"%.*s\")\n", n < 0 && s ? (int)strlen(s) : n, s ? s : "");
     return 16;
 }
 static HCURSOR WAPI w32_LoadCursorA(HINSTANCE hi, const char *nm) { (void)hi; (void)nm; return (HCURSOR)(uintptr_t)1; }

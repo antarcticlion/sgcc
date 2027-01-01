@@ -607,6 +607,8 @@ enum {
     SGX_CPU_68000 = 4,   // 68000（sgcc・OS-9/68K・CP/M-68K・Human68k .X）
     SGX_CPU_CRAY1 = 5,   // Cray-1（.cry）
     SGX_CPU_AGC = 6,     // Apollo AGC Block II（.agc）
+    SGX_CPU_S370 = 7,    // IBM System/370 Model 168（.370 / .ipl / .obj）
+    SGX_CPU_6809 = 8,    // MC6809（sgcc のフラットイメージ・OS-9/6809 モジュール）
 };
 typedef struct {
     char vendor[9], product[17];

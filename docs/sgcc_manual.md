@@ -84,8 +84,15 @@ sgcc hello.c -o A:/hello.sgx
 | `via-c3` / `-pe` / `-dos32` | `nehemiah`、`c3` | 同上（`<viapadlock.h>` 乱数・AES） | `.out` / `.exe` | `via-c3`（P6＋MMX＋SSE） |
 | `via-c7`、`via-nano` / `-pe` / `-dos32` | `c7`、`esther`、`nano`、`isaiah` | 同上（＋AES-CTR・SHA-1/256・`MONTMUL`） | `.out` / `.exe` | `via-c7`、`via-nano`（P6＋MMX＋SSE） |
 | `kaixian` / `-pe` / `-dos32` | `zhaoxin`、`kx5000`、`kx6000`、`kx7000` | 同上（`<zhaoxingmi.h>` SM2/SM3/SM4 など） | `.out` / `.exe` | `kaixian`（P6＋MMX＋SSE、32 ビット） |
+| `athlon` / `-pe` / `-dos32` | `k7`、`duron`、`thunderbird` | 同上（`<mm3dnow.h>` 3DNow!+ と MMX 拡張） | `.out` / `.exe` | `athlon`（P6＋MMX＋3DNow!+） |
+| `athlon-xp` / `-pe` / `-dos32` | `athlon-4`、`athlon-mp`、`geode-nx` | 同上（＋`<xmmintrin.h>`） | `.out` / `.exe` | `athlon-xp`（＋SSE） |
+| `pentium4` / `-pe` / `-dos32` | `p4`、`willamette`、`northwood`、`pentium-m` | 同上（＋`<emmintrin.h>`） | `.out` / `.exe` | `pentium4`（P6＋MMX＋SSE＋SSE2） |
+| `prescott` / `-pe` / `-dos32` | `pentium4e`、`yonah`、`core-duo` | 同上（＋`<pmmintrin.h>`） | `.out` / `.exe` | `prescott`（＋SSE3） |
+| x86-64 の各ターゲット | 2.5 の表 | Linux 静的 ELF64 / ELF64 `.o`。`-pe` は Windows PE32+ `.EXE` / `.DLL` | `.out` / `.exe` | 2.5 の表 |
 | `6502` | `cpm65`、`cpm65-6502`、`6502-cpm65` | CP/M-65 再配置可能 `.COM` | `.com` | `6502`（既定）、`65c02` |
 | `z80` | `cpm80`、`cpm-z80`、`cpm80-z80` | CP/M-80 `.COM` | `.com` | `z80`（既定） |
+| `6809` | `mc6809`、`m6809`、`6809e`、`6309`、`6809-flat` | 素の像（`$0000` から） | `.689` | `6809` |
+| `6809-os9` | `os9-6809`、`m6809-os9`、`mc6809-os9`、`6309-os9`、`coco-os9` | OS-9/6809 モジュール | `.os9` | `6809` |
 | `68000` | `m68k`、`mc68000`、`68k`、`m68000` | 固定ベクタ表付きフラット画像 | `.bin` | `68000` |
 | `68000-human` | `human68k`、`human68k-68000`、`68000-human68k`、`x68000`、`68000-x` | Human68k `.X` | `.x` | `68000` |
 | `68000-cpm` | `cpm68k`、`cpm-68k`、`68000-cpm68k`、`68000-cpm-68k` | CP/M-68K `.68K` | `.68k` | `68000` |
@@ -125,6 +132,34 @@ void sha256(unsigned char out[32], const void *msg, unsigned int len) {
 実行ファイル（ELF・PE32・LE）には CPU の種別が残りません。Super386 と Cyrix の独自命令は通常の MMX・SSE と命令符号が
 重なるので、逆アセンブルするときは `sgcc --disasm --target=ct386 app.exe` のように CPU を指定します。`.o` は指定不要です。
 
+### 2.5 x86-64
+
+64 ビットのコードを出すターゲットです。名前に `-pe` を付けると Windows の PE32+ になります。
+
+| ターゲット | 別名 | 使える命令 |
+|---|---|---|
+| `x86-64` | `amd64`、`x86_64` | SSE2 まで |
+| `athlon64` | `k8`、`opteron`、`sempron64`、`turion64` | SSE2、3DNow!+。`--cpu=athlon64-sse3` で SSE3 |
+| `k10` | `amdfam10`、`phenom`、`barcelona`、`athlon2` | SSE3、SSE4a、POPCNT、LZCNT、3DNow!+ |
+| `bobcat` | `btver1` | SSSE3、SSE4a、POPCNT、LZCNT |
+| `bdver1` | `bulldozer`、`amd-fx` | SSE4.2、SSE4a、AES、PCLMULQDQ、POPCNT、LZCNT（AVX・FMA4・XOP は未対応） |
+| `nocona` | `prescott64`、`pentium-d`、`em64t` | SSE3 |
+| `core2` | `core2duo`、`merom`、`conroe` | SSSE3 |
+| `penryn` | `wolfdale`、`yorkfield` | SSE4.1 |
+| `nehalem` | `corei7`、`bloomfield`、`lynnfield` | SSE4.2、POPCNT |
+| `westmere` | `clarkdale` | SSE4.2、POPCNT、AES、PCLMULQDQ |
+| `x86-64-v2` | `x86_64-v2` | SSE4.2、POPCNT |
+
+SIMD のヘッダは、その命令を持つターゲットだけで読み込めます。`<emmintrin.h>`（SSE2）、`<pmmintrin.h>`（SSE3）、
+`<tmmintrin.h>`（SSSE3）、`<smmintrin.h>`（SSE4.1）、`<nmmintrin.h>`（SSE4.2）、`<wmmintrin.h>`（AES・PCLMULQDQ）、
+`<ammintrin.h>`（SSE4a）、`<popcntintrin.h>`、`<lzcntintrin.h>` があり、`<x86intrin.h>` はそのターゲットで使える分をまとめて読み込みます。
+
+- 呼び出し規約は Linux が System V、Windows が Microsoft x64 です。`long` は Linux が 64 ビット、Windows が 32 ビットです。
+- `.o` は gcc の `.o` と混ぜて sgcc でリンクできます。sgcc の `.o` は標準関数を内部の名前で呼ぶので、`gcc` や `ld` だけではリンクできません。gcc 側には `-fno-stack-protector -U_FORTIFY_SOURCE` を付けます。
+- `__m128` などは構造体として実装しているので、これらを引数や戻り値にする関数は gcc の `.o` と受け渡しできません。
+- リンカースクリプト（`-T`）と `--fmt=flat` は使えません。
+- K8 以降の CPU を 32 ビットで使うときは、`athlon-xp`、`pentium4`、`prescott` を選びます。
+
 ## 3. データモデル
 
 | ターゲット | `char` | `short` | `int` | `long` | `long long` | ポインタ | エンディアン | 整列（代表） |
@@ -132,7 +167,9 @@ void sha256(unsigned char out[32], const void *msg, unsigned int len) {
 | `m33-sgx` | 8（符号なし） | 16 | 32 | 32 | 64 | 32 | リトル | `double`・`long long` 8、その他 4 |
 | `x86` | 8（符号なし） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | リトル | 2 |
 | `i386` 各形式 | 8（符号あり） | 16 | 32 | 32 | 64（ソフト実行時） | 32 | リトル | 4（80387 FPU 既定有効） |
+| x86-64 | 8（符号あり） | 16 | 32 | 64（`-pe` は 32） | 64 | 64 | リトル | 8（SIMD の型は 16） |
 | `6502` / `z80` | 8（符号なし） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | リトル | 2 |
+| `6809` 両形式 | 8（符号あり） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | ビッグ | 1 |
 | `68000` 各形式 | 8（符号なし） | 16 | 32 | 32 | 64（ソフト実行時） | 32 | ビッグ | 2（`char` は 1） |
 
 - M33 の `float` は FPv5-SP の単精度（32 ビット）、`double` は IEEE 754 binary64（8 バイト、RP2350 DCP の `double_funcs` 表を使う）。
@@ -230,7 +267,39 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 - 組み込みランタイム: `putchar`・`puts`（CR LF）・`putint`（符号付き 32 ビット）・`exit`/`_exit`/`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memset`/`memcmp`。`malloc` などは 0 を返すスタブです。`float`/`double`/`long long`/`_Complex` と `printf` はソフトウェア実行時（`__sgcc_*`）をリンク時に加えて扱います。
 - **制限**: `argc`/`argv`（0/NULL）、`malloc` の実体・ファイル I/O、68010 以降の命令・FPU・MMU。`-T` はフラット画像（`68000`）専用で、非フラットではエラーです。
 - **グラフィックブリッジ**（`<gfx.h>`）はフラット画像（`68000`）だけで使えます。非フラットではコンパイルエラーになります。
-- OS-9/68K の位置独立コードでは、関数の大きさを ±32KB の PC 相対分岐に収め、データ合計を 64KB 以内に収める必要があります（詳細は [comrun_68000_guide.md](comrun_68000_guide.md)）。
+- OS-9/68K の位置独立コードでは、データの合計を 64KB 以内に収める必要があります。コードの大きさに決まりはありません。PC 相対の 16 ビットで届かない先（±32KB の外）へは、初期化データの終わりに置く飛び先の表（1 本 6 バイトの `JMP` 絶対番地。`M$IRef` で直す）を通して飛ぶので、そのぶんデータ領域を使います（詳細は [comrun_68000_guide.md](comrun_68000_guide.md)）。
+
+### 5.6 `6809` の 2 形式
+
+`char` 8（符号あり）・`int`/ポインタ 16・`long` 32 ビット、ビッグエンディアン、整列はすべて 1 です。MC6809 の命令だけを使います（`6309` は別名で、HD6309 の追加命令は出しません）。
+
+**呼び出し規約**: 引数は右から左へ S に積み（`char` は 1 バイト、`int` は 2 バイト）、呼ぶ側が片づけます。戻り値は 1 バイトなら B、2 バイトなら D、4 バイトなら X:D（X が上位）、それより大きいものは呼ぶ側が渡した場所です。U・Y・S・DP は呼ばれた側が守り、D・X・CC は壊してかまいません。
+
+| | `6809`（素の像） | `6809-os9`（モジュール） |
+|---|---|---|
+| ファイル | `$0000` の `LBRA` ＋ `$0003` の `SG6809` ＋ `$0009` の版 1、`$0010` からコード・データ。`.bss` は起動コードが 0 で埋める | `$87CD` の 13 バイトの頭（型/言語 `$11`、属性/版 `$81`、パリティ）＋名前＋コード＋データの初期値＋ CRC-24 |
+| データ | 絶対番地 | Y がデータの先頭を指す。コードは位置独立・再入可能 |
+| スタック | `$DF00` から下へ。像と変数がそこまで 256 バイト以内に迫ると誤り | 2048 バイト（`-T` の `__stack_size` で変更） |
+| 入出力 | `$E000` からの 8 バイト（下の表） | `I$ReadLn` / `I$Write` / `I$WritLn`。改行は CR に直す |
+| 終了 | `$E003` へ終了コードを書き、A に同じ値を入れて `SWI` | `F$Exit`（B が終了コード） |
+| `argc`/`argv` | `argc` は 1、`argv[0]` は空文字列 | 引数の行を空白で区切って渡す |
+| `malloc` | 変数の後ろからスタックの 2KB 手前まで | `F$Mem` で広げた領域（32KB から、取れるまで半分にする） |
+| ファイル I/O | なし（読む `fopen` は失敗し、書いたときは `fclose` が `EOF` を返す） | `fopen`・`fread`・`fwrite`・`fseek`・`remove` など |
+
+素の像の入出力（番地は `-T` の `__io_base` で変更）:
+
+| 番地 | 読む | 書く |
+|---|---|---|
+| `+0` | bit0 受信あり、bit1 送信できる、bit2 入力の終わり | — |
+| `+1` | 受信した 1 文字 | 標準出力 |
+| `+2` | （使わない） | 標準エラー出力 |
+| `+3` | （使わない） | 終了コード。機械が止まる |
+| `+4`〜`+7` | 経過ミリ秒（上位が先） | — |
+
+- `printf`（浮動小数点を含む）を使うと、`-Os` で約 18KB になります。整数の変換だけなら約 1KB です。
+- **アセンブラ**: 関数の中の `asm("...")` に、改行で区切って Motorola の書式で書けます（`LDA #$12`、`LDD 2,S`、`LEAX name,PCR`、`FCB`/`FDB`/`FCC`、`OS9 #$06` など。`1:` や `.L:` はその関数の中だけのラベル）。`asm` を含む関数は、素の像では Y と U、OS-9 では U を入口で積むので、局所変数がなければ最初の引数は `6,S`（OS-9 は `4,S`）です。OS-9 では大域変数の名前をそのまま書くと、Y からの相対になります。
+- `-S` は最適化後のアセンブリを出します。`-d` は `.689`・`.os9`・`.o` を逆アセンブルします。
+- **制限**: `-T` の `SECTIONS` は素の像だけです（OS-9 は `__stack_size` などの代入だけ）。OS-9 のデータは 64KB 未満で、実際には機械の空きで決まります。実物の OS-9/6809 と実機での動作は確かめていません（エミュレータだけ）。
 
 ---
 
@@ -254,12 +323,14 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 
 ## 7. オブジェクトリンク・リンカースクリプト（`-T`）とセクション配置
 
-**オブジェクトリンク**: `-c` は全ターゲットで ELF32 ET_REL（`.o`）を出力します（`-o` 省略時は入力の `.c` を `.o` にした名前）。リンクには複数の `.o`、または `.c` と `.o` を混ぜて渡せます（`-c` 以外）。各ターゲットの実行ファイル形式（`.sgx`、`.COM`、`.bin`、`.x`、`.68k`、`.os9`）へリンクし、`-Map` でマップ、`--disasm-out` で全体逆アセンブリを出力します。`-d` は個別の `.o` とリンク済みの実行ファイルの逆アセンブリに対応します。`.o` の機械・形式（68000 は `e_flags` の形式ビット、x86 は CPU/FPU）からターゲットを判定し、異なる機械・形式のオブジェクトを混ぜるとエラーです。strong シンボルの重複・未定義参照（`main` なしを含む）もエラーです。実行時や組み込み BSS のシンボルは、複数オブジェクトで 1 実体にまとまるよう M33 は WEAK、x86/6502/Z80/68000 はオブジェクトごとの定義をリンク時にまとめます。
+**オブジェクトリンク**: `-c` は ELF32 ET_REL（`.o`。x86-64 は ELF64）を出力します（`-o` 省略時は入力の `.c` を `.o` にした名前）。リンクには複数の `.o`、または `.c` と `.o` を混ぜて渡せます（`-c` 以外）。各ターゲットの実行ファイル形式（`.sgx`、`.COM`、`.bin`、`.x`、`.68k`、`.os9`）へリンクし、`-Map` でマップ、`--disasm-out` で全体逆アセンブリを出力します。`-d` は個別の `.o` とリンク済みの実行ファイルの逆アセンブリに対応します。`.o` の機械・形式（68000 は `e_flags` の形式ビット、x86 は CPU/FPU）からターゲットを判定し、異なる機械・形式のオブジェクトを混ぜるとエラーです。strong シンボルの重複・未定義参照（`main` なしを含む）もエラーです。実行時や組み込み BSS のシンボルは、複数オブジェクトで 1 実体にまとまるよう M33 は WEAK、x86/6502/Z80/68000 はオブジェクトごとの定義をリンク時にまとめます。`errno` とシグナルの表は、どのターゲットでもプログラム全体で 1 つです。
 
-`-T` で GNU ld 風サブセットのリンカースクリプトを渡せます。対象は **M33（`.sgx`）・Z80・6502・x86・68000 フラット画像**（単一 C ファイルでもオブジェクトリンクでも）で、非フラットの 68000（`.x`/`.68k`/`.os9`）では使えません。ソース側では `__attribute__((section("name")))`（`__section__("name")` も可）を関数・グローバルに付けられます。
+`x86-exe`（DOS MZ `.EXE`）も、small〜huge の全 5 モデルで `-c` とリンクに対応します。`.o` はメモリモデルを `e_flags` に持つので、リンクのときに `--model` を付け直す必要はありません。モデルの違う `.o` を混ぜるとエラーです。コードとデータのセグメントへの割り付けはリンカが節ごとに行い、`medium` の関数ポインタの中継もリンカが作ります。`-T`・`-Map`・`--disasm-out` は使えません（`.exe` の逆アセンブリは `--disasm`）。`-c` が無いのは `x86-ne`・`*-pe`・`*-dos32`・`cray1`・`agc`・`agc-64k`・`s370` です。このうち `x86-ne`・`*-pe`・`*-dos32`・`cray1` は `.c` を複数渡せます（1 つの単位にまとめて翻訳します。別のファイルの同じ名前の `static` は別物として扱います）。
+
+`-T` で GNU ld 風サブセットのリンカースクリプトを渡せます。対象は **M33（`.sgx`）・Z80・6502・x86・6809 の素の像・68000 フラット画像**（単一 C ファイルでもオブジェクトリンクでも）で、非フラットの 68000（`.x`/`.68k`/`.os9`）では使えません。ソース側では `__attribute__((section("name")))`（`__section__("name")` も可）を関数・グローバルに付けられます。
 
 - 既定の入力セクション: 関数とスタートアップ/ランタイムは `.text`、文字列リテラルは `.rodata`、初期値ありグローバルは `.data`、初期値なしグローバル・スタック・作業用 BSS は `.bss`。
-- スクリプトで扱えるもの: `ENTRY(symbol)`、`MEMORY { name : ORIGIN = expr, LENGTH = expr }`、`SECTIONS` の出力セクション、`> region`、`AT(expr)` / `AT> region`、`(NOLOAD)`、`= fill`/`FILL()`、入力セクションのワイルドカード、`KEEP(...)`、`/DISCARD/`、代入（`=`/`+=`/`-=`、`.`、`PROVIDE`）。
+- スクリプトで扱えるもの: `ENTRY(symbol)`、`MEMORY { name : ORIGIN = expr, LENGTH = expr }`、`SECTIONS` の出力セクション、`> region`、`AT(expr)` / `AT> region`、`(NOLOAD)`、`= fill`/`FILL()`、入力セクションのワイルドカード、`KEEP(...)`、`/DISCARD/`、代入（`=`/`+=`/`-=`、`.`、`PROVIDE`）。記号への代入は `SECTIONS` の外にも書けます。
 - 式: 四則・ビット・シフト・比較・論理、`ORIGIN()`/`LENGTH()`/`ALIGN()`/`ADDR()`/`LOADADDR()`/`SIZEOF()`/`DEFINED()`/`ABSOLUTE()`/`MAX()`/`MIN()`。コメントは `/* */`・`//`・`#`。
 - 未配置の入力セクション・MEMORY 超過・VMA/LMA の重なり・後ろ向きの `.`・未定義シンボルはエラーになります。
 
@@ -271,6 +342,8 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 | x86 | ファイルは 0x100 から連続。起動コードは必ず 0x100。`.bss` はファイルに出さず起動コードが消す。VMA==LMA、`NOLOAD` 不可 |
 | Z80 | 0x0100〜0x0122 の固定部の後ろ（0x0123 以上）に置く。全断片をファイルに出力し、最高番地まで埋め、終端は 0xFE00 以下 |
 | 6502/65C02 | 先頭 7 バイト＋起動コードの後ろに置く。番地はロードベースからの相対で、再配置表を新しく作り直す。ファイル 0xFF00 バイト以下、ページ数 255 以下 |
+| 6809（素の像） | VMA==LMA。最も低い断片が `$0010` にあれば、`$0000` に `SG6809` の目印と入口を付ける。ほかの番地から始まるときは何も付けず、その番地の中身から出力する。`__stack_top`（既定 `$DF00`）と `__io_base`（既定 `$E000`）を変えられる |
+| 6809-os9 | `SECTIONS` は不可。`__stack_size`（既定 2048）だけ変えられる |
 | 68000（フラット） | ベクタ表 0x0000〜0x00FF は固定。入力断片は 0x0100 以上。VMA==LMA、`.bss` はファイルに出さず起動コードが 0 埋め。`ENTRY` はベクタ 4、`__stack_top` はベクタ 0 |
 
 未対応: `BYTE`/`SHORT`/`LONG`/`QUAD` データ出力命令、`OVERLAY`、`PHDRS`、`EXTERN`、アーカイブ（静的ライブラリ）入力、孤児セクションの自動配置、前方の `SIZEOF()`/`ADDR()`、細かい `SUBALIGN` など。
@@ -342,6 +415,8 @@ make -f Makefile
 sgcc --target=x86 --cpu=8086 --fpu=none hello.c -o hello.com
 sgcc --target=6502 --cpu=65c02 hello.c -o hello.com
 sgcc --target=z80 hello.c -o hello.com
+sgcc --target=6809 hello.c -o hello.689
+sgcc --target=6809-os9 hello.c -o hello.os9
 sgcc --target=68000 hello.c -o hello.bin
 sgcc --target=68000-human hello.c -o hello.x
 sgcc --target=68000-cpm hello.c -o hello.68k
@@ -382,7 +457,7 @@ sgcc --target=68000 -T layout.ld hello.c -o hello.bin
 - **x86**: `.COM`（`--model=tiny` / `-mt`）、DOS MZ `.EXE`（`--model=small|compact|medium|large|huge` / `-ms|-mc|-mm|-ml|-mh` の全 6 メモリモデル）、および 16 ビット Windows 3.x NE `.EXE`/`.DLL`（`--target=x86-ne`、別名 `ne`/`win16`/`win31`、`--model=large|compact|medium|small`、内蔵 `<windows.h>`・`FAR PASCAL`・`CALLBACK`・序数インポート・`WinMain`/`LibMain`+`WEP`・`--disasm` 対応；PE なし）、8086/186/286 およびハードウェア 8087/80287 FPU（`--fpu=8087|287`、`--fpu=none` はソフト浮動小数点）まで対応。386 以降と実物の 8086/80287・実機 Windows 3.x 上での実行は未確認（pcemu / `run_mz` / `run_ne` + `x87_emu.h` で確認）。`medium`/`large`/`huge` は複数コードセグメント（>64KB コード）、`compact`/`large`/`huge` は 4 バイト far ポインタと複数データセグメント・far ヒープ、`huge`（DOS MZ）は単一 >64KB オブジェクトと正規化ポインタ演算に対応します。
 - **6502/Z80/68000**: 標準ヘッダ 24 本の全項目を用意し、浮動小数点・`long long`・複素数・可変長引数・`printf`・構造体の値渡しはソフト実行時／各ターゲットの実装で扱えます（6502/Z80 はサイズ上限に注意）。`argc`/`argv`、`malloc` の実体、ファイル I/O は未実装（スタブまたは制限）です。実物の CP/M-65、CP/M-80、OS-9/68K、CP/M-68K、X68000（Human68k）での実行は未確認で、ホストのランナーと comrun で確認しています。
 - **M33**: 通常の C プログラムは動きますが、`va_arg(ap, 構造体)` は未対応、`a += b` は左辺を 2 回評価するため副作用のある左辺では結果が異なることがあります。Firmware の `vsnprintf` は小数の表示桁が約 10 桁に制限されます。ホスト版 sgcc を実機用の `.sgx` 生成に使うときは、`sgx_api_t` のオフセット計算のため 32 ビット版で組んでください（実機の `A:/bin/sgcc.sgx` は正しく動作します）。`<iconv.h>` の実装は M33 だけで使え、対応する文字コードは UTF-8・ASCII・Shift_JIS・ISO-2022-JP・EUC-JP・UTF-16LE・UTF-16BE に限ります。
-- **AGC**: 実機の ROM 全体（36 バンク、36,864 語）まで。収まらない関数・文字列は自動でバンクに分けます。RAM は大域変数 448 語とスタック 256 語です。`--fmt=vagc` で実機サイズ（73,728 バイト）の像を出します。`--target=agc-64k` は ROM・RAM とも 64K 語に広げた形で、comrun の拡張のエミュレータ用です（実機にはありません。ポインタは 2 語、大域変数と `malloc` は 64K 語の RAM を使います）。1 の補数の機械なので、`int` は -16383〜16383、`unsigned int` は 14 ビット（`UINT_MAX` は 16383）、負の数の `&` などのビット演算は PC と答えが違います（`-2 & 7` は 5）。`float`・`double`・`long long` は使えません。引数は 16 語までです。詳細は `docs/notes/sgcc_agc.md`。
+- **AGC**: 実機の ROM 全体（36 バンク、36,864 語）まで。収まらない関数・文字列は自動でバンクに分けます。RAM は大域変数 448 語とスタック 256 語です。`--fmt=vagc` で実機サイズ（73,728 バイト）の像を出します。`--target=agc-64k` は ROM・RAM とも 64K 語に広げた形で、comrun の拡張のエミュレータ用です（実機にはありません。ポインタは 2 語、大域変数と `malloc` は 64K 語の RAM を使います）。1 の補数の機械なので、`int` は -16383〜16383、`unsigned int` は 14 ビット（`UINT_MAX` は 16383）、負の数の `&` などのビット演算は PC と答えが違います（`-2 & 7` は 5）。`float`・`double`・`long long` は使えません。`long` は `int` と同じ 1 語です。1 つの関数の局所変数は `agc` で 250 語、`agc-64k` で 448 語まで、引数は 16 語まで（`agc-64k` のポインタは 1 つで 2 語）で、越えると誤りになります。`agc-64k` のスタックは近い RAM だけにあり、ポインタを `int` に直すと上の語を失います。詳細は `docs/notes/sgcc_agc.md`。
 - **共通**: 標準ヘッダ 24 本は C99 の必須項目を全ターゲットで用意しています（非 M33 の `malloc`/`calloc`/`realloc` は 0 を返すスタブ、`free` は何もしないスタブ、ファイル I/O は実行時スタブの制限、16 ビット CPU の `wchar_t` は 16 ビット、`long double` は `double` と同じ）。リンカースクリプトは上記のサブセットだけで、GNU ld の全機能はありません。アーカイブ（静的ライブラリ）には未対応です。複数オブジェクトのリンクは全ターゲットで使えます。リンカは未定義の `__sgcc_*`・`__sgcc_std_*` シンボルを見つけると、必要なソフト実行時を自動で作ってリンクに加えます（x86 の浮動小数点や Z80 の浮動小数点・`long long` など）。
 
 ## 11. ソース・試験・ライセンス

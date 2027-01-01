@@ -2136,7 +2136,8 @@ static bool mo_relax(t68_ctx_t *c, uint32_t start, int fx0, const char *fname) {
         return true;
     }
     memcpy(old, &c->img.data[start], len);
-    const bool big = ((len > 30000u) && (!c->pic));
+    const bool big = (len > 30000u);
+    const int far_jmp = (c->pic ? 4 : 6); // JMP d16(PC)（OS-9。届かなければ飛び先の表を通す）か JMP 絶対番地
     for (int i = 0; i < n; i++) {
         mo_j_t *j = &c->oj[i];
         j->to = c->ol[j->label];
@@ -2145,7 +2146,7 @@ static bool mo_relax(t68_ctx_t *c, uint32_t start, int fx0, const char *fname) {
             j->to = start;
         }
         j->old = ((j->kind == 2) ? 2 : 4);
-        j->now = ((j->kind == 2) ? 2 : (big ? ((j->kind == 1) ? 8 : 6) : 4));
+        j->now = ((j->kind == 2) ? 2 : (big ? ((j->kind == 1) ? (far_jmp + 2) : far_jmp) : 4));
     }
     for (int i = 0; i < n; i++) { // 飛び先がまた無条件の分岐なら、その先へ
         for (int k = 0; k < 8; k++) {
@@ -2211,18 +2212,19 @@ static bool mo_relax(t68_ctx_t *c, uint32_t start, int fx0, const char *fname) {
         const int32_t d = ((int32_t)to - (int32_t)(c->img.len + 2u));
         if (j->now == 2) {
             w16(c, (uint16_t)((op << 8) | ((uint32_t)d & 0xFFu)));
-        } else if (j->now == 4) {
+        } else if ((j->now == 4) && !(c->pic && (j->kind == 0) && ((d < -32768) || (d > 32767)))) {
             if ((d < -32768) || (d > 32767)) {
                 m68k_err(c->diag, 0, "68000: function '%s' is too large", fname);
             }
             w16(c, (uint16_t)(op << 8));
             w16(c, (uint16_t)d);
         } else if (j->now != 0) { // 遠い飛び先（逆の条件で JMP を飛び越す）
-            if (j->kind == 1) w16(c, (uint16_t)(((op ^ 1u) << 8) | 6u));
-            w16(c, 0x4EF9u);
+            if (j->kind == 1) w16(c, (uint16_t)(((op ^ 1u) << 8) | (uint32_t)far_jmp));
+            w16(c, (c->pic ? 0x4EFAu : 0x4EF9u));
             const uint32_t off = c->img.len;
-            w32(c, 0);
-            fix_add(c, off, fname, (int32_t)(to - start));
+            w16(c, 0);
+            if (!c->pic) w16(c, 0);
+            fix_add_kind(c, off, (c->pic ? M68K_FIX_PCREL16 : M68K_FIX_ABS32), fname, (int32_t)(to - start));
             c->fixes[c->n_fixes - 1].kind |= 0x80u; // 下で動かさない印
         }
     }

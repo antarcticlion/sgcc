@@ -17,6 +17,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROM_WORDS = 36 * 1024
+EXE = ".exe" if os.name == "nt" else ""
 
 PRE = """#include <stdio.h>
 #include <string.h>
@@ -109,6 +110,72 @@ int main(void) {
 """,
 }
 
+# memset・memcmp: 書く先が unsigned char なら 0〜255 に直す。大小は unsigned char として比べる。
+# char は符号つきと決めて PC と比べる
+MEM = """#include <stdio.h>
+#include <string.h>
+#define S(x) ((x) > 0 ? 1 : (x) < 0 ? -1 : 0)
+struct S { unsigned char a[3]; signed char c[3]; } s;
+unsigned char g[4], m[2][3], u[3] = {200, 1, 2}, v[3] = {100, 1, 2};
+int ia[3], ib[3] = {1, 300, 2}, ic[3] = {1, 44, 2}, k = -1, k2 = 0x1A5;
+signed char ca[4], a[3] = {-29, 'z'}, b[3] = {'a', 'z'};
+int fill(unsigned char *p, int x) { void *r = memset(p, x, 3); return r == p; }
+int main(void) {
+    unsigned char l[5], *p = l;
+    int i, t = 0;
+    memset(g, -1, sizeof g); memset(m, k, sizeof m); memset(l, k2, 5); memset(s.a, 300, 3);
+    memset(s.c, -1, 3); memset(ia, -1, sizeof ia); memset(ca, k, 4);
+    for (i = 0; i < 5; i++) t += l[i];
+    printf("%d %d %d %d %d\\n", g[0] == 255, g[3], m[1][2], t, s.a[2]);
+    printf("%d %d %d %d\\n", s.c[0] == -1, ia[0] == -1, ia[2] == -1, ca[3] == -1);
+    i = fill(p + 1, -2);
+    printf("%d %d %d %d\\n", i, l[0], l[1], l[3]);
+    memset((void *)(p + 1), k, (size_t)2);
+    printf("%d %d %d\\n", l[1], l[2], l[3]);
+    printf("%d %d %d %d\\n", S(memcmp(a, b, 2)), S(memcmp(b, a, 2)), S(memcmp(u, v, 3)), S(memcmp(v, u, 3)));
+    printf("%d %d\\n", memcmp(ib, ic, sizeof ib) != 0, memcmp(ib, ib, sizeof ib));
+    return 5;
+}
+"""
+
+# agc-64k: 1 バンクを越える大域変数・バンクをまたぐ文字列の関数・malloc
+BANKED_RAM = """#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct N { int v; struct N *next; char tag[6]; };
+int big[9000], *const mid = &big[4500];
+char text[5000];
+const int rom[1200] = {1, 2, 3, [1100] = 77, [1199] = -5};
+int *pick(int i) { return &big[i]; }
+int main(void) {
+    int i, s = 0, *p, *q;
+    struct N *h = NULL, *n;
+    char *c;
+    for (i = 0; i < 9000; i += 7) big[i] = i;
+    for (i = 0; i < 9000; i += 7) s = (s + big[i]) % 5003;
+    p = pick(8999); q = &big[1]; *p = 123;
+    printf("%d %d %d\\n", s, *pick(8999), (int)(p - q));
+    *mid = -9;
+    printf("%d %d %d\\n", big[4500], p > q, p != q);
+    memset(text, 'x', 4999);
+    printf("%d %c %c\\n", (int)strlen(text), text[0], text[4998]);
+    strcpy(text + 3000, "across the banks"); memcpy(text + 1000, text + 3000, 17);
+    printf("%s %d\\n", text + 1000, strcmp(text + 1000, text + 3000));
+    for (i = 0; i < 300; i++) {
+        if (!(n = malloc(sizeof *n))) break;
+        n->v = i; n->next = h; sprintf(n->tag, "n%d", i); h = n;
+    }
+    for (s = 0, n = h; n; n = n->next) s = (s + n->v) % 5003;
+    printf("%d %d %s\\n", i, s, h->tag);
+    c = malloc(12000);
+    c[11999] = 5; c[0] = 6;
+    printf("%d %d\\n", c[11999], c[0]);
+    free(c);
+    printf("%d %d %d %d\\n", rom[2], rom[1100], rom[1199], rom[500]);
+    return 3;
+}
+"""
+
 
 def many_functions(count, seed):
     """小さい関数をたくさん並べる（バンク 32..35 = スーパーバンクまで詰める）"""
@@ -139,7 +206,7 @@ class Bench:
         self.sgcc, self.td = sgcc, td
         self.cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         self.ok = self.ng = 0
-        self.run_bin = os.path.join(td, "agc_run")
+        self.run_bin = os.path.join(td, "agc_run" + EXE)
 
     def check(self, cond, label):
         self.ok, self.ng = self.ok + bool(cond), self.ng + (not cond)
@@ -157,14 +224,20 @@ class Bench:
                            capture_output=True, text=True, timeout=60)
         return r, out
 
+    @staticmethod
+    def run(cmd, timeout):
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        r.stdout = r.stdout.replace(b"\r\n", b"\n")  # Windows の標準出力
+        return r
+
     def emulate(self, image):
-        return subprocess.run([self.run_bin, image], capture_output=True, timeout=60)
+        return self.run([self.run_bin, image], 60)
 
     def host(self, name):
-        exe = os.path.join(self.td, name + ".host")
+        exe = os.path.join(self.td, name + ".host" + EXE)
         subprocess.run([self.cc, "-w", "-O0", "-fno-builtin", os.path.join(self.td, name + ".c"), "-o", exe],
                        check=True)
-        return subprocess.run([exe], capture_output=True, timeout=20)
+        return self.run([exe], 20)
 
     def write(self, name, src):
         with open(os.path.join(self.td, name + ".c"), "w", encoding="utf-8") as f:
@@ -207,6 +280,36 @@ def main():
                 small = name in SMALL
                 b.check((words(image) <= 2048) == small and words(image) <= ROM_WORDS,
                         f"{name}: {'fixed-fixed only' if small else 'uses the ROM banks'}")
+
+        b.write("mem", MEM)
+        b.write("banked_ram", BANKED_RAM)
+        for tgt, name in (("agc", "mem"), *(("agc-64k", k) for k in (*progs, "mem", "banked_ram"))):
+            h = b.host(name)
+            for opt in ("-O0", "-Os"):
+                r, image = b.compile(name, f"--target={tgt}", opt)
+                e = b.emulate(image) if r.returncode == 0 else r
+                b.check((e.stdout, e.returncode) == (h.stdout, h.returncode),
+                        f"{name}: {tgt} {opt} same output as the host {r.stderr.strip()[:200]}")
+        with open(b.compile("hello", "--target=agc-64k")[1], "rb") as f:
+            b.check(f.read(5) == b"\x89AGX\x01", "agc-64k: image header")
+
+        # 文書に書いた限り: 局所変数・引数の語数。越えたら断る
+        for tgt, limit, kind, count in (("agc", 250, "int", 16), ("agc-64k", 448, "int *", 8)):
+            for extra in (0, 1):
+                b.write("frame", "int main(void) { char a[%d]; int i = 0; a[0] = 7; return a[i]; }\n"
+                        % (limit + 1 if extra else limit - 20))
+                r, image = b.compile("frame", f"--target={tgt}", "-O0")
+                b.check("do not fit in the stack" in r.stderr if extra else
+                        r.returncode == 0 and b.emulate(image).returncode == 7, f"{tgt}: frame limit, {extra} over")
+                ps = ", ".join(f"{kind} a{i}" for i in range(count + extra))
+                b.write("args", "int x = 9;\nint f(%s) { return %sa%d; }\nint main(void) { return f(%s); }\n"
+                        % (ps, "*" if "*" in kind else "", count - 1 + extra,
+                           ", ".join(["&x" if "*" in kind else "x"] * (count + extra))))
+                r, image = b.compile("args", f"--target={tgt}", "-O0")
+                b.check("too many arguments" in r.stderr if extra else
+                        r.returncode == 0 and b.emulate(image).returncode == 9, f"{tgt}: argument limit, {extra} over")
+        r, _ = b.compile("hello", "--target=agc-64k", "--fmt=vagc")
+        b.check(r.returncode != 0, "agc-64k: --fmt=vagc is refused")
 
         # スーパーバンク（040..043）まで使っていること
         r, listing = b.compile("super", "-S", ext=".s")

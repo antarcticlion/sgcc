@@ -2384,6 +2384,12 @@ static void gen_addr(h10_ctx_t *c, const sgcc_node_t *n) {
                 emit_inst(c, h10_z0(H10_OP_ST, false, ZP_RES_LO));
             }
             return;
+        case ND_STMT_EXPR: // 複合リテラルのメンバー ((struct S){ 1, 2 }).x
+            for (const sgcc_node_t *s = n->body; s; s = s->next) {
+                if (!s->next && s->kind == ND_EXPR_STMT) gen_addr(c, s->lhs);
+                else gen_stmt(c, s);
+            }
+            return;
         case ND_COMMA:
             gen_expr(c, n->lhs);
             gen_addr(c, n->rhs);
@@ -3386,6 +3392,17 @@ static void emit_bss(h10_ctx_t *c) {
         bpc += nw;
         if (c->object_mode) h10_chunk_end(c, ch, nw);
     }
+    for (int i = 0; i < 2; ++i) { // ヘッダは宣言だけの変数（16 個のシグナルの表と errno）
+        static const char *const names[2] = {"errno", "_sgcc_sig_tbl"};
+        const h10_fixup_t *f = c->fixups;
+        while (f && strcmp(f->sym, names[i]) != 0) f = f->next;
+        if (!f || sym_find(c, names[i])) continue;
+        const uint32_t nw = i == 0 ? 1u : 16u;
+        int ch = c->object_mode ? h10_chunk_begin(c, ".bss", true, bpc) : -1;
+        sym_define(c, names[i], (uint16_t)bpc, false);
+        bpc += nw;
+        if (c->object_mode) h10_chunk_end(c, ch, nw);
+    }
     if (c->object_mode) {
         c->bss_end_word = (uint16_t)bpc;
         return;
@@ -3653,7 +3670,10 @@ static bool h10_build_object(const sgcc_unit_t *u, const sgcc_opts_t *o,
         int type = SGCC_ELFT_NOTYPE;
         uint32_t sz = 0u;
         const sgcc_obj_t *g = h10_find_defined_obj(u, s->name);
-        if (h10_is_internal_label(s->name)) {
+        if (sgcc_is_shared_var(s->name) && g == NULL) {
+            bind = SGCC_ELFB_WEAK;
+            type = SGCC_ELFT_OBJECT;
+        } else if (h10_is_internal_label(s->name)) {
             bind = SGCC_ELFB_LOCAL;
             type = s->is_func ? SGCC_ELFT_NOTYPE : SGCC_ELFT_OBJECT;
             if (!s->is_func && g && g->ty && g->ty->size > 0) sz = (uint32_t)g->ty->size;

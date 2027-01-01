@@ -60,11 +60,18 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_MACHINE_M33 40u    // EM_ARM (ELF の ARM は Thumb 混在)
 #define SGCC_ELF_MACHINE_X86 3u     // EM_386（16 ビット DOS と 32 ビット i386 を e_flags で区別）
 #define SGCC_ELF_I386_32BIT 0x10000u // EM_386 の e_flags: 1 なら 32 ビット i386（0 は 16 ビット x86）
+#define SGCC_ELF_X86_MODEL_SHIFT 20   // 16 ビット x86 の e_flags: メモリモデル（0 = tiny の .COM。x86_model_t の順）
+#define SGCC_ELF_X86_MODEL(flags) (((flags) >> SGCC_ELF_X86_MODEL_SHIFT) & 7u)
+#define SGCC_ELF_X86_RT_SEC ".text.x86rt"    // 実行時。どのオブジェクトにも同じものが入り、リンカは 1 つだけ残す
+#define SGCC_ELF_X86_FP_SEC ".data.x86dg.fp" // 浮動小数点の定数。必ず DGROUP に置く
 #define SGCC_ELF_I386_CPU(flags) ((flags) & 0xFFu) // 同、CPU 種別（i386_elf_cpu_code の値）
 #define SGCC_ELF_I386_CPU_CT386 14u // C&T Super386: 0F F0..FE が MMX ではなく SuperState V 命令
 #define SGCC_ELF_I386_CPU_CYRIX 18u // Cyrix 6x86MX/MII: 0F 50..5E のメモリ形が SSE ではなく EMMI
+#define SGCC_ELF_MACHINE_X86_64 62u // EM_X86_64（ELFCLASS64 で読み書きする）
 #define SGCC_ELF_MACHINE_Z80 220u   // EM_Z80
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
+#define SGCC_ELF_MACHINE_6809 0x6809u // MC6809（sgcc 独自の番号。16 ビットのビッグエンディアン）
+#define SGCC_ELF_M09_OS9 0x1u         // 同、e_flags: OS-9/6809 のモジュール用（位置独立）
 #define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
 enum {
     SGCC_ELF_R6502_NONE = 0,
@@ -73,6 +80,12 @@ enum {
     SGCC_ELF_R6502_ABS_HI = 3,  // 1 バイト上位（再配置へ）
     SGCC_ELF_R6502_BR8 = 4,     // 相対 8 ビット分岐
     SGCC_ELF_R6502_ZP = 5       // ZP 番地バイト（値は変えず ZP 再配置表へ）
+};
+// 16 ビット x86 の .EXE（sgcc 独自。20 = R_386_16、21 = R_386_PC16 に足す）
+enum {
+    SGCC_ELF_R_X86_SEG16 = 0x80, // 2 バイト: 記号のあるセグメント（MZ の再配置へ）
+    SGCC_ELF_R_X86_FAR32 = 0x81, // 4 バイト: off16:seg16
+    SGCC_ELF_R_X86_LDFAR = 0x82  // MOV AX,off16 / MOV DX,seg16 の off16 の位置（seg16 は 3 バイト後）
 };
 // Z80 (EM_Z80) の再配置。R_Z80_8=1 / R_Z80_16=2 に合わせ、上位バイトと
 // 相対 8 ビット分岐は sgcc 独自の番号にする。
@@ -86,6 +99,26 @@ enum {
 #define SGCC_ELF_68K_FMT_MASK 0x3u
 // 68000 の再配置: R_68K_32=1, R_68K_PC16=5 は標準。A6 相対 d16 は sgcc 独自。
 enum { SGCC_ELF_R68K_A6D16 = 0x80 };
+// OS-9/68K: PC 相対の 16 ビットで届かない先へは、初期化データの終わりに置く飛び先の表（1 本 6 バイトの
+// JMP 絶対番地。番地は M$IRef で直る）を A6 相対で使う。命令の長さは変わらない。
+// op（番地の語の直前の語）を A6 相対の命令に直す。直せない命令（Bcc）は 0
+enum { SGCC_M68K_FAR_SIZE = 6 };
+static inline uint16_t sgcc_m68k_far_op(uint16_t op) {
+    if (op == 0x4EBAu) return 0x4EAEu;                                       // JSR d16(PC) -> JSR d16(A6)
+    if (op == 0x4EFAu) return 0x4EEEu;                                       // JMP d16(PC) -> JMP d16(A6)
+    if ((op & 0xF1FFu) == 0x41FAu) return (uint16_t)(0x206Eu | (op & 0x0E00u)); // LEA d16(PC),An -> MOVEA.L d16(A6),An
+    return 0;
+}
+// 表の k 本目を指す変位（LEA だったものは、JMP の中の番地そのものを読む）
+static inline uint16_t sgcc_m68k_far_disp(uint32_t table, int k, uint16_t far_op) {
+    return (uint16_t)(table + (uint32_t)k * SGCC_M68K_FAR_SIZE + ((far_op & 0xF1FFu) == 0x206Eu ? 2u : 0u) - 0x8000u);
+}
+// 6809 の再配置
+enum {
+    SGCC_ELF_R_M09_16 = 1,   // 2 バイト絶対番地
+    SGCC_ELF_R_M09_PC16 = 2, // 2 バイト相対（PC = 位置 + 2）
+    SGCC_ELF_R_M09_OSREF = 3 // 添字のポストバイトと 2 バイト。データなら n,Y、コード側なら n,PCR
+};
 // HITAC 10 (0x4810) の e_flags: bit 0 = 1 なら --cpu=basic（0 は ext）
 #define SGCC_ELF_H10_CPU_BASIC 0x1u
 // HITAC 10 の再配置（偶数バイト境界の 16 ビットビッグエンディアン語）
@@ -183,5 +216,15 @@ typedef bool (*sgcc_i386_rt_hook_fn)(bool has_fpu, bool flat_mode,
                                      sgcc_diag_t *diag);
 sgcc_i386_rt_hook_fn sgcc_i386_get_rt_hook(void);
 void sgcc_i386_register_rt_hook(sgcc_i386_rt_hook_fn fn);
+// x86-64 の実行時（_start と need にある名前）のオブジェクトを作る口。同じく登録して使う
+typedef bool (*sgcc_x86_64_rt_hook_fn)(const char *const *need, int n_need, uint8_t **out,
+                                       uint32_t *out_len, sgcc_diag_t *diag);
+sgcc_x86_64_rt_hook_fn sgcc_x86_64_get_rt_hook(void);
+void sgcc_x86_64_register_rt_hook(sgcc_x86_64_rt_hook_fn fn);
+// 6809 の同じもの。args は __sgcc_start_main（argc / argv の包み）を呼ぶか
+typedef bool (*sgcc_m6809_rt_hook_fn)(bool os9, bool args, const char *const *need, int n_need, uint8_t **out,
+                                      uint32_t *out_len, sgcc_diag_t *diag);
+sgcc_m6809_rt_hook_fn sgcc_m6809_get_rt_hook(void);
+void sgcc_m6809_register_rt_hook(sgcc_m6809_rt_hook_fn fn);
 
 #endif

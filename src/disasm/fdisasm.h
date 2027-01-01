@@ -1,4 +1,4 @@
-// fdisasm.h — バイナリビュアーの逆アセンブラ（M33 Thumb-2 / x86 16-bit / 6502・65C02 / Z80 / 68000 / Cray-1 / AGC / S/370）
+// fdisasm.h — バイナリビュアーの逆アセンブラ（M33 Thumb-2 / x86 16-bit / 6502・65C02 / Z80 / 68000 / Cray-1 / AGC / S/370 / 6809）
 // 2026-12-15 (MIT License)
 #ifndef SGNANO_FILER_FDISASM_H
 #define SGNANO_FILER_FDISASM_H
@@ -16,11 +16,13 @@ typedef enum {
     FDIS_CRAY1,
     FDIS_AGC,
     FDIS_S370,
+    FDIS_6809,
     FDIS_CPU_COUNT,
     // 以下は FDIS_I386 の派生。fdis_cpu_next / fdis_cpu_detect は返さない（呼び出し側が明示する）。
     // 0F 50..5E（メモリ形）と 0F F0..FE は、通常の IA-32 では SSE / MMX、これらの CPU では独自命令になる
     FDIS_I386_CT386, // Chips and Technologies Super386（SuperState V）
-    FDIS_I386_CYRIX  // Cyrix 6x86MX / MII（EMMI）
+    FDIS_I386_CYRIX, // Cyrix 6x86MX / MII（EMMI）
+    FDIS_X86_64      // ロングモード（64 ビット）。ファイルの中身から決まるので、切り替えの輪には入れない
 } fdis_cpu_t;
 
 typedef struct {

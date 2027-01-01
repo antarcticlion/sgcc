@@ -7,15 +7,47 @@
 
 import argparse
 import os
+import platform
 import subprocess
 import sys
 import tempfile
 
-from test_sgcc_agc import Bench
+from test_sgcc_agc import EXE, Bench
 
-TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10")
+TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10", "6809", "6809-os9")
 
 PROGS = {
+    # 構造体の右辺値のメンバー。k ? a : b を int とみなして、代入・引数・戻り値も一部しか写していなかった
+    "rvalue": r"""
+#include <stdio.h>
+struct In { int p; char q[3]; };
+struct S { int x; char c; int a[3]; struct In in; };
+union U { int i; int w[2]; };
+struct S ga, gb, arr[2]; int k, calls;
+struct S mk(int v) { struct S s = { v, 2, { v, v * 2, v * 3 }, { v + 7, { 1, 2, 3 } } }; calls++; return s; }
+int side(void) { calls += 10; return 1; }
+struct S *pick(int i) { calls += 100; return &arr[i]; }
+struct S sel(void) { return k ? ga : gb; }
+int sum(struct S s) { return s.x + s.a[2] + s.in.p; }
+int main(void) {
+    static struct S a, b, d; union U u = { 11 }, w = { 22 }; int v;
+    a = mk(1); b = mk(2); ga = a; gb = b; arr[0] = a; arr[1] = b;
+    for (k = 0; k < 2; k++) {
+        struct S e = k ? a : b;
+        printf("%d %d %d\n", (k ? a : b).x, (k ? a : b).a[2], (k ? a : b).in.q[1]);
+        printf("%d %d %d\n", (k ? u : w).i, sum(k ? a : b), e.a[1]);
+        d = k ? ga : gb; printf("%d %d\n", d.in.p, sel().a[2]);
+        printf("%d\n", (k ? mk(5) : b).x + (k ? a : mk(6)).a[1]);
+    }
+    k = 0;
+    printf("%d\n", (d = a).x); printf("%d\n", (d = mk(7)).in.p); printf("%d\n", d.a[2]);
+    printf("%d\n", (*pick(0) = b).a[1]); printf("%d\n", (side(), a).x); printf("%d\n", (d = ga = b).a[2]);
+    v = ((k = 1, a)).in.p; printf("%d %d\n", v, k);
+    printf("%d\n", (k ? a : (side() ? b : ga)).x); printf("%d\n", ((struct S){ 8, 9 }).c);
+    printf("%d\n", calls);
+    return (k ? *pick(1) : a).x;
+}
+""",
     # 自分を指す構造体（連結リスト・木・互いに指し合うもの）で、型をたどり続けて止まっていた
     "list": r"""
 #include <stdio.h>
@@ -225,10 +257,46 @@ def main():
             b.write(name, src)
             path = os.path.join(td, name + ".c")
             for tgt in TARGETS:
-                # OS-9 の -O0 は、printf を使うだけで分岐の届く範囲（16 ビット）を越える
-                for opt in (("-Os",) if tgt == "68000-os9" else ("-O0", "-Os")):
+                for opt in ("-O0", "-Os"):
+                    if (name, tgt, opt) == ("rvalue", "z80", "-O0"):
+                        continue  # 64 KB に入らない
                     r = sgcc(f"--target={tgt}", opt, path, "-o", os.path.join(td, "out.bin"))
                     b.check(r.returncode == 0, f"{name}: {tgt} {opt} builds {r.stderr.strip()[:120]}")
+
+        # 68000: コードが 32 KB を越えると、近い番地の形をやめて作り直す（そのとき中身が空になっていた）。
+        # OS-9 は届かない先へ、初期化データの終わりの表（JMP 絶対番地）を通して飛ぶ。-c とリンクでも同じ
+        b.write("m68k_big", "int g;\n" + "".join(
+            f"int f{i}(int x) {{ {' '.join(f'if (x > {k * 7 + i}) x -= g + {k}; else x = x * {k % 7 + 2} + g;' for k in range(40))} return x; }}\n"
+            for i in range(60)) + "int main(void) { int s = 1; " + "".join(f"s += f{i}(s);" for i in range(60)) + " return s & 63; }\n")
+        src = os.path.join(td, "m68k_big.c")
+        for tgt in ("68000", "68000-human", "68000-cpm", "68000-os9"):
+            for opt in ("-O0", "-O1", "-Os"):
+                out, obj = os.path.join(td, "big.out"), os.path.join(td, "big.o")
+                r = sgcc(f"--target={tgt}", opt, src, "-o", out)
+                size = os.path.getsize(out) if r.returncode == 0 else 0
+                b.check(size > 60000, f"m68k_big: {tgt} {opt} ({size} bytes) {r.stderr.strip()[:120]}")
+                if tgt == "68000-os9" and size:
+                    with open(out, "rb") as f:
+                        m = f.read()
+                    at = int.from_bytes(m[0x40:0x44], "big")
+                    n = int.from_bytes(m[at + 4:at + 8], "big")
+                    table = m[at + 8:at + 8 + n]
+                    b.check(b"\x4e\xf9\x00" in table, f"m68k_big: {tgt} {opt} has the far jump table")
+                    r = sgcc(f"--target={tgt}", opt, "-c", src, "-o", obj)
+                    r = sgcc(f"--target={tgt}", obj, "-o", out) if r.returncode == 0 else r
+                    b.check(r.returncode == 0 and os.path.getsize(out) > 60000, f"m68k_big: {tgt} {opt} -c and link {r.stderr.strip()[:120]}")
+
+        # この計算機で動くもの
+        if platform.system() == "Linux" and platform.machine() == "x86_64":
+            h = b.host("rvalue")
+            for tgt in ("x86-64", "i386"):
+                for opt in ("-O0", "-O1", "-Os"):
+                    out = os.path.join(td, "rvalue.out")
+                    r = sgcc(f"--target={tgt}", opt, os.path.join(td, "rvalue.c"), "-o", out)
+                    if r.returncode == 0:
+                        os.chmod(out, 0o755)
+                        r = b.run([out], 20)
+                    b.check((r.stdout, r.returncode) == (h.stdout, h.returncode), f"rvalue: {tgt} {opt} runs like the host")
 
         b.write("byval", BYVAL)
         for tgt in ("agc", "agc-64k"):
@@ -330,7 +398,7 @@ int main(void) {
 
         # エミュレータの単体試験（標準のバンク・64K 語の拡張・像の頭）
         here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agc")
-        core = os.path.join(td, "agc_core")
+        core = os.path.join(td, "agc_core" + EXE)
         r = subprocess.run([b.cc, "-std=c11", "-O1", "-I", here, os.path.join(here, "test_agc_core.c"),
                             os.path.join(here, "agc_cpu.c"), "-o", core], capture_output=True, text=True, timeout=60)
         e = subprocess.run([core], capture_output=True, text=True, timeout=60) if r.returncode == 0 else r

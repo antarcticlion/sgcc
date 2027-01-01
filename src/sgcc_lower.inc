@@ -117,6 +117,7 @@ static bool low_is_bf(const sgcc_node_t *n) {
 // フィールドを含む計算の型。int に入れば unsigned int、入らなければ unsigned long
 static sgcc_type_t *low_work_type(low_ctx_t *c, const sgcc_member_t *m, int line) {
     if (m->bit_width > 32) {
+        if (sgcc_target_is_x86_64(c->u->target)) return sgcc_ty_llong(c->u, true);
         sgcc_error(c->diag, NULL, line, "bit-field wider than 32 bits is not supported yet");
     }
     if (m->bit_width <= (c->u->target->int_size * 8)) return sgcc_ty_int(c->u, true);
@@ -155,9 +156,9 @@ static sgcc_node_t *low_bf_read(low_ctx_t *c, sgcc_node_t *n) {
         }
         v = ((v == NULL) ? b : low_bin(c, ND_BITOR, ut, v, b, line));
     }
-    if (w < 32) {
+    if ((w != 32) && (w < 64)) {
         v = low_bin(c, ND_BITAND, ut, v,
-                    low_num(c, ut, (((int64_t)1 << w) - 1), line), line);
+                    low_num(c, ut, (int64_t)(((uint64_t)1 << w) - 1u), line), line);
     }
     sgcc_node_t *se = low_node(c, ND_STMT_EXPR, line);
     if ((se == NULL) || (st == NULL)) return n;
@@ -183,7 +184,7 @@ static sgcc_node_t *low_bf_write(low_ctx_t *c, sgcc_node_t *n, bool need_value) 
     sgcc_node_t *tail = low_set_ptr(c, p, mem);
     if ((first == NULL) || (tail == NULL)) return n;
     first->next = tail;
-    const uint64_t field = ((((uint64_t)1 << w) - 1u) << bo);
+    const uint64_t field = (((w >= 64) ? ~(uint64_t)0 : (((uint64_t)1 << w) - 1u)) << bo);
     const int bytes = ((bo + w + 7) / 8);
     for (int k = 0; k < bytes; k++) {
         const int mask = (int)((field >> (k * 8)) & 0xFFu);
@@ -212,9 +213,9 @@ static sgcc_node_t *low_bf_write(low_ctx_t *c, sgcc_node_t *n, bool need_value) 
     if (need_value) {
         // 代入の値は、書いたフィールドの値（C99 6.5.16）
         sgcc_node_t *v = low_var(c, t, line);
-        if (w < 32) {
+        if ((w != 32) && (w < 64)) {
             v = low_bin(c, ND_BITAND, ut, v,
-                        low_num(c, ut, (((int64_t)1 << w) - 1), line), line);
+                        low_num(c, ut, (int64_t)(((uint64_t)1 << w) - 1u), line), line);
         }
         tail->next = low_stmt(c, low_extend(c, v, ut, m, mem->ty, line));
     }

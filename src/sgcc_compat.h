@@ -3,8 +3,12 @@
 #define SGCC_COMPAT_H
 
 #include <stddef.h>
+#include <string.h> // 下の strcasecmp のマクロより先に読む（MinGW の string.h は同じ名前の関数を中で定義する）
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__) // printf のままだと %lld を知らない msvcrt の書式で調べる
+#define SGCC_PRINTF_ATTR(fmt_idx, first_arg) \
+    __attribute__((format(gnu_printf, fmt_idx, first_arg)))
+#elif defined(__GNUC__) || defined(__clang__)
 #define SGCC_PRINTF_ATTR(fmt_idx, first_arg) \
     __attribute__((format(printf, fmt_idx, first_arg)))
 #else

@@ -2898,6 +2898,10 @@ static const char *x86_alias_sym(const sgcc_unit_t *u, const char *s) {
         return "rt_noop";
     return s;
 }
+// .o の e_flags: CPU・FPU・メモリモデル（リンクのときに混ざりを断る）
+static uint32_t x86_elf_flags(const x86_ctx_t *c) {
+    return (uint32_t)c->cpu | ((uint32_t)c->fpu << 8) | ((uint32_t)c->model << SGCC_ELF_X86_MODEL_SHIFT);
+}
 static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len) {
     if (!out_data || !out_len) return false;
     *out_data = NULL; *out_len = 0;
@@ -2908,8 +2912,7 @@ static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
         sgcc_error(c->diag, NULL, 0, "x86: out of memory");
         free(csec); free(coff); return false;
     }
-    uint32_t flags = (uint32_t)c->cpu | ((uint32_t)c->fpu << 8);
-    sgcc_elf_module_t *m = sgcc_elf_module_new(SGCC_ELF_MACHINE_X86, flags, false, c->diag);
+    sgcc_elf_module_t *m = sgcc_elf_module_new(SGCC_ELF_MACHINE_X86, x86_elf_flags(c), false, c->diag);
     if (!m) { free(csec); free(coff); return false; }
     bool ok = true;
     for (int i = 0; i < nch && ok; i++) {
@@ -2968,7 +2971,8 @@ static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
         const sgcc_obj_t *g = x86_find_global2(c->unit, kB[i].n);
         if (g && g->is_defined) continue;
         if (!sgcc_elf_module_add_symbol(m, kB[i].n, csec[ch], coff[ch] + choff, 2,
-                                        SGCC_ELFB_LOCAL, SGCC_ELFT_OBJECT, c->diag)) {
+                                        sgcc_is_shared_var(kB[i].n) ? SGCC_ELFB_WEAK : SGCC_ELFB_LOCAL,
+                                        SGCC_ELFT_OBJECT, c->diag)) {
             ok = false; break;
         }
     }
@@ -3008,6 +3012,9 @@ static bool emit_object_x86(x86_ctx_t *c, uint8_t **out_data, uint32_t *out_len)
         } else if (f->kind == X86_FIX_ABS16) {
             type = 20;
             sym = x86_alias_sym(c->unit, f->sym);
+        } else if (f->kind == X86_FIX_SEG16) {
+            type = SGCC_ELF_R_X86_SEG16;
+            sym = f->sym;
         } else {
             type = 21; // R_386_PC16
             sym = x86_alias_sym(c->unit, f->sym);
@@ -3244,10 +3251,148 @@ static uint32_t x86_main_arg_bytes(const x86_ctx_t *c, const sgcc_unit_t *unit) 
     return 0;
 }
 
-static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char *out_path) {
+// ---- -c（compact / medium / large / huge）----
+// セグメントへの割り付けはリンカ（el_link_x86_exe）がする。ここでは、起動・実行時・関数・
+// データをそれぞれの節に分けて置く
+static int x86_mobj_code_sec(x86_ctx_t *c, sgcc_elf_module_t *m, const char *name,
+                             const uint8_t *p, uint32_t n) {
+    const int sec = sgcc_elf_module_add_section(m, name, 2, false, c->diag);
+    if (sec >= 0) sgcc_elf_module_reserve(m, sec, n, 2, p, c->diag);
+    return sec;
+}
+// 大きさの決まった節へ詰め、あふれたら次の番号の節へ移る
+static int x86_mobj_data_sec(x86_ctx_t *c, sgcc_elf_module_t *m, bool bss, uint32_t size,
+                             uint32_t limit, uint32_t *used, int *no) {
+    const bool own = size > 0xF000u; // huge の大きな物は 0 番地から 1 つだけ
+    if (c->far_data && *used > 0u && (own || *used >= limit || *used + 1u + size > 0xFFF0u)) {
+        ++*no;
+        *used = 0;
+    }
+    char nm[24];
+    if (*no == 0) snprintf(nm, sizeof nm, "%s", bss ? ".bss" : ".data");
+    else snprintf(nm, sizeof nm, "%s.%d", bss ? ".bss" : ".data", *no);
+    *used = own ? 0xFFF0u : (((*used + 1u) & ~1u) + size);
+    return sgcc_elf_module_add_section(m, nm, 2, bss, c->diag);
+}
+static const char *x86_mobj_sym(const x86_ctx_t *c, const char *name) {
+    uint32_t roff = 0;
+    if (x86_find_defined_func(c->unit, name) || x86_lookup_dyn_rt(c, name, &roff)) return name;
+    return x86_alias_sym(c->unit, name);
+}
+static bool x86_emit_object_multi(x86_ctx_t *c, uint32_t startup_len, uint32_t rt_end,
+                                  uint32_t dseg_limit, uint8_t **out_data, uint32_t *out_len) {
+    const sgcc_unit_t *const unit = c->unit;
+    sgcc_diag_t *diag = c->diag;
+    c->csegs[c->cur_cseg].buf = c->code;
+    sgcc_elf_module_t *m = sgcc_elf_module_new(SGCC_ELF_MACHINE_X86, x86_elf_flags(c), false, diag);
+    int *csec = (int *)malloc((size_t)c->n_csegs * sizeof(int));
+    bool ok = (m != NULL) && (csec != NULL);
+    int startup_sec = -1, rt_sec = -1, fp_sec = -1;
+    // 実行時は使うオブジェクトにだけ入れる（リンカは 1 つだけ残す）
+    bool use_rt = false;
+    for (x86_fixup_t *f = c->fixups; f && !use_rt; f = f->next) {
+        uint32_t roff = 0;
+        if (!f->in_data && f->seg_idx == 0 && f->off >= startup_len && f->off < rt_end) continue;
+        const char *const sn = x86_mobj_sym(c, f->sym);
+        use_rt = !x86_find_defined_func(unit, sn) && x86_lookup_dyn_rt(c, sn, &roff);
+    }
+    if (ok && startup_len > 0u)
+        startup_sec = x86_mobj_code_sec(c, m, ".text.startup", c->csegs[0].buf.data, startup_len);
+    if (ok && use_rt)
+        rt_sec = x86_mobj_code_sec(c, m, SGCC_ELF_X86_RT_SEC, c->csegs[0].buf.data + startup_len,
+                                   rt_end - startup_len);
+    for (int i = 0; ok && i < c->n_csegs; i++) {
+        const uint32_t at = (i == 0) ? rt_end : 0u;
+        char nm[24];
+        if (i == 0) snprintf(nm, sizeof nm, ".text");
+        else snprintf(nm, sizeof nm, ".text.%d", i);
+        csec[i] = -1;
+        if (c->csegs[i].buf.len > at)
+            csec[i] = x86_mobj_code_sec(c, m, nm, c->csegs[i].buf.data + at, c->csegs[i].buf.len - at);
+    }
+    if (ok && c->fpdata.len > 0u) {
+        fp_sec = sgcc_elf_module_add_section(m, SGCC_ELF_X86_FP_SEC, 2, false, diag);
+        sgcc_elf_module_reserve(m, fp_sec, c->fpdata.len, 2, c->fpdata.data, diag);
+        ok = sgcc_elf_module_add_symbol(m, "__x86_fpconst", fp_sec, 0, 0, SGCC_ELFB_LOCAL,
+                                        SGCC_ELFT_OBJECT, diag);
+    }
+    for (int i = 0; ok && i < c->n_msyms; i++) {
+        const sgcc_obj_t *const g = x86_find_defined_func(unit, c->msyms[i].name);
+        const int seg = c->msyms[i].seg_idx;
+        ok = sgcc_elf_module_add_symbol(m, c->msyms[i].name, csec[seg],
+                                        c->msyms[i].off - (seg == 0 ? rt_end : 0u), 0,
+                                        (g && g->is_static) ? SGCC_ELFB_LOCAL : SGCC_ELFB_GLOBAL,
+                                        SGCC_ELFT_FUNC, diag);
+    }
+    const x86_dyn_rt_sym_t *const rt = (const x86_dyn_rt_sym_t *)c->dyn_rt;
+    for (int i = 0; ok && rt_sec >= 0 && i < c->n_dyn_rt; i++) {
+        if (x86_find_defined_func(unit, rt[i].name)) continue;
+        ok = sgcc_elf_module_add_symbol(m, rt[i].name, rt_sec, rt[i].off - startup_len, 0,
+                                        SGCC_ELFB_LOCAL, SGCC_ELFT_FUNC, diag);
+    }
+    // データ: 1 周目は初期値のあるもの、2 周目は .bss
+    for (int pass = 0; ok && pass < 2; pass++) {
+        uint32_t used = 0;
+        int no = 0;
+        for (sgcc_obj_t *g = unit->globals; ok && g; g = g->next) {
+            if (g->is_func || g->is_extern || (g->has_init ? 0 : 1) != pass) continue;
+            const uint32_t n = pass == 0 ? (uint32_t)(g->init_len > 0 ? g->init_len : 1)
+                                         : (uint32_t)(g->ty->size > 0 ? g->ty->size : 1);
+            if (!c->huge_data && n > 0xFFF0u) {
+                sgcc_error(diag, NULL, 0,
+                           "x86: object '%s' (%lu bytes) exceeds 64KB segment limit (use --model=huge)",
+                           g->name, (unsigned long)n);
+                ok = false;
+                break;
+            }
+            const int sec = x86_mobj_data_sec(c, m, pass == 1, n, dseg_limit, &used, &no);
+            if (sec < 0) { ok = false; break; }
+            const uint32_t off = sgcc_elf_module_reserve(m, sec, n, g->ty->align > 1 ? 2u : 1u,
+                                                         pass == 0 ? g->init_data : NULL, diag);
+            ok = sgcc_elf_module_add_symbol(m, g->name, sec, off, n,
+                                            (g->is_static || g->name[0] == '.') ? SGCC_ELFB_LOCAL : SGCC_ELFB_GLOBAL,
+                                            SGCC_ELFT_OBJECT, diag);
+            for (const sgcc_greloc_t *gr = g->init_relocs; ok && pass == 0 && gr; gr = gr->next)
+                ok = sgcc_elf_module_add_reloc(m, sec, off + (uint32_t)gr->offset,
+                                               c->far_data ? SGCC_ELF_R_X86_FAR32 : 20u,
+                                               x86_mobj_sym(c, gr->sym_name), (int32_t)gr->addend, diag);
+        }
+    }
+    for (x86_fixup_t *f = c->fixups; ok && f; f = f->next) {
+        int sec = csec[f->seg_idx];
+        uint32_t off = f->off;
+        if (f->seg_idx == 0) {
+            if (off < startup_len) sec = startup_sec;
+            else if (off < rt_end) { sec = rt_sec; off -= startup_len; }
+            else off -= rt_end;
+        }
+        if (sec < 0) continue; // 入れなかった実行時の中
+        uint32_t type = 20;    // R_386_16（medium の関数は、リンカが CSEG0 の中継の番地にする）
+        int32_t add = f->addend;
+        const char *sym = f->kind == X86_FIX_FPCONST ? "__x86_fpconst" : x86_mobj_sym(c, f->sym);
+        switch (f->kind) {
+        case X86_FIX_SEG16: type = SGCC_ELF_R_X86_SEG16; break;
+        case X86_FIX_FAR_CALL: type = SGCC_ELF_R_X86_FAR32; off += 1u; break;
+        case X86_FIX_LOAD_FAR_PTR: type = SGCC_ELF_R_X86_LDFAR; off += 1u; break;
+        case X86_FIX_REL16: type = 21; off += 1u; add -= 2; break; // R_386_PC16
+        default: break;
+        }
+        ok = sgcc_elf_module_add_reloc(m, sec, off, type, sym, add, diag);
+    }
+    ok = ok && !diag->has_error && sgcc_elf_module_write(m, out_data, out_len, diag);
+    sgcc_elf_module_free(m);
+    free(csec);
+    return ok;
+}
+
+static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char *out_path,
+                               uint8_t **out_data, uint32_t *out_len) {
     sgcc_diag_t *diag = c->diag;
     const char *entry_sym = unit->args_wrapper ? "__sgcc_start_main" : "main";
     uint32_t main_arg_bytes = x86_main_arg_bytes(c, unit);
+    const bool obj = out_data != NULL;
+    // 起動の中の番地は、オブジェクトではリンカの記号にする
+#define MSTART_FIX(k, name) do { if (obj) add_fix(c, c->code.len, (k), false, (name), 0); } while (0)
 
     uint32_t cseg_limit = 0xD000u; // ~52KB per code segment (leaves room for thunks & last fn)
     uint32_t dseg_limit = 0xE000u; // ~56KB per data segment
@@ -3267,11 +3412,13 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
     // ---- 1. CSEG[0]: startup + dynamic runtime ----
     if (x86_cseg_new(c) < 0) { sgcc_error(diag, NULL, 0, "x86: out of memory"); return false; }
 
+    if (obj && !x86_find_defined_func(unit, "main")) goto startup_done; // main のあるファイルにだけ置く
     // Startup at CS:0x0000 (ES=DS=PSP on DOS entry)
     // Save DOS memory top paragraph from PSP:0002 into BX
     xb8(&c->code, 0x26u); xb8(&c->code, 0x8Bu); xb8(&c->code, 0x1Eu); xb16(&c->code, 0x0002u); // MOV BX, ES:[0002h]
     xb8(&c->code, 0xB8u); // MOV AX, dgroup_para (MZ reloc)
     c->startup_dseg_off = c->code.len;
+    MSTART_FIX(X86_FIX_SEG16, "__x86_dgroup");
     xb16(&c->code, 0);
     xb8(&c->code, 0x8Eu); xb8(&c->code, 0xD8u); // MOV DS, AX
     xb8(&c->code, 0x8Eu); xb8(&c->code, 0xC0u); // MOV ES, AX
@@ -3288,6 +3435,7 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
         xb16(&c->code, 0);
         xb8(&c->code, 0xB8u); // MOV AX, heap_start_para (MZ reloc)
         c->startup_heap_cur_off = c->code.len;
+        MSTART_FIX(X86_FIX_SEG16, "__x86_heap_start");
         xb16(&c->code, 0);
         xb8(&c->code, 0xA3u);
         add_fix(c, c->code.len, X86_FIX_ABS16, false, "__x86_heap_cur", 0);
@@ -3305,9 +3453,11 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
         // in 32KB (2048-para = 16384-word) chunks (pure 8086 safe!)
         xb8(&c->code, 0xBEu); // MOV SI, extra_bss_para (MZ reloc if nparas > 0)
         c->startup_ebss_para_off = c->code.len;
+        MSTART_FIX(X86_FIX_SEG16, "__x86_ebss");
         xb16(&c->code, 0);
         xb8(&c->code, 0xBAu); // MOV DX, extra_bss_nparas
         c->startup_ebss_nparas_off = c->code.len;
+        MSTART_FIX(X86_FIX_ABS16, "__x86_ebss_paras");
         xb16(&c->code, 0);
         xb8(&c->code, 0xFCu); // CLD
         uint32_t lp_bss = c->code.len;
@@ -3340,9 +3490,11 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
         xb8(&c->code, 0xFCu); // CLD
         xb8(&c->code, 0xBFu);
         c->startup_bss_start_off = c->code.len;
+        MSTART_FIX(X86_FIX_ABS16, "__x86_bss_start");
         xb16(&c->code, 0);
         xb8(&c->code, 0xB9u);
         c->startup_bss_words_off = c->code.len;
+        MSTART_FIX(X86_FIX_ABS16, "__x86_bss_words");
         xb16(&c->code, 0);
         xb8(&c->code, 0xF3u); xb8(&c->code, 0xABu); // REP STOSW
     }
@@ -3360,12 +3512,18 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
     xb8(&c->code, 0xB4u); xb8(&c->code, 0x4Cu); // MOV AH, 4Ch
     xb8(&c->code, 0xCDu); xb8(&c->code, 0x21u); // INT 21h
 
+startup_done:;
+#undef MSTART_FIX
     // Dynamic runtime in CSEG[0]
+    if (obj) xb_align2(&c->code);
+    const uint32_t startup_len = c->code.len;
     x86_emit_dyn_runtime(c);
+    if (obj) xb_align2(&c->code);
+    const uint32_t rt_end = c->code.len;
 
     // ---- 2. Emit reachable user functions (auto-splitting CSEG for far_code) ----
     x86_reach_t reach;
-    x86_build_reach(unit, &reach, false);
+    x86_build_reach(unit, &reach, obj);
     for (sgcc_obj_t *g = unit->globals; g; g = g->next) {
         if (!g->is_func || !g->is_defined) continue;
         if (!x86_reach_has(&reach, g->name)) continue;
@@ -3390,6 +3548,7 @@ static bool x86_emit_multi_exe(x86_ctx_t *c, const sgcc_unit_t *unit, const char
     }
     free(reach.names);
     if (diag->has_error) return false;
+    if (obj) return x86_emit_object_multi(c, startup_len, rt_end, dseg_limit, out_data, out_len);
 
     // For medium model: emit 5-byte JMP FAR thunks in CSEG[0] for all user functions
     if (c->model == X86_MODEL_MEDIUM) {
@@ -3828,7 +3987,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         return ok;
     }
     if (c.multi_exe) {
-        bool ok = x86_emit_multi_exe(&c, unit, out_path);
+        bool ok = x86_emit_multi_exe(&c, unit, out_path, out_data, out_len);
         x86_ctx_free(&c);
         return ok;
     }
@@ -3856,6 +4015,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
         if (c.exe_mode) {
             xb8(&c.code, 0xB8u);                  // MOV AX, データセグメント（MZ 再配置）
             c.startup_dseg_off = c.code.len;
+            if (c.object_mode) add_fix(&c, c.code.len, X86_FIX_SEG16, false, "__x86_dgroup", 0);
             xb16(&c.code, 0);
         } else {
             xb8(&c.code, 0x8Cu); xb8(&c.code, 0xC8u); // MOV AX,CS
@@ -3917,7 +4077,7 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     xb_align2(&c.code);
     c.rt_base = c.code.len;
     for (uint32_t i = 0; i < (uint32_t)sizeof k_x86_rt; i++) xb8(&c.code, k_x86_rt[i]);
-    c.runtime_chunk = x86_chunk_add(&c, ".text", "runtime", 2,
+    c.runtime_chunk = x86_chunk_add(&c, c.exe_mode ? SGCC_ELF_X86_RT_SEC : ".text", "runtime", 2,
                                     (uint32_t)sizeof k_x86_rt, c.rt_base, 0);
 
     // グローバル・文字列のデータ配置
@@ -4217,7 +4377,7 @@ const sgcc_target_t g_sgcc_target_x86_exe = {
     .predef_macros = k_x86_predefs_small,
     .emit_file = x86_emit_file,
     .emit_asm = NULL,
-    .build_object = NULL,
+    .build_object = x86_build_object,
 };
 
 static const sgcc_target_t g_sgcc_target_x86_medium = {
@@ -4227,7 +4387,7 @@ static const sgcc_target_t g_sgcc_target_x86_medium = {
     .int_size = 2, .int_align = 2, .double_align = 2,
     .is_little_endian = true, .char_is_unsigned = true,
     .out_ext = ".exe", .predef_macros = k_x86_predefs_medium,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
 };
 static const sgcc_target_t g_sgcc_target_x86_compact = {
     .name = "x86-exe",
@@ -4236,7 +4396,7 @@ static const sgcc_target_t g_sgcc_target_x86_compact = {
     .int_size = 2, .int_align = 2, .double_align = 2,
     .is_little_endian = true, .char_is_unsigned = true,
     .out_ext = ".exe", .predef_macros = k_x86_predefs_compact,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
 };
 static const sgcc_target_t g_sgcc_target_x86_large = {
     .name = "x86-exe",
@@ -4245,7 +4405,7 @@ static const sgcc_target_t g_sgcc_target_x86_large = {
     .int_size = 2, .int_align = 2, .double_align = 2,
     .is_little_endian = true, .char_is_unsigned = true,
     .out_ext = ".exe", .predef_macros = k_x86_predefs_large,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
 };
 static const sgcc_target_t g_sgcc_target_x86_huge = {
     .name = "x86-exe",
@@ -4254,7 +4414,7 @@ static const sgcc_target_t g_sgcc_target_x86_huge = {
     .int_size = 2, .int_align = 2, .double_align = 2,
     .is_little_endian = true, .char_is_unsigned = true,
     .out_ext = ".exe", .predef_macros = k_x86_predefs_huge,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
+    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
 };
 
 const sgcc_target_t g_sgcc_target_x86_ne = {

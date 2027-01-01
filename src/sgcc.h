@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -151,10 +152,97 @@ extern const sgcc_target_t g_sgcc_target_via_nano_dos32;
 extern const sgcc_target_t g_sgcc_target_kaixian;
 extern const sgcc_target_t g_sgcc_target_kaixian_pe;
 extern const sgcc_target_t g_sgcc_target_kaixian_dos32;
+extern const sgcc_target_t g_sgcc_target_athlon;
+extern const sgcc_target_t g_sgcc_target_athlon_pe;
+extern const sgcc_target_t g_sgcc_target_athlon_dos32;
+extern const sgcc_target_t g_sgcc_target_athlon_xp;
+extern const sgcc_target_t g_sgcc_target_athlon_xp_pe;
+extern const sgcc_target_t g_sgcc_target_athlon_xp_dos32;
+extern const sgcc_target_t g_sgcc_target_pentium4;
+extern const sgcc_target_t g_sgcc_target_pentium4_pe;
+extern const sgcc_target_t g_sgcc_target_pentium4_dos32;
+extern const sgcc_target_t g_sgcc_target_prescott;
+extern const sgcc_target_t g_sgcc_target_prescott_pe;
+extern const sgcc_target_t g_sgcc_target_prescott_dos32;
+#define SGCC_X86_64_NTARGETS 22
+extern const sgcc_target_t g_sgcc_targets_x86_64[SGCC_X86_64_NTARGETS]; // 世代ごとに ELF64・PE32+ の順
+
+// ---- x86-64（ロングモード）。athlon64 は名前が athlon で始まるので、ia32 より先に見る ----
+enum { SGCC_X64_SSE3 = 1, SGCC_X64_SSSE3 = 2, SGCC_X64_SSE4A = 4, SGCC_X64_SSE41 = 8, SGCC_X64_SSE42 = 16,
+       SGCC_X64_POPCNT = 32, SGCC_X64_LZCNT = 64, SGCC_X64_CX16 = 128, SGCC_X64_3DNOW = 256,
+       SGCC_X64_AES = 512 }; // AES は PCLMULQDQ も
+// 世代ごとの正式な名前（ターゲットの名前）と、SSE2 の上に足される拡張。なければ -1
+static inline int sgcc_x86_64_cpu_bits(const char *nm, size_t len) {
+    enum { S3 = SGCC_X64_SSE3, SS3 = SGCC_X64_SSSE3, S4A = SGCC_X64_SSE4A, S41 = SGCC_X64_SSE41,
+           S42 = SGCC_X64_SSE42, PC = SGCC_X64_POPCNT, LZ = SGCC_X64_LZCNT, CX = SGCC_X64_CX16,
+           D3 = SGCC_X64_3DNOW, AE = SGCC_X64_AES, V2 = S3 | SS3 | S41 | S42 | PC | CX };
+    static const struct { const char *name; short f; } k[] = {
+        {"x86-64", 0},
+        {"athlon64", D3}, {"k10", D3 | S3 | S4A | PC | LZ | CX},
+        {"bobcat", S3 | SS3 | S4A | PC | LZ | CX}, {"bdver1", V2 | S4A | LZ | AE},
+        {"nocona", S3 | CX}, {"core2", S3 | SS3 | CX}, {"penryn", S3 | SS3 | S41 | CX},
+        {"nehalem", V2}, {"westmere", V2 | AE}, {"x86-64-v2", V2},
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
+        if (strlen(k[i].name) == len && memcmp(k[i].name, nm, len) == 0) return k[i].f;
+    return -1;
+}
+// 別名を正式な名前にする。なければ NULL
+static inline const char *sgcc_x86_64_alias(const char *nm, size_t len) {
+    static const char *const k[][2] = {
+        {"x86_64", "x86-64"}, {"amd64", "x86-64"}, {"x86-64-v1", "x86-64"}, {"x86_64-v1", "x86-64"},
+        {"k8", "athlon64"}, {"opteron", "athlon64"}, {"athlon-64", "athlon64"}, {"athlon-fx", "athlon64"},
+        {"sempron64", "athlon64"}, {"turion64", "athlon64"},
+        {"amdfam10", "k10"}, {"barcelona", "k10"}, {"phenom", "k10"}, {"phenom2", "k10"}, {"shanghai", "k10"},
+        {"athlon2", "k10"},
+        {"btver1", "bobcat"}, {"bulldozer", "bdver1"}, {"amd-fx", "bdver1"},
+        {"prescott64", "nocona"}, {"pentium4-64", "nocona"}, {"pentium-d", "nocona"}, {"em64t", "nocona"},
+        {"core2duo", "core2"}, {"core2-duo", "core2"}, {"merom", "core2"}, {"conroe", "core2"},
+        {"wolfdale", "penryn"}, {"yorkfield", "penryn"}, {"core2-sse4.1", "penryn"},
+        {"corei7", "nehalem"}, {"bloomfield", "nehalem"}, {"lynnfield", "nehalem"}, {"clarkdale", "westmere"},
+        {"x86_64-v2", "x86-64-v2"},
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
+        if (strlen(k[i][0]) == len && memcmp(k[i][0], nm, len) == 0) return k[i][1];
+    return NULL;
+}
+static inline size_t sgcc_x86_64_base_len(const char *nm) { // 末尾の -pe を除いた長さ
+    const size_t n = strlen(nm);
+    return (n > 3u && strcmp(nm + n - 3u, "-pe") == 0) ? n - 3u : n;
+}
+static inline bool sgcc_name_is_x86_64(const char *nm) {
+    return nm && sgcc_x86_64_cpu_bits(nm, sgcc_x86_64_base_len(nm)) >= 0;
+}
+static inline bool sgcc_target_is_x86_64(const sgcc_target_t *t) {
+    return t && sgcc_name_is_x86_64(t->name);
+}
+static inline bool sgcc_target_is_x86_64_pe(const sgcc_target_t *t) {
+    return sgcc_target_is_x86_64(t) && t->long_size == 4;
+}
+// 使える拡張。--cpu があればターゲットの名前より優先（SGCC_X64_* の組）。知らない --cpu は -1
+static inline int sgcc_x86_64_features(const char *target, const char *cpu) {
+    if (cpu && *cpu) {
+        const size_t n = strlen(cpu);
+        // K8 はリビジョン E から SSE3 が付いた
+        if (strcmp(cpu, "athlon64-sse3") == 0 || strcmp(cpu, "k8-sse3") == 0 || strcmp(cpu, "opteron-sse3") == 0)
+            return SGCC_X64_3DNOW | SGCC_X64_SSE3;
+        const char *const a = sgcc_x86_64_alias(cpu, n);
+        return a ? sgcc_x86_64_cpu_bits(a, strlen(a)) : sgcc_x86_64_cpu_bits(cpu, n);
+    }
+    const int f = target ? sgcc_x86_64_cpu_bits(target, sgcc_x86_64_base_len(target)) : 0;
+    return (f < 0) ? 0 : f;
+}
 extern const sgcc_target_t g_sgcc_target_6502;
 extern const sgcc_target_t g_sgcc_target_z80;
 extern const sgcc_target_t g_sgcc_target_68000;
 extern const sgcc_target_t g_sgcc_target_68000_os9;
+extern const sgcc_target_t g_sgcc_target_6809;
+extern const sgcc_target_t g_sgcc_target_6809_os9;
+// ヘッダは宣言だけで、実体をコンパイラが用意する変数。-c ではどの .o も弱い定義を持ち、リンクで 1 つになる
+static inline bool sgcc_is_shared_var(const char *nm) {
+    return strcmp(nm, "errno") == 0 || strcmp(nm, "_sgcc_sig_tbl") == 0;
+}
+static inline bool sgcc_name_is_6809(const char *nm) { return nm && nm[0] == '6' && nm[1] == '8' && nm[2] == '0' && nm[3] == '9'; }
 extern const sgcc_target_t g_sgcc_target_68000_human;
 extern const sgcc_target_t g_sgcc_target_68000_cpm;
 extern const sgcc_target_t g_sgcc_target_cray1;
@@ -182,6 +270,41 @@ bool sgcc_i386_has_cyrix_emmi(const sgcc_target_t *t, const sgcc_opts_t *opts);
 int  sgcc_i386_padlock_level(const sgcc_target_t *t, const sgcc_opts_t *opts);
 bool sgcc_i386_has_zhaoxin_gmi(const sgcc_target_t *t, const sgcc_opts_t *opts);
 bool sgcc_i386_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts);
+
+// AMD K7 の世代を --cpu の名前から決める（0 = 該当しない）。プリプロセッサとコード生成で共用する
+enum {
+    SGCC_K7_ATHLON = 1, // Athlon / Duron: P6 + MMX + MMX 拡張 + 3DNow! + 3DNow! 拡張
+    SGCC_K7_XP          // Athlon 4 / XP / MP: さらに SSE
+};
+static inline int sgcc_k7_sub_from_name(const char *c) {
+    static const struct { const char *name; unsigned char sub; } k[] = {
+        {"athlon", SGCC_K7_ATHLON}, {"k7", SGCC_K7_ATHLON}, {"athlon-tbird", SGCC_K7_ATHLON},
+        {"thunderbird", SGCC_K7_ATHLON}, {"duron", SGCC_K7_ATHLON},
+        {"athlon-xp", SGCC_K7_XP}, {"athlonxp", SGCC_K7_XP}, {"athlon-4", SGCC_K7_XP},
+        {"athlon-mp", SGCC_K7_XP}, {"duron-morgan", SGCC_K7_XP}, {"geode-nx", SGCC_K7_XP},
+    };
+    for (size_t i = 0; c && i < sizeof k / sizeof k[0]; i++)
+        if (strcmp(c, k[i].name) == 0) return k[i].sub;
+    return 0;
+}
+// SSE2 より新しい 32 ビットの Intel を名前から決める（0 = 該当しない）
+enum {
+    SGCC_P4_SSE2 = 1, // Pentium 4（Willamette / Northwood）・Pentium M: P6 + MMX + SSE + SSE2
+    SGCC_P4_SSE3      // Prescott・Core Duo（Yonah）: さらに SSE3
+};
+static inline int sgcc_p4_sub_from_name(const char *c) {
+    static const struct { const char *name; unsigned char sub; } k[] = {
+        {"pentium4", SGCC_P4_SSE2}, {"pentium-4", SGCC_P4_SSE2}, {"p4", SGCC_P4_SSE2},
+        {"willamette", SGCC_P4_SSE2}, {"northwood", SGCC_P4_SSE2}, {"pentium4m", SGCC_P4_SSE2},
+        {"pentium-m", SGCC_P4_SSE2}, {"banias", SGCC_P4_SSE2}, {"dothan", SGCC_P4_SSE2},
+        {"sse2", SGCC_P4_SSE2},
+        {"prescott", SGCC_P4_SSE3}, {"pentium4e", SGCC_P4_SSE3}, {"yonah", SGCC_P4_SSE3},
+        {"core-duo", SGCC_P4_SSE3}, {"core-solo", SGCC_P4_SSE3}, {"sse3", SGCC_P4_SSE3},
+    };
+    for (size_t i = 0; c && i < sizeof k / sizeof k[0]; i++)
+        if (strcmp(c, k[i].name) == 0) return k[i].sub;
+    return 0;
+}
 const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt,
                                             const sgcc_opts_t *opts,
                                             sgcc_diag_t *diag);
@@ -569,6 +692,12 @@ sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *
 // src は free する
 bool sgcc_parse_add_source(sgcc_unit_t *u, char *src, const char *filename,
                            const sgcc_names_t *need, const sgcc_opts_t *opts, sgcc_diag_t *diag);
+// 複数の .c を 1 つの単位にまとめるとき: ファイルの外の static な名前に「.s番号」を付けて分ける
+// （標準ヘッダの中はそのまま）。返した領域は、トークンを返したあとで free する
+char *sgcc_split_statics(sgcc_tok_t *tok, const char *text, int file_no);
+// 2 つ目からの .c（前処理ずみ）を足す
+bool sgcc_parse_add_user_source(sgcc_unit_t *u, const char *pp, const char *filename, int file_no,
+                                sgcc_diag_t *diag);
 bool sgcc_parse_add_program_source(sgcc_unit_t *u, const char *src, const char *filename,
                                    const sgcc_opts_t *opts, sgcc_diag_t *diag);
 // 非 M33 の main(int argc, char **argv) に、環境のコマンド行から argc/argv を渡す

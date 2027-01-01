@@ -9,8 +9,13 @@
  * メモリ上の double/float は対象 CPU のエンディアンのままのビット列。
  * __sgcc_rt_rd32/wr32（または hi/lo/sethi/setlo）で読み書きする。
  */
+#ifdef __LP64__
+typedef unsigned int u32;
+typedef int s32;
+#else
 typedef unsigned long u32;
 typedef long s32;
+#endif
 typedef unsigned char u8;
 
 #ifndef SGCC_BE

@@ -3145,6 +3145,8 @@ static bool emit_object_z80(tz80_ctx_t *c, uint8_t **out_data, uint32_t *out_len
         } else if (g && !g->is_func && !g->is_extern) {
             bind = g->is_static ? SGCC_ELFB_LOCAL : SGCC_ELFB_GLOBAL;
             type = SGCC_ELFT_OBJECT; sz = g->ty && g->ty->size > 0 ? (uint32_t)g->ty->size : 0u;
+        } else if (sgcc_is_shared_var(nm)) {
+            bind = SGCC_ELFB_WEAK; type = SGCC_ELFT_OBJECT;
         } else if (tz80_is_internal_sym(nm)) {
             bind = SGCC_ELFB_LOCAL; type = SGCC_ELFT_NOTYPE;
         } else if (tz80_is_builtin_sym(nm)) {

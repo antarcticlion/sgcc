@@ -17,9 +17,11 @@ set(SGCC_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_m33.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_x86.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_i386.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/target_x86_64.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_6502.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_z80.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_68000.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/target_6809.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_cray1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_agc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_s370.c
@@ -133,18 +135,30 @@ else()
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_i386.py
                         --sgcc $<TARGET_FILE:sgcc> --part vendor
             )
-            if(NOT WIN32)
-                add_test(
-                    NAME test_sgcc_agc
-                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_agc.py
-                            --sgcc $<TARGET_FILE:sgcc>
-                )
-                add_test(
-                    NAME test_sgcc_regress
-                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_regress.py
-                            --sgcc $<TARGET_FILE:sgcc>
-                )
-            endif()
+            add_test(
+                NAME test_sgcc_x86_64
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_x86_64.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_6809
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_6809.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_agc
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_agc.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_regress
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_regress.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            # Windows の Python は、標準では UTF-8 で読み書きしない
+            set_tests_properties(test_sgcc test_sgcc_x86_models test_sgcc_x86_ne test_sgcc_x86_fpu test_sgcc_necv
+                test_sgcc_i386 test_sgcc_i386_vendor test_sgcc_x86_64 test_sgcc_6809 test_sgcc_agc test_sgcc_regress
+                PROPERTIES ENVIRONMENT PYTHONUTF8=1)
         endif()
     endif()
 endif()

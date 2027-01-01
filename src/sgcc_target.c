@@ -6,7 +6,7 @@
 #include "sgcc_link.h"
 #include <string.h>
 
-#define SGCC_MAX_TARGETS 128
+#define SGCC_MAX_TARGETS 160
 
 static const sgcc_target_t *g_targets[SGCC_MAX_TARGETS];
 static int g_n_targets = 0;
@@ -81,12 +81,27 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_kaixian);
     sgcc_target_register(&g_sgcc_target_kaixian_pe);
     sgcc_target_register(&g_sgcc_target_kaixian_dos32);
+    sgcc_target_register(&g_sgcc_target_athlon);
+    sgcc_target_register(&g_sgcc_target_athlon_pe);
+    sgcc_target_register(&g_sgcc_target_athlon_dos32);
+    sgcc_target_register(&g_sgcc_target_athlon_xp);
+    sgcc_target_register(&g_sgcc_target_athlon_xp_pe);
+    sgcc_target_register(&g_sgcc_target_athlon_xp_dos32);
+    sgcc_target_register(&g_sgcc_target_pentium4);
+    sgcc_target_register(&g_sgcc_target_pentium4_pe);
+    sgcc_target_register(&g_sgcc_target_pentium4_dos32);
+    sgcc_target_register(&g_sgcc_target_prescott);
+    sgcc_target_register(&g_sgcc_target_prescott_pe);
+    sgcc_target_register(&g_sgcc_target_prescott_dos32);
+    for (int i = 0; i < SGCC_X86_64_NTARGETS; i++) sgcc_target_register(&g_sgcc_targets_x86_64[i]);
     sgcc_target_register(&g_sgcc_target_6502);
     sgcc_target_register(&g_sgcc_target_z80);
     sgcc_target_register(&g_sgcc_target_68000);
     sgcc_target_register(&g_sgcc_target_68000_os9);
     sgcc_target_register(&g_sgcc_target_68000_human);
     sgcc_target_register(&g_sgcc_target_68000_cpm);
+    sgcc_target_register(&g_sgcc_target_6809);
+    sgcc_target_register(&g_sgcc_target_6809_os9);
     sgcc_target_register(&g_sgcc_target_cray1);
     sgcc_target_register(&g_sgcc_target_agc);
     sgcc_target_register(&g_sgcc_target_agc_64k);
@@ -94,6 +109,8 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_hitac10);
     sgcc_h10_register_link_hooks(&g_sgcc_h10_link_hooks);
     sgcc_i386_register_rt_hook(sgcc_i386_get_rt_hook());
+    sgcc_x86_64_register_rt_hook(sgcc_x86_64_get_rt_hook());
+    sgcc_m6809_register_rt_hook(sgcc_m6809_get_rt_hook());
 }
 
 const sgcc_target_t *sgcc_target_find(const char *name) {
@@ -305,6 +322,64 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         strcmp(name, "via-nano-le") == 0)
         return &g_sgcc_target_via_nano_dos32;
     // Zhaoxin KaiXian (KX-5000 / KX-6000 / KX-7000 GMI SM3/SM4/SM2)
+    {   // x86-64 の別名（末尾の -pe で PE32+）
+        const size_t bl = sgcc_x86_64_base_len(name);
+        const char *const base = sgcc_x86_64_alias(name, bl);
+        for (int i = 0; (base != NULL) && (i < SGCC_X86_64_NTARGETS); i++) {
+            const sgcc_target_t *const t = &g_sgcc_targets_x86_64[i];
+            if ((sgcc_x86_64_base_len(t->name) == strlen(base)) && (strncmp(t->name, base, strlen(base)) == 0) &&
+                (sgcc_target_is_x86_64_pe(t) == (name[bl] != '\0'))) return t;
+        }
+    }
+    {   // Pentium 4 世代の別名（末尾の -pe・-dos32 で形式を選ぶ）
+        static const sgcc_target_t *const p4[2][3] = {
+            {&g_sgcc_target_pentium4, &g_sgcc_target_pentium4_pe, &g_sgcc_target_pentium4_dos32},
+            {&g_sgcc_target_prescott, &g_sgcc_target_prescott_pe, &g_sgcc_target_prescott_dos32}};
+        char base[32];
+        size_t n = strlen(name);
+        int fmt = 0;
+        if (n > 3u && strcmp(name + n - 3u, "-pe") == 0) { fmt = 1; n -= 3u; }
+        else if (n > 6u && strcmp(name + n - 6u, "-dos32") == 0) { fmt = 2; n -= 6u; }
+        if (n < sizeof base) {
+            memcpy(base, name, n);
+            base[n] = '\0';
+            const int sub = sgcc_p4_sub_from_name(base);
+            if (sub > 0) return p4[sub - 1][fmt];
+        }
+    }
+    if (strcmp(name, "athlon") == 0 ||
+        strcmp(name, "k7") == 0 ||
+        strcmp(name, "athlon-tbird") == 0 ||
+        strcmp(name, "thunderbird") == 0 ||
+        strcmp(name, "duron") == 0)
+        return &g_sgcc_target_athlon;
+    if (strcmp(name, "athlon-pe") == 0 ||
+        strcmp(name, "k7-pe") == 0 ||
+        strcmp(name, "athlon-tbird-pe") == 0 ||
+        strcmp(name, "thunderbird-pe") == 0 ||
+        strcmp(name, "duron-pe") == 0)
+        return &g_sgcc_target_athlon_pe;
+    if (strcmp(name, "athlon-dos32") == 0 ||
+        strcmp(name, "k7-dos32") == 0 ||
+        strcmp(name, "athlon-tbird-dos32") == 0 ||
+        strcmp(name, "thunderbird-dos32") == 0 ||
+        strcmp(name, "duron-dos32") == 0)
+        return &g_sgcc_target_athlon_dos32;
+    if (strcmp(name, "athlon-xp") == 0 ||
+        strcmp(name, "athlonxp") == 0 ||
+        strcmp(name, "athlon-mp") == 0 ||
+        strcmp(name, "athlon-4") == 0)
+        return &g_sgcc_target_athlon_xp;
+    if (strcmp(name, "athlon-xp-pe") == 0 ||
+        strcmp(name, "athlonxp-pe") == 0 ||
+        strcmp(name, "athlon-mp-pe") == 0 ||
+        strcmp(name, "athlon-4-pe") == 0)
+        return &g_sgcc_target_athlon_xp_pe;
+    if (strcmp(name, "athlon-xp-dos32") == 0 ||
+        strcmp(name, "athlonxp-dos32") == 0 ||
+        strcmp(name, "athlon-mp-dos32") == 0 ||
+        strcmp(name, "athlon-4-dos32") == 0)
+        return &g_sgcc_target_athlon_xp_dos32;
     if (strcmp(name, "kaixian") == 0 || strcmp(name, "zhaoxin") == 0 ||
         strcmp(name, "kx5000") == 0 || strcmp(name, "kx6000") == 0 ||
         strcmp(name, "kx7000") == 0 || strcmp(name, "kx-5000") == 0 ||
@@ -337,6 +412,12 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
     if (strcmp(name, "cpm68k") == 0 || strcmp(name, "cpm-68k") == 0 ||
         strcmp(name, "68000-cpm68k") == 0 || strcmp(name, "68000-cpm-68k") == 0)
         return &g_sgcc_target_68000_cpm;
+    if (strcmp(name, "mc6809") == 0 || strcmp(name, "m6809") == 0 || strcmp(name, "6809e") == 0 ||
+        strcmp(name, "6309") == 0 || strcmp(name, "6809-flat") == 0)
+        return &g_sgcc_target_6809;
+    if (strcmp(name, "os9-6809") == 0 || strcmp(name, "m6809-os9") == 0 || strcmp(name, "mc6809-os9") == 0 ||
+        strcmp(name, "6309-os9") == 0 || strcmp(name, "coco-os9") == 0)
+        return &g_sgcc_target_6809_os9;
     if (strcmp(name, "cray1") == 0 || strcmp(name, "cray-1") == 0 ||
         strcmp(name, "cray") == 0 || strcmp(name, "cry") == 0)
         return &g_sgcc_target_cray1;

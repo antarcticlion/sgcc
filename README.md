@@ -32,9 +32,16 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 - `cyrix-mii` / `cyrix-mii-pe` / `cyrix-mii-dos32`: Cyrix 6x86MX / MII (P6 `CMOVcc` + MMX) (aliases: `6x86mx`, `mii`, `m2`; built-in `<cyrixmmx.h>`, 12 EMMI instructions, `SMINT`/`RDSHR`/`WRSHR`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
 - `via-c3` / `via-c7` / `via-nano` (+ `-pe` / `-dos32`): VIA C3 (Nehemiah and later) / C7 / Nano (P6 + MMX + SSE) (aliases: `nehemiah`, `esther`, `isaiah`; built-in `<viapadlock.h>`, PadLock `XSTORE` and AES `XCRYPT*`; C7/Nano add AES-CTR, `XSHA1`/`XSHA256`, `MONTMUL`; C3 only: `ALTINST` jump) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
 - `kaixian` / `kaixian-pe` / `kaixian-dos32`: Zhaoxin KaiXian (P6 + MMX + SSE, 32-bit code) (aliases: `zhaoxin`, `kx5000`, `kx6000`, `kx7000`; built-in `<zhaoxingmi.h>`, all of `<viapadlock.h>` plus SM2/SM3/SM4 GMI, `XSHA384`/`XSHA512`, `MONTMUL2`, `XMODEXP`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `athlon` / `athlon-xp` (+ `-pe` / `-dos32`): AMD K7 (P6 + MMX + MMX extensions + 3DNow!+; `athlon-xp` adds SSE) (aliases: `k7`, `duron`, `athlon-mp`, ...) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- `pentium4` / `prescott` (+ `-pe` / `-dos32`): Intel Pentium 4, 32-bit (P6 + MMX + SSE + SSE2; `prescott` adds SSE3) (aliases: `p4`, `willamette`, `northwood`, `pentium-m`; `yonah`, `core-duo`) -> Linux ELF32 / flat / Win32 PE32 / DOS32 LE
+- x86-64 (each also as `-pe`) -> Linux static ELF64 / ELF64 `.o` (linkable with gcc `.o`) / Windows PE32+ `.exe` / `.dll`:
+  - `x86-64` (baseline, SSE2; aliases `amd64`, `x86_64`), `x86-64-v2`
+  - AMD: `athlon64` (K8, 3DNow!+; `--cpu=athlon64-sse3`), `k10` (SSE3, SSE4a, POPCNT, LZCNT), `bobcat`, `bdver1`
+  - Intel: `nocona` (SSE3), `core2` (SSSE3), `penryn` (SSE4.1), `nehalem` (SSE4.2, POPCNT), `westmere` (AES, PCLMULQDQ)
 - `6502`: MOS 6502 / WDC 65C02 -> flat binary / CP/M-65 `.com` / ELF `.o`
 - `z80`: Zilog Z80 -> CP/M-80 `.com` / ELF `.o`
 - `68000`: Motorola 68000 -> flat / Human68k / CP/M-68K / OS-9 / ELF `.o`
+- `6809`: Motorola MC6809 -> flat image `.689` at `$0000` (`SG6809` header, 8-byte console I/O block at `$E000`) / `.s` / ELF `.o`; `6809-os9`: OS-9/6809 program module `.os9` (position independent, reentrant; arguments, heap and file I/O) (aliases: `mc6809`, `6809e`, `6309`; `os9-6809`, `coco-os9`)
 - `cray1`: Cray-1 (native LP64 backend + C99 standard library) -> `.cry` / `.s`
 - `agc`: Apollo Guidance Computer Block II (full 36-bank 36,864-word ROM, `--fmt=flat|vagc`, standard library & `<agc.h>`) -> `.agc` / `.s`
 - `agc-64k`: Extended 64K-word AGC emulator target (64 ROM banks, 256 RAM banks, 2-word data pointers) -> `.agc` / `.s`
@@ -118,9 +125,14 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 ./build/sgcc --target=x86-exe --cpu=v30 necapp.c -o necapp.exe
 ./build/sgcc --target=via-c7 aes.c -o aes_c7
 ./build/sgcc --target=kaixian-pe sm4.c -o sm4.exe
+./build/sgcc --target=pentium4 sse2.c -o sse2_p4
+./build/sgcc --target=athlon64 hello.c -o hello64
+./build/sgcc --target=x86-64-v2-pe win64app.c -o win64app.exe
 ./build/sgcc --disasm --target=ct386 ssv.exe    # executables carry no CPU tag: name it to decode vendor opcodes
 ./build/sgcc --target=z80 hello.c -o hello.com
 ./build/sgcc --target=6502 -c module.c -o module.o
+./build/sgcc --target=6809 hello.c -o hello.689
+./build/sgcc --target=6809-os9 hello.c -o hello.os9
 ./build/sgcc --target=cray1 hello.c -o hello.cry
 ./build/sgcc --target=agc hello.c -o hello.agc
 ./build/sgcc --target=hitac10 hello.c -o hello.bin
@@ -133,7 +145,7 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 - `sdk/sgx/` — Minimal sgnano SGX ABI headers and SGX cross-build SDK
 - `cmake/` — Cross-compilation toolchain file (`arm-none-eabi-sgx.cmake`)
 - `tools/` — Code generators (`gen_sgcc_soft_rt.py`, `gen_sgcc_iconv.py`, `gen_cray1_libc.py`)
-- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ, `hwtest/run_ne.c` Win16 NE, and `hwtest/run_pe32.c` Win32 PE32 / DOS32 LE test runners)
+- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ, `hwtest/run_ne.c` Win16 NE, `hwtest/run_6809.c` MC6809 flat / OS-9, and `hwtest/run_pe32.c` Win32 PE32 / DOS32 LE test runners)
 - `docs/` — Specification (`SPEC_sgcc.md`), manual (`sgcc_manual.md`), man pages (`man/`), and design notes (`notes/`)
 - `.github/workflows/ci.yml` — CI matrix for Linux, Windows (MSVC & MinGW-w64), and sgnano SGX
 
