@@ -24,7 +24,7 @@ static uint32_t m9_index(const uint8_t *p, uint32_t n, uint32_t at, char *t, siz
     if (m == 8u) snprintf(t, cap, "%s%d,%c%s", lb, (int)(int8_t)p[1], r, rb);
     else if (m == 9u) snprintf(t, cap, "%s$%04X,%c%s", lb, w & 0xFFFFu, r, rb);
     else if (m == 15u) snprintf(t, cap, "[$%04X]", w & 0xFFFFu);
-    else snprintf(t, cap, "%s$%04X,PCR%s", lb, (at + len + w) & 0xFFFFu, rb);
+    else snprintf(t, cap, "%s$%04X,PCR%s", lb, (unsigned)((at + len + w) & 0xFFFFu), rb);
     return len;
 }
 static bool dec6809(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *out) {
@@ -90,8 +90,8 @@ static bool dec6809(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *ou
     case M9_I16: snprintf(t, sizeof t, "#$%04X", v16); break;
     case M9_DIR: snprintf(t, sizeof t, "<$%02X", v8); break;
     case M9_EXT: snprintf(t, sizeof t, "$%04X", v16); break;
-    case M9_R8: snprintf(t, sizeof t, "$%04X", (addr + i + (unsigned)(int)(int8_t)v8) & 0xFFFFu); break;
-    case M9_R16: snprintf(t, sizeof t, "$%04X", (addr + i + v16) & 0xFFFFu); break;
+    case M9_R8: snprintf(t, sizeof t, "$%04X", (unsigned)((addr + i + (unsigned)(int)(int8_t)v8) & 0xFFFFu)); break;
+    case M9_R16: snprintf(t, sizeof t, "$%04X", (unsigned)((addr + i + v16) & 0xFFFFu)); break;
     case M9_IDX: {
         const uint32_t k = m9_index(p + i - 1u, n - i + 1u, addr + i - 1u, t, sizeof t);
         if (k == 0) goto bad;

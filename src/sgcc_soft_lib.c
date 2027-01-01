@@ -3,6 +3,23 @@
  * 名前はすべて __sgcc_std_*。利用者が同じ名前の関数を定義していないときだけ呼び出しを
  * この名前へ付け替える（sgcc_soft.c）。
  */
+#ifdef __SGCC_VAX__
+/* D_floating には無限大・NaN・-0 が無い。無限大の代わりは最大の値、NaN の代わりは 0 */
+int __vax_exp(double x);             /* 指数の欄（0.1f の形、下駄 128） */
+double __vax_ldexp(double x, int n); /* 入らなければ 0 か最大の値 */
+double __vax_trunc(double x);
+#define __sgcc_l_inf() 1.7014118346046923e+38
+#define __sgcc_l_nan() 0.0
+#define __sgcc_l_absd(x) __sgcc_std_fabs(x)
+#define __sgcc_l_isnan(x) 0
+#define __sgcc_l_isinf(x) 0
+#define __sgcc_l_signbit(x) ((x) < 0.0)
+#define L_EXP_MAX 88.029691931113054
+#define L_EXP_MIN -88.722839111672999
+double __sgcc_std_fabs(double x) { return x < 0.0 ? -x : x; }
+#else
+#define L_EXP_MAX 709.782712893383973096
+#define L_EXP_MIN -745.13321910194110842
 static double __sgcc_l_inf(void) {
     double d;
     __sgcc_rt_sethi(&d, 0x7FF00000u);
@@ -29,6 +46,7 @@ static long __sgcc_l_signbit(double x) {
 }
 
 double __sgcc_std_fabs(double x) { return __sgcc_l_absd(x); }
+#endif
 float __sgcc_std_fabsf(float x) { return (float)__sgcc_l_absd((double)x); }
 double __sgcc_std_sqrt(double x) {
     double r;
@@ -40,6 +58,11 @@ float __sgcc_std_sqrtf(float x) {
     __sgcc_f32_sqrt(&r, &x);
     return r;
 }
+#ifdef __SGCC_VAX__
+double __sgcc_std_copysign(double x, double y) { return ((x < 0.0) != (y < 0.0)) ? -x : x; }
+double __sgcc_std_ldexp(double x, int n) { return __vax_ldexp(x, n); }
+double __sgcc_std_trunc(double x) { return __vax_trunc(x); }
+#else
 double __sgcc_std_copysign(double x, double y) {
     u32 h = (__sgcc_rt_hi(&x) & 0x7FFFFFFFu) | (__sgcc_rt_hi(&y) & 0x80000000u);
     __sgcc_rt_sethi(&x, h);
@@ -125,6 +148,7 @@ double __sgcc_std_trunc(double x) {
     __sgcc_rt_setlo(&x, l);
     return x;
 }
+#endif
 double __sgcc_std_floor(double x) {
     double t = __sgcc_std_trunc(x);
     if (x < 0.0 && t != x) return t - 1.0;
@@ -255,6 +279,9 @@ double __sgcc_std_acos(double x) {
 }
 double __sgcc_std_atan2(double y, double x) {
     if (__sgcc_l_isnan(x) || __sgcc_l_isnan(y)) return __sgcc_l_nan();
+#ifdef __SGCC_VAX__
+    if (x != 0.0 && __vax_exp(y) - __vax_exp(x) > 100) return y < 0.0 ? -1.57079632679489661923 : 1.57079632679489661923;
+#endif
     if (x > 0.0) return __sgcc_std_atan(y / x);
     if (x < 0.0) {
         double a = __sgcc_std_atan(y / x);
@@ -269,8 +296,8 @@ double __sgcc_std_atan2(double y, double x) {
 /* ---- 指数・対数 ---- */
 double __sgcc_std_exp(double x) {
     if (__sgcc_l_isnan(x)) return x;
-    if (x > 709.782712893383973096) return __sgcc_l_inf();
-    if (x < -745.13321910194110842) return 0.0;
+    if (x > L_EXP_MAX) return __sgcc_l_inf();
+    if (x < L_EXP_MIN) return 0.0;
     long k = (long)__sgcc_std_round(x * 1.44269504088896340736);
     double fk = (double)k;
     double r = ((x - fk * 0.693147180559945286226764) - fk * 2.31904681384629955842e-17);
@@ -299,6 +326,10 @@ double __sgcc_std_log(double x) {
     if (x < 0.0) return __sgcc_l_nan();
     if (x == 0.0) return -__sgcc_l_inf();
     if (__sgcc_l_isinf(x)) return x;
+#ifdef __SGCC_VAX__
+    long k = __vax_exp(x) - 129;
+    double m = __vax_ldexp(x, (int)-k);
+#else
     u32 h = __sgcc_rt_hi(&x), l = __sgcc_rt_lo(&x);
     long k = (long)((h >> 20) & 0x7FFu) - 1023;
     if (k == -1023) {
@@ -309,6 +340,7 @@ double __sgcc_std_log(double x) {
     double m;
     __sgcc_rt_sethi(&m, 0x3FF00000u | (h & 0xFFFFFu));
     __sgcc_rt_setlo(&m, l);
+#endif
     if (m > 1.41421356237309504880) { m = m * 0.5; k++; }
     double f = (m - 1.0) / (m + 1.0);
     double f2 = f * f;
@@ -343,10 +375,20 @@ double __sgcc_std_pow(double x, double y) {
         long neg = n < 0;
         if (neg) n = -n;
         double r = 1.0, base = x;
+#ifdef __SGCC_VAX__
+        /* 途中であふれると例外になるので、収まらないときは対数で求める */
+        long e = __vax_exp(x) - 129;
+        if (x == 0.0) return neg ? __sgcc_l_inf() : 0.0;
+        if (e < 0) e = -e;
+        if (n * (e + 1) > 125) {
+            r = __sgcc_std_exp(ty * __sgcc_std_log(__sgcc_l_absd(x)));
+            return (x < 0.0 && (n & 1)) ? -r : r;
+        }
+#endif
         while (n > 0) {
             if (n & 1) r = r * base;
-            base = base * base;
             n >>= 1;
+            if (n) base = base * base;
         }
         return neg ? 1.0 / r : r;
     }
@@ -378,10 +420,16 @@ double __sgcc_std_cbrt(double x) {
     return neg ? -y : y;
 }
 double __sgcc_std_sinh(double x) {
+#ifdef __SGCC_VAX__
+    if (x < -88.0) return -__sgcc_l_inf();
+#endif
     double e = __sgcc_std_exp(x);
     return (e - 1.0 / e) * 0.5;
 }
 double __sgcc_std_cosh(double x) {
+#ifdef __SGCC_VAX__
+    if (x < -88.0) return __sgcc_l_inf();
+#endif
     double e = __sgcc_std_exp(x);
     return (e + 1.0 / e) * 0.5;
 }
@@ -394,11 +442,12 @@ double __sgcc_std_tanh(double x) {
 double __sgcc_std_asinh(double x) {
     long neg = x < 0.0;
     double a = __sgcc_l_absd(x);
-    double r = __sgcc_std_log(a + __sgcc_std_sqrt(a * a + 1.0));
+    double r = (a > 1e9) ? __sgcc_std_log(a) + 0.69314718055994530942 : __sgcc_std_log(a + __sgcc_std_sqrt(a * a + 1.0));
     return neg ? -r : r;
 }
 double __sgcc_std_acosh(double x) {
     if (x < 1.0) return __sgcc_l_nan();
+    if (x > 1e9) return __sgcc_std_log(x) + 0.69314718055994530942;
     return __sgcc_std_log(x + __sgcc_std_sqrt(x * x - 1.0));
 }
 double __sgcc_std_atanh(double x) {

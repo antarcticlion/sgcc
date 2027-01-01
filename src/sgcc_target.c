@@ -102,6 +102,8 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_68000_cpm);
     sgcc_target_register(&g_sgcc_target_6809);
     sgcc_target_register(&g_sgcc_target_6809_os9);
+    sgcc_target_register(&g_sgcc_target_vax);
+    sgcc_target_register(&g_sgcc_target_vax_bsd);
     sgcc_target_register(&g_sgcc_target_cray1);
     sgcc_target_register(&g_sgcc_target_agc);
     sgcc_target_register(&g_sgcc_target_agc_64k);
@@ -111,6 +113,7 @@ void sgcc_targets_init(void) {
     sgcc_i386_register_rt_hook(sgcc_i386_get_rt_hook());
     sgcc_x86_64_register_rt_hook(sgcc_x86_64_get_rt_hook());
     sgcc_m6809_register_rt_hook(sgcc_m6809_get_rt_hook());
+    sgcc_vax_register_rt_hook(sgcc_vax_get_rt_hook());
 }
 
 const sgcc_target_t *sgcc_target_find(const char *name) {
@@ -418,6 +421,12 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
     if (strcmp(name, "os9-6809") == 0 || strcmp(name, "m6809-os9") == 0 || strcmp(name, "mc6809-os9") == 0 ||
         strcmp(name, "6309-os9") == 0 || strcmp(name, "coco-os9") == 0)
         return &g_sgcc_target_6809_os9;
+    if (strcmp(name, "vax-flat") == 0 || strcmp(name, "microvax") == 0 || strcmp(name, "uvax2") == 0 ||
+        strcmp(name, "microvax2") == 0 || strcmp(name, "vax-11") == 0)
+        return &g_sgcc_target_vax;
+    if (strcmp(name, "vax-43bsd") == 0 || strcmp(name, "vax-4.3bsd") == 0 || strcmp(name, "vax-aout") == 0 ||
+        strcmp(name, "43bsd") == 0)
+        return &g_sgcc_target_vax_bsd;
     if (strcmp(name, "cray1") == 0 || strcmp(name, "cray-1") == 0 ||
         strcmp(name, "cray") == 0 || strcmp(name, "cry") == 0)
         return &g_sgcc_target_cray1;

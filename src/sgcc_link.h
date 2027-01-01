@@ -72,6 +72,7 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
 #define SGCC_ELF_MACHINE_6809 0x6809u // MC6809（sgcc 独自の番号。16 ビットのビッグエンディアン）
 #define SGCC_ELF_M09_OS9 0x1u         // 同、e_flags: OS-9/6809 のモジュール用（位置独立）
+#define SGCC_ELF_MACHINE_VAX 75u      // EM_VAX
 #define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
 enum {
     SGCC_ELF_R6502_NONE = 0,
@@ -118,6 +119,15 @@ enum {
     SGCC_ELF_R_M09_16 = 1,   // 2 バイト絶対番地
     SGCC_ELF_R_M09_PC16 = 2, // 2 バイト相対（PC = 位置 + 2）
     SGCC_ELF_R_M09_OSREF = 3 // 添字のポストバイトと 2 バイト。データなら n,Y、コード側なら n,PCR
+};
+// VAX の再配置。PC 相対は 値 = S + A - 位置（PC の位置の分は A に入れておく）
+enum {
+    SGCC_ELF_R_VAX_32 = 1,
+    SGCC_ELF_R_VAX_16 = 2,
+    SGCC_ELF_R_VAX_8 = 3,
+    SGCC_ELF_R_VAX_PC32 = 4,
+    SGCC_ELF_R_VAX_PC16 = 5,
+    SGCC_ELF_R_VAX_PC8 = 6
 };
 // HITAC 10 (0x4810) の e_flags: bit 0 = 1 なら --cpu=basic（0 は ext）
 #define SGCC_ELF_H10_CPU_BASIC 0x1u
@@ -226,5 +236,10 @@ typedef bool (*sgcc_m6809_rt_hook_fn)(bool os9, bool args, const char *const *ne
                                       uint32_t *out_len, sgcc_diag_t *diag);
 sgcc_m6809_rt_hook_fn sgcc_m6809_get_rt_hook(void);
 void sgcc_m6809_register_rt_hook(sgcc_m6809_rt_hook_fn fn);
+// VAX の同じもの
+typedef bool (*sgcc_vax_rt_hook_fn)(const char *const *need, int n_need, uint8_t **out, uint32_t *out_len,
+                                    sgcc_diag_t *diag);
+sgcc_vax_rt_hook_fn sgcc_vax_get_rt_hook(void);
+void sgcc_vax_register_rt_hook(sgcc_vax_rt_hook_fn fn);
 
 #endif

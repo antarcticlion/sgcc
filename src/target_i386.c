@@ -1013,6 +1013,10 @@ static void i386_store_eax_to_ecx(i386_ctx_t *c, const sgcc_type_t *ty) {
 }
 
 // Convert EAX (int/uint) to ST(0)
+// 演算を符号なしで行う型か。4 バイト未満の型は、符号なしでも int に広がる
+static bool i386_ty_u32(const sgcc_type_t *t) {
+    return t && ((t->is_unsigned && t->size >= 4) || sgcc_ty_is_ptr_like(t));
+}
 static void i386_int_to_fp(i386_ctx_t *c, bool is_unsigned) {
     if (is_unsigned) {
         b_u8(&c->code, 0x6A); b_u8(&c->code, 0); // PUSH 0
@@ -2708,8 +2712,7 @@ static void gen_expr(i386_ctx_t *c, const sgcc_node_t *n) {
         gen_expr(c, n->rhs);
         i386_mov_rr(&c->code, R32_ECX, R32_EAX);
         i386_pop_r(&c->code, R32_EAX); // EAX = lhs, ECX = rhs
-        bool uns = (n->lhs->ty && (n->lhs->ty->is_unsigned || sgcc_ty_is_ptr_like(n->lhs->ty))) ||
-                   (n->rhs->ty && (n->rhs->ty->is_unsigned || sgcc_ty_is_ptr_like(n->rhs->ty)));
+        const bool uns = i386_ty_u32(n->lhs->ty) || i386_ty_u32(n->rhs->ty);
         switch (n->kind) {
         case ND_ADD:    i386_add_rr(&c->code, R32_EAX, R32_ECX); break;
         case ND_SUB:    i386_sub_rr(&c->code, R32_EAX, R32_ECX); break;
@@ -2733,7 +2736,7 @@ static void gen_expr(i386_ctx_t *c, const sgcc_node_t *n) {
         case ND_SHL:    b_u8(&c->code, 0xD3); b_u8(&c->code, 0xE0); break; // SHL EAX, CL
         case ND_SHR:
             b_u8(&c->code, 0xD3);
-            b_u8(&c->code, (n->lhs->ty && n->lhs->ty->is_unsigned) ? 0xE8 : 0xF8); // SHR/SAR EAX, CL
+            b_u8(&c->code, i386_ty_u32(n->lhs->ty) ? 0xE8 : 0xF8); // SHR/SAR EAX, CL
             break;
         case ND_EQ:
             i386_cmp_rr(&c->code, R32_EAX, R32_ECX);
@@ -2898,9 +2901,23 @@ static void gen_stmt(i386_ctx_t *c, const sgcc_node_t *n) {
     }
     case ND_RETURN: {
         if (n->lhs) {
-            gen_expr(c, n->lhs);
             const sgcc_type_t *rty = (c->cur_fn && c->cur_fn->ty) ? c->cur_fn->ty->ret_ty : NULL;
-            if (i386_is_hw_fp(c, rty) && !i386_is_hw_fp(c, n->lhs->ty)) {
+            const sgcc_node_t *const v = n->lhs;
+            sgcc_node_t cast = {0};
+            // char・short・_Bool を返すときは、型の幅にそろえた値を EAX に入れる（呼んだ側はそのまま使う）
+            const bool narrow = rty && rty->size > 0 && rty->size < 4 && !i386_is_mem_ty(c, rty) && v->ty && !i386_is_mem_ty(c, v->ty) &&
+                                !((v->kind == ND_CAST || v->kind == ND_VAR || v->kind == ND_DEREF || v->kind == ND_MEMBER || v->kind == ND_CALL) &&
+                                  v->ty->kind == rty->kind && v->ty->size == rty->size && v->ty->is_unsigned == rty->is_unsigned);
+            if (narrow) {
+                cast.kind = ND_CAST;
+                cast.ty = (sgcc_type_t *)rty;
+                cast.lhs = n->lhs;
+                cast.line = n->line;
+            }
+            gen_expr(c, narrow ? &cast : n->lhs);
+            if (narrow) {
+                // 変換済み
+            } else if (i386_is_hw_fp(c, rty) && !i386_is_hw_fp(c, n->lhs->ty)) {
                 i386_int_to_fp(c, n->lhs->ty && n->lhs->ty->is_unsigned);
             } else if (!i386_is_hw_fp(c, rty) && i386_is_hw_fp(c, n->lhs->ty)) {
                 i386_fp_to_int(c, rty && rty->is_unsigned);

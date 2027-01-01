@@ -68,6 +68,37 @@ static u32 __sgcc_rt_lo(const void *p) { return __sgcc_rt_rd32((const u8 *)p + (
 static void __sgcc_rt_sethi(void *p, u32 v) { __sgcc_rt_wr32((u8 *)p + (SGCC_BE ? 0 : 4), v); }
 static void __sgcc_rt_setlo(void *p, u32 v) { __sgcc_rt_wr32((u8 *)p + (SGCC_BE ? 4 : 0), v); }
 
+#ifdef __SGCC_VAX__
+/* VAX は 64 ビット整数の演算と変換を、実行時（target_vax_rt.inc）のアセンブラで持つ */
+void __sgcc_ll_not(void *out, const void *a);
+void __sgcc_ll_neg(void *out, const void *a);
+void __sgcc_ll_add(void *out, const void *a, const void *b);
+void __sgcc_ll_sub(void *out, const void *a, const void *b);
+void __sgcc_ll_and(void *out, const void *a, const void *b);
+void __sgcc_ll_or(void *out, const void *a, const void *b);
+void __sgcc_ll_xor(void *out, const void *a, const void *b);
+void __sgcc_ll_mul(void *out, const void *a, const void *b);
+void __sgcc_ll_shl(void *out, const void *a, u32 n);
+void __sgcc_ll_shr(void *out, const void *a, u32 n);
+void __sgcc_ll_sar(void *out, const void *a, u32 n);
+int __sgcc_ll_eq(const void *a, const void *b);
+int __sgcc_ll_ne(const void *a, const void *b);
+int __sgcc_ll_ne0(const void *a);
+int __sgcc_ll_ltu(const void *a, const void *b);
+int __sgcc_ll_leu(const void *a, const void *b);
+int __sgcc_ll_lts(const void *a, const void *b);
+int __sgcc_ll_les(const void *a, const void *b);
+void __sgcc_ll_from_s32(void *out, s32 v);
+void __sgcc_ll_from_u32(void *out, u32 v);
+s32 __sgcc_ll_to_s32(const void *a);
+u32 __sgcc_ll_to_u32(const void *a);
+void __sgcc_f32_sqrt(void *out, const void *a);
+void __sgcc_f64_sqrt(void *out, const void *a);
+void __sgcc_f64_to_s64(void *out, const void *a);
+void __sgcc_f64_to_u64(void *out, const void *a);
+void __sgcc_f64_from_s64(void *out, const void *a);
+void __sgcc_f64_from_u64(void *out, const void *a);
+#else
 void __sgcc_ll_not(void *out, const void *a) {
     __sgcc_rt_sethi(out, ~__sgcc_rt_hi(a));
     __sgcc_rt_setlo(out, ~__sgcc_rt_lo(a));
@@ -203,6 +234,7 @@ int __sgcc_ll_les(const void *a, const void *b) {
     }
     return __sgcc_rt_lo(a) <= __sgcc_rt_lo(b);
 }
+#endif
 
 /* 符号つき/なしの 64 ビット除算。qout/rout はどちらか 0 可 */
 void __sgcc_rt_divcore(void *qout, void *rout, const void *a, const void *b,
@@ -285,6 +317,7 @@ void __sgcc_ll_div(void *out, const void *a, const void *b) { __sgcc_rt_divcore(
 void __sgcc_ll_mod(void *out, const void *a, const void *b) { __sgcc_rt_divcore(0, out, a, b, 1u); }
 void __sgcc_ll_divu(void *out, const void *a, const void *b) { __sgcc_rt_divcore(out, 0, a, b, 0u); }
 void __sgcc_ll_modu(void *out, const void *a, const void *b) { __sgcc_rt_divcore(0, out, a, b, 0u); }
+#ifndef __SGCC_VAX__ /* ここから終わりまで: 変換と IEEE 754 の演算 */
 void __sgcc_ll_from_s32(void *out, s32 v) {
     __sgcc_rt_sethi(out, v < 0 ? 0xFFFFFFFFu : 0u);
     __sgcc_rt_setlo(out, (u32)v);
@@ -1167,3 +1200,4 @@ void __sgcc_f64_to_s64(void *out, const void *a) { __f64_to_64bits(out, a, 1u); 
 void __sgcc_f64_to_u64(void *out, const void *a) { __f64_to_64bits(out, a, 0u); }
 void __sgcc_f64_from_s64(void *out, const void *a) { __sgcc_s64_to_f64(out, a); }
 void __sgcc_f64_from_u64(void *out, const void *a) { __sgcc_u64_to_f64(out, a); }
+#endif
