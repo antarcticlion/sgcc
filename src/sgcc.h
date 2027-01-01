@@ -236,6 +236,9 @@ extern const sgcc_target_t g_sgcc_target_6502;
 extern const sgcc_target_t g_sgcc_target_z80;
 extern const sgcc_target_t g_sgcc_target_68000;
 extern const sgcc_target_t g_sgcc_target_68000_os9;
+extern const sgcc_target_t g_sgcc_target_6809;
+extern const sgcc_target_t g_sgcc_target_6809_os9;
+static inline bool sgcc_name_is_6809(const char *nm) { return nm && nm[0] == '6' && nm[1] == '8' && nm[2] == '0' && nm[3] == '9'; }
 extern const sgcc_target_t g_sgcc_target_68000_human;
 extern const sgcc_target_t g_sgcc_target_68000_cpm;
 extern const sgcc_target_t g_sgcc_target_cray1;

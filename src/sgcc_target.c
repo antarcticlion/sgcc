@@ -100,6 +100,8 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_68000_os9);
     sgcc_target_register(&g_sgcc_target_68000_human);
     sgcc_target_register(&g_sgcc_target_68000_cpm);
+    sgcc_target_register(&g_sgcc_target_6809);
+    sgcc_target_register(&g_sgcc_target_6809_os9);
     sgcc_target_register(&g_sgcc_target_cray1);
     sgcc_target_register(&g_sgcc_target_agc);
     sgcc_target_register(&g_sgcc_target_agc_64k);
@@ -108,6 +110,7 @@ void sgcc_targets_init(void) {
     sgcc_h10_register_link_hooks(&g_sgcc_h10_link_hooks);
     sgcc_i386_register_rt_hook(sgcc_i386_get_rt_hook());
     sgcc_x86_64_register_rt_hook(sgcc_x86_64_get_rt_hook());
+    sgcc_m6809_register_rt_hook(sgcc_m6809_get_rt_hook());
 }
 
 const sgcc_target_t *sgcc_target_find(const char *name) {
@@ -409,6 +412,12 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
     if (strcmp(name, "cpm68k") == 0 || strcmp(name, "cpm-68k") == 0 ||
         strcmp(name, "68000-cpm68k") == 0 || strcmp(name, "68000-cpm-68k") == 0)
         return &g_sgcc_target_68000_cpm;
+    if (strcmp(name, "mc6809") == 0 || strcmp(name, "m6809") == 0 || strcmp(name, "6809e") == 0 ||
+        strcmp(name, "6309") == 0 || strcmp(name, "6809-flat") == 0)
+        return &g_sgcc_target_6809;
+    if (strcmp(name, "os9-6809") == 0 || strcmp(name, "m6809-os9") == 0 || strcmp(name, "mc6809-os9") == 0 ||
+        strcmp(name, "6309-os9") == 0 || strcmp(name, "coco-os9") == 0)
+        return &g_sgcc_target_6809_os9;
     if (strcmp(name, "cray1") == 0 || strcmp(name, "cray-1") == 0 ||
         strcmp(name, "cray") == 0 || strcmp(name, "cry") == 0)
         return &g_sgcc_target_cray1;

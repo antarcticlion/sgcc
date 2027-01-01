@@ -41,6 +41,7 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 - `6502`: MOS 6502 / WDC 65C02 -> flat binary / CP/M-65 `.com` / ELF `.o`
 - `z80`: Zilog Z80 -> CP/M-80 `.com` / ELF `.o`
 - `68000`: Motorola 68000 -> flat / Human68k / CP/M-68K / OS-9 / ELF `.o`
+- `6809`: Motorola MC6809 -> flat image `.689` at `$0000` (`SG6809` header, 8-byte console I/O block at `$E000`) / `.s` / ELF `.o`; `6809-os9`: OS-9/6809 program module `.os9` (position independent, reentrant; arguments, heap and file I/O) (aliases: `mc6809`, `6809e`, `6309`; `os9-6809`, `coco-os9`)
 - `cray1`: Cray-1 (native LP64 backend + C99 standard library) -> `.cry` / `.s`
 - `agc`: Apollo Guidance Computer Block II (full 36-bank 36,864-word ROM, `--fmt=flat|vagc`, standard library & `<agc.h>`) -> `.agc` / `.s`
 - `agc-64k`: Extended 64K-word AGC emulator target (64 ROM banks, 256 RAM banks, 2-word data pointers) -> `.agc` / `.s`
@@ -130,6 +131,8 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 ./build/sgcc --disasm --target=ct386 ssv.exe    # executables carry no CPU tag: name it to decode vendor opcodes
 ./build/sgcc --target=z80 hello.c -o hello.com
 ./build/sgcc --target=6502 -c module.c -o module.o
+./build/sgcc --target=6809 hello.c -o hello.689
+./build/sgcc --target=6809-os9 hello.c -o hello.os9
 ./build/sgcc --target=cray1 hello.c -o hello.cry
 ./build/sgcc --target=agc hello.c -o hello.agc
 ./build/sgcc --target=hitac10 hello.c -o hello.bin
@@ -142,7 +145,7 @@ Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
 - `sdk/sgx/` — Minimal sgnano SGX ABI headers and SGX cross-build SDK
 - `cmake/` — Cross-compilation toolchain file (`arm-none-eabi-sgx.cmake`)
 - `tools/` — Code generators (`gen_sgcc_soft_rt.py`, `gen_sgcc_iconv.py`, `gen_cray1_libc.py`)
-- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ, `hwtest/run_ne.c` Win16 NE, and `hwtest/run_pe32.c` Win32 PE32 / DOS32 LE test runners)
+- `tests/` — Host unit and compiler test suites (`hwtest/run_mz.c` DOS MZ, `hwtest/run_ne.c` Win16 NE, `hwtest/run_6809.c` MC6809 flat / OS-9, and `hwtest/run_pe32.c` Win32 PE32 / DOS32 LE test runners)
 - `docs/` — Specification (`SPEC_sgcc.md`), manual (`sgcc_manual.md`), man pages (`man/`), and design notes (`notes/`)
 - `.github/workflows/ci.yml` — CI matrix for Linux, Windows (MSVC & MinGW-w64), and sgnano SGX
 

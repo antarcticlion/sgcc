@@ -402,9 +402,9 @@ static int sgcc_main_impl(int argc, char **argv) {
         if (!a) continue;
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             sgcc_puts("Usage: sgcc [OPTIONS] <file.c> [file.o ...]\n"
-                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370)\n"
+                      "  -o <file>             Output file path (default: a.sgx / a.com / a.exe / a.bin / a.cry / a.agc / a.370 / a.689 / a.os9)\n"
                       "  --target=<name>       Select target backend (default: m33-sgx)\n"
-                      "  --cpu=<name>          x86: 8086/186/286/v20/v30/v25/v35/v33/v53; ia32: 386/486/486sx/586/pentium-mmx/686/p2/p3/k6-2/k6-2+/k6-3/athlon/athlon-xp/pentium4/prescott/ct386/ibm386slc/ibm486slc2/bluelightning/cyrix-mii/via-c3/via-c7/via-nano/kaixian; x86-64: athlon64/athlon64-sse3/k10/bobcat/bdver1/nocona/core2/penryn/nehalem/westmere/x86-64-v2; 6502: 6502/65c02; hitac10: ext/basic\n"
+                      "  --cpu=<name>          x86: 8086/186/286/v20/v30/v25/v35/v33/v53; ia32: 386/486/486sx/586/pentium-mmx/686/p2/p3/k6-2/k6-2+/k6-3/athlon/athlon-xp/pentium4/prescott/ct386/ibm386slc/ibm486slc2/bluelightning/cyrix-mii/via-c3/via-c7/via-nano/kaixian; x86-64: athlon64/athlon64-sse3/k10/bobcat/bdver1/nocona/core2/penryn/nehalem/westmere/x86-64-v2; 6502: 6502/65c02; hitac10: ext/basic; 6809: 6809/6309\n"
                       "  --fpu=<name>          x86: none (default), 8087, 287; ia32: 387/486/586/686 (default except 486sx), none\n"
                       "  --model=<name>        x86 memory model: tiny (.COM), small/compact/medium/large/huge (MZ .EXE), small/compact/medium/large (Win16 NE)\n"
                       "  -mt|-ms|-mc|-mm|-ml|-mh  Shorthand for --model=tiny|small|compact|medium|large|huge\n"
@@ -606,8 +606,10 @@ static int sgcc_main_impl(int argc, char **argv) {
     if (opts.emit_asm_only &&
         !(opts.target_name &&
           (is_agc || is_s370 || sgcc_target_find(opts.target_name) == &g_sgcc_target_cray1 ||
-           sgcc_target_find(opts.target_name) == &g_sgcc_target_hitac10))) {
-        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, or --target=hitac10\n");
+           sgcc_target_find(opts.target_name) == &g_sgcc_target_hitac10 ||
+           sgcc_target_find(opts.target_name) == &g_sgcc_target_6809 ||
+           sgcc_target_find(opts.target_name) == &g_sgcc_target_6809_os9))) {
+        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, --target=hitac10, --target=6809, or --target=6809-os9\n");
         return 1;
     }
 
@@ -792,6 +794,8 @@ static int sgcc_main_impl(int argc, char **argv) {
                     case 3: tn = "68000-os9"; break;
                     default: break;
                     }
+                } else if (pm == SGCC_ELF_MACHINE_6809) {
+                    tn = (pf & SGCC_ELF_M09_OS9) ? "6809-os9" : "6809";
                 } else if (pm == SGCC_ELF_MACHINE_HITAC10) {
                     tn = "hitac10";
                     if (!opts.cpu_name)

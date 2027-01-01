@@ -21,6 +21,7 @@ set(SGCC_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_6502.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_z80.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_68000.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/target_6809.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_cray1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_agc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_s370.c
@@ -137,6 +138,11 @@ else()
             add_test(
                 NAME test_sgcc_x86_64
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_x86_64.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
+                NAME test_sgcc_6809
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_6809.py
                         --sgcc $<TARGET_FILE:sgcc>
             )
             if(NOT WIN32)

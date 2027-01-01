@@ -13,7 +13,7 @@ import tempfile
 
 from test_sgcc_agc import Bench
 
-TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10")
+TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10", "6809", "6809-os9")
 
 PROGS = {
     # 自分を指す構造体（連結リスト・木・互いに指し合うもの）で、型をたどり続けて止まっていた

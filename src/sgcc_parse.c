@@ -3095,6 +3095,7 @@ static void parse_ginit_into(parser_t *p, sgcc_obj_t *g, sgcc_type_t *ty, uint8_
             ty->array_len = slen;
             ty->size = slen * esz;
             ty->is_incomplete = false;
+            free(g->init_data); // 大きさが決まる前に取った分
             g->init_data = (uint8_t *)calloc(1, (size_t)(ty->size > 0 ? ty->size : 1));
             g->init_len = ty->size;
             buf = g->init_data;
@@ -3117,6 +3118,7 @@ static void parse_ginit_into(parser_t *p, sgcc_obj_t *g, sgcc_type_t *ty, uint8_
             bool dyn = (ty->is_incomplete && off == 0);
             int cap = dyn ? 16 : ty->array_len;
             if (dyn) {
+                free(g->init_data); // 大きさが決まる前に取った分
                 g->init_data = (uint8_t *)calloc((size_t)cap, (size_t)ty->base->size);
                 g->init_len = cap * ty->base->size;
                 buf = g->init_data;
@@ -3879,7 +3881,7 @@ static const char *lc_file_src(const char *tn) {
                       (strncmp(tn, "kaixian", 7) == 0) ||
                       (strncmp(tn, "athlon", 6) == 0) || (strncmp(tn, "prescott", 8) == 0) ||
                       sgcc_name_is_x86_64(tn) ||
-                      (strcmp(tn, "s370") == 0) ||
+                      (strcmp(tn, "s370") == 0) || sgcc_name_is_6809(tn) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
 }
@@ -3891,7 +3893,7 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     const bool isx86 = ((strncmp(tn, "x86", 3) == 0) && !sgcc_name_is_x86_64(tn));
     const bool isi386 = (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target));
     if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 && !isi386 &&
-        (strcmp(tn, "s370") != 0) && !is68)
+        (strcmp(tn, "s370") != 0) && !is68 && !sgcc_name_is_6809(tn))
         return;
     const char *const file_src = lc_file_src(tn);
     // オブジェクト（-c）には足さず、要る組だけを覚える（リンクのときに 1 回だけ足す。

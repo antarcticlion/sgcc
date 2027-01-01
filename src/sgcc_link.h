@@ -66,6 +66,8 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_MACHINE_X86_64 62u // EM_X86_64（ELFCLASS64 で読み書きする）
 #define SGCC_ELF_MACHINE_Z80 220u   // EM_Z80
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
+#define SGCC_ELF_MACHINE_6809 0x6809u // MC6809（sgcc 独自の番号。16 ビットのビッグエンディアン）
+#define SGCC_ELF_M09_OS9 0x1u         // 同、e_flags: OS-9/6809 のモジュール用（位置独立）
 #define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
 enum {
     SGCC_ELF_R6502_NONE = 0,
@@ -87,6 +89,12 @@ enum {
 #define SGCC_ELF_68K_FMT_MASK 0x3u
 // 68000 の再配置: R_68K_32=1, R_68K_PC16=5 は標準。A6 相対 d16 は sgcc 独自。
 enum { SGCC_ELF_R68K_A6D16 = 0x80 };
+// 6809 の再配置
+enum {
+    SGCC_ELF_R_M09_16 = 1,   // 2 バイト絶対番地
+    SGCC_ELF_R_M09_PC16 = 2, // 2 バイト相対（PC = 位置 + 2）
+    SGCC_ELF_R_M09_OSREF = 3 // 添字のポストバイトと 2 バイト。データなら n,Y、コード側なら n,PCR
+};
 // HITAC 10 (0x4810) の e_flags: bit 0 = 1 なら --cpu=basic（0 は ext）
 #define SGCC_ELF_H10_CPU_BASIC 0x1u
 // HITAC 10 の再配置（偶数バイト境界の 16 ビットビッグエンディアン語）
@@ -189,5 +197,10 @@ typedef bool (*sgcc_x86_64_rt_hook_fn)(const char *const *need, int n_need, uint
                                        uint32_t *out_len, sgcc_diag_t *diag);
 sgcc_x86_64_rt_hook_fn sgcc_x86_64_get_rt_hook(void);
 void sgcc_x86_64_register_rt_hook(sgcc_x86_64_rt_hook_fn fn);
+// 6809 の同じもの。args は __sgcc_start_main（argc / argv の包み）を呼ぶか
+typedef bool (*sgcc_m6809_rt_hook_fn)(bool os9, bool args, const char *const *need, int n_need, uint8_t **out,
+                                      uint32_t *out_len, sgcc_diag_t *diag);
+sgcc_m6809_rt_hook_fn sgcc_m6809_get_rt_hook(void);
+void sgcc_m6809_register_rt_hook(sgcc_m6809_rt_hook_fn fn);
 
 #endif

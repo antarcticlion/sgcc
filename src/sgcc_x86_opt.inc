@@ -484,6 +484,7 @@ static bool ox_rmw(x86_ctx_t *c, const sgcc_node_t *lv, const sgcc_node_t *r) {
     if (shl || (!ox_is_i(y->ty)) || (!ox_calm(y))) return false;
     gen_expr(c, y);
     if (size == 4) ox_conv(c, y->ty, lv->ty);
+    if (c->code.ax_at == c->code.len) c->code.ax_at = 0xFFFFFFFFu; // 番地は BX で作らせる（AX は y の値）
     const ea_t e = ox_lv(c, lv);
     ox_mem(c, ((op << 3) | w), R_AX, e, 0);
     if (size == 4) {

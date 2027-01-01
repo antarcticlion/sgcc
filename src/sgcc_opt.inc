@@ -1164,9 +1164,10 @@ static void opt_drop_dead(sgcc_unit_t *u, const sgcc_opts_t *opts) {
 void sgcc_optimize(sgcc_unit_t *u, const sgcc_opts_t *opts) {
     if ((u == NULL) || (u->target == NULL) || (opts == NULL)) return;
     if (opts->opt_level == 0) {
-        // ia32 と x86-64 は、呼ばれないヘッダの関数が要る実行時の名前まで解決しようとするので、
+        // ia32・x86-64・6809 は、呼ばれないヘッダの関数が要る実行時の名前まで解決しようとするので、
         // -O0 でも届かない static の関数は捨てる（利用者の外部関数は残す）
-        if (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target)) opt_drop_dead(u, opts);
+        if (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target) || sgcc_name_is_6809(u->target->name))
+            opt_drop_dead(u, opts);
         return;
     }
     opt_ctx_t c;

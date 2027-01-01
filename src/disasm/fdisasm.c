@@ -698,6 +698,7 @@ static const char *xct386_name(uint8_t op2) {
 }
 
 #include "fdis_x64.inc"
+#include "fdis_6809.inc"
 
 static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                       fdis_insn_t *o, bool is32, fdis_cpu_t cpu) {
@@ -4250,6 +4251,7 @@ const char *fdis_cpu_label(fdis_cpu_t cpu) {
     case FDIS_CRAY1: return "Cray-1";
     case FDIS_AGC: return "AGC";
     case FDIS_S370: return "S/370";
+    case FDIS_6809: return "6809";
     default: return "?";
     }
 }
@@ -4267,6 +4269,8 @@ fdis_cpu_t fdis_cpu_detect(const char *name, const uint8_t *p, uint32_t n) {
     if (ci_eq_str(ext, "68k") || ci_eq_str(ext, "m68k") ||
         ci_eq_str(ext, "68000"))
         return FDIS_68000;
+    if ((n >= 2u && p[0] == 0x87u && p[1] == 0xCDu) || (n >= 10u && memcmp(p + 3, "SG6809", 6) == 0))
+        return FDIS_6809; // OS-9/6809 のモジュール、sgcc のフラットイメージ
     if (ci_eq_str(ext, "sgx") || ci_eq_str(ext, "elf"))
         return FDIS_M33;
     if (n >= 4 && p[0] == 'S' && p[1] == 'G' && p[2] == 'X' && p[3] == '1')
@@ -4298,6 +4302,11 @@ uint32_t fdis_entry_off(fdis_cpu_t cpu, const uint8_t *p, uint32_t n) {
         uint32_t ia = ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | p[7];
         if (ia >= 0x100u && ia < n && (ia & 1u) == 0u) return ia;
     }
+    if (cpu == FDIS_6809 && n >= 13u && p[0] == 0x87u && p[1] == 0xCDu) { // M$Exec
+        const uint32_t pc = ((uint32_t)p[9] << 8) | p[10];
+        if (pc >= 13u && pc < n) return pc;
+    }
+    if (cpu == FDIS_6809 && n > 16u && memcmp(p + 3, "SG6809", 6) == 0) return 16u;
     if (cpu == FDIS_68000 && n >= 8u) {
         uint32_t pc = ((uint32_t)p[4] << 24) | ((uint32_t)p[5] << 16) |
                       ((uint32_t)p[6] << 8) | (uint32_t)p[7];
@@ -4332,6 +4341,7 @@ bool fdis_decode(fdis_cpu_t cpu, const uint8_t *p, uint32_t n, uint32_t addr,
     if (cpu == FDIS_CRAY1) return deccray1(p, n, addr, out);
     if (cpu == FDIS_AGC) return decagc(p, n, addr, out);
     if (cpu == FDIS_S370) return decs370(p, n, addr, out);
+    if (cpu == FDIS_6809) return dec6809(p, n, addr, out);
     if (cpu == FDIS_X86) {
         if (!decx86(p, n, addr, out)) {
             out->len = 1;
