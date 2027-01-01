@@ -84,6 +84,11 @@ sgcc hello.c -o A:/hello.sgx
 | `via-c3` / `-pe` / `-dos32` | `nehemiah`、`c3` | 同上（`<viapadlock.h>` 乱数・AES） | `.out` / `.exe` | `via-c3`（P6＋MMX＋SSE） |
 | `via-c7`、`via-nano` / `-pe` / `-dos32` | `c7`、`esther`、`nano`、`isaiah` | 同上（＋AES-CTR・SHA-1/256・`MONTMUL`） | `.out` / `.exe` | `via-c7`、`via-nano`（P6＋MMX＋SSE） |
 | `kaixian` / `-pe` / `-dos32` | `zhaoxin`、`kx5000`、`kx6000`、`kx7000` | 同上（`<zhaoxingmi.h>` SM2/SM3/SM4 など） | `.out` / `.exe` | `kaixian`（P6＋MMX＋SSE、32 ビット） |
+| `athlon` / `-pe` / `-dos32` | `k7`、`duron`、`thunderbird` | 同上（`<mm3dnow.h>` 3DNow!+ と MMX 拡張） | `.out` / `.exe` | `athlon`（P6＋MMX＋3DNow!+） |
+| `athlon-xp` / `-pe` / `-dos32` | `athlon-4`、`athlon-mp`、`geode-nx` | 同上（＋`<xmmintrin.h>`） | `.out` / `.exe` | `athlon-xp`（＋SSE） |
+| `pentium4` / `-pe` / `-dos32` | `p4`、`willamette`、`northwood`、`pentium-m` | 同上（＋`<emmintrin.h>`） | `.out` / `.exe` | `pentium4`（P6＋MMX＋SSE＋SSE2） |
+| `prescott` / `-pe` / `-dos32` | `pentium4e`、`yonah`、`core-duo` | 同上（＋`<pmmintrin.h>`） | `.out` / `.exe` | `prescott`（＋SSE3） |
+| x86-64 の各ターゲット | 2.5 の表 | Linux 静的 ELF64 / ELF64 `.o`。`-pe` は Windows PE32+ `.EXE` / `.DLL` | `.out` / `.exe` | 2.5 の表 |
 | `6502` | `cpm65`、`cpm65-6502`、`6502-cpm65` | CP/M-65 再配置可能 `.COM` | `.com` | `6502`（既定）、`65c02` |
 | `z80` | `cpm80`、`cpm-z80`、`cpm80-z80` | CP/M-80 `.COM` | `.com` | `z80`（既定） |
 | `68000` | `m68k`、`mc68000`、`68k`、`m68000` | 固定ベクタ表付きフラット画像 | `.bin` | `68000` |
@@ -125,6 +130,34 @@ void sha256(unsigned char out[32], const void *msg, unsigned int len) {
 実行ファイル（ELF・PE32・LE）には CPU の種別が残りません。Super386 と Cyrix の独自命令は通常の MMX・SSE と命令符号が
 重なるので、逆アセンブルするときは `sgcc --disasm --target=ct386 app.exe` のように CPU を指定します。`.o` は指定不要です。
 
+### 2.5 x86-64
+
+64 ビットのコードを出すターゲットです。名前に `-pe` を付けると Windows の PE32+ になります。
+
+| ターゲット | 別名 | 使える命令 |
+|---|---|---|
+| `x86-64` | `amd64`、`x86_64` | SSE2 まで |
+| `athlon64` | `k8`、`opteron`、`sempron64`、`turion64` | SSE2、3DNow!+。`--cpu=athlon64-sse3` で SSE3 |
+| `k10` | `amdfam10`、`phenom`、`barcelona`、`athlon2` | SSE3、SSE4a、POPCNT、LZCNT、3DNow!+ |
+| `bobcat` | `btver1` | SSSE3、SSE4a、POPCNT、LZCNT |
+| `bdver1` | `bulldozer`、`amd-fx` | SSE4.2、SSE4a、AES、PCLMULQDQ、POPCNT、LZCNT（AVX・FMA4・XOP は未対応） |
+| `nocona` | `prescott64`、`pentium-d`、`em64t` | SSE3 |
+| `core2` | `core2duo`、`merom`、`conroe` | SSSE3 |
+| `penryn` | `wolfdale`、`yorkfield` | SSE4.1 |
+| `nehalem` | `corei7`、`bloomfield`、`lynnfield` | SSE4.2、POPCNT |
+| `westmere` | `clarkdale` | SSE4.2、POPCNT、AES、PCLMULQDQ |
+| `x86-64-v2` | `x86_64-v2` | SSE4.2、POPCNT |
+
+SIMD のヘッダは、その命令を持つターゲットだけで読み込めます。`<emmintrin.h>`（SSE2）、`<pmmintrin.h>`（SSE3）、
+`<tmmintrin.h>`（SSSE3）、`<smmintrin.h>`（SSE4.1）、`<nmmintrin.h>`（SSE4.2）、`<wmmintrin.h>`（AES・PCLMULQDQ）、
+`<ammintrin.h>`（SSE4a）、`<popcntintrin.h>`、`<lzcntintrin.h>` があり、`<x86intrin.h>` はそのターゲットで使える分をまとめて読み込みます。
+
+- 呼び出し規約は Linux が System V、Windows が Microsoft x64 です。`long` は Linux が 64 ビット、Windows が 32 ビットです。
+- `.o` は gcc の `.o` と混ぜて sgcc でリンクできます。sgcc の `.o` は標準関数を内部の名前で呼ぶので、`gcc` や `ld` だけではリンクできません。gcc 側には `-fno-stack-protector -U_FORTIFY_SOURCE` を付けます。
+- `__m128` などは構造体として実装しているので、これらを引数や戻り値にする関数は gcc の `.o` と受け渡しできません。
+- リンカースクリプト（`-T`）と `--fmt=flat` は使えません。
+- K8 以降の CPU を 32 ビットで使うときは、`athlon-xp`、`pentium4`、`prescott` を選びます。
+
 ## 3. データモデル
 
 | ターゲット | `char` | `short` | `int` | `long` | `long long` | ポインタ | エンディアン | 整列（代表） |
@@ -132,6 +165,7 @@ void sha256(unsigned char out[32], const void *msg, unsigned int len) {
 | `m33-sgx` | 8（符号なし） | 16 | 32 | 32 | 64 | 32 | リトル | `double`・`long long` 8、その他 4 |
 | `x86` | 8（符号なし） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | リトル | 2 |
 | `i386` 各形式 | 8（符号あり） | 16 | 32 | 32 | 64（ソフト実行時） | 32 | リトル | 4（80387 FPU 既定有効） |
+| x86-64 | 8（符号あり） | 16 | 32 | 64（`-pe` は 32） | 64 | 64 | リトル | 8（SIMD の型は 16） |
 | `6502` / `z80` | 8（符号なし） | 16 | 16 | 32 | 64（ソフト実行時） | 16 | リトル | 2 |
 | `68000` 各形式 | 8（符号なし） | 16 | 32 | 32 | 64（ソフト実行時） | 32 | ビッグ | 2（`char` は 1） |
 

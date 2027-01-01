@@ -1644,7 +1644,7 @@ static void soft_x86_small_printf(sgcc_unit_t *u, sgcc_node_t *n) {
 void sgcc_stdio_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts) {
     if ((u == NULL) || !u->sys_stdio || (opts == NULL)) return;
     if ((opts->opt_level == SGCC_O0) && !sgcc_target_is_x86(u->target) &&
-        !sgcc_target_is_i386(u->target) &&
+        !sgcc_target_is_i386(u->target) && !sgcc_target_is_x86_64(u->target) &&
         (strcmp(u->target->name, "hitac10") != 0)) return;
     if (strcmp(u->target->name, "m33-sgx") == 0) return;
     bool reopen = false;
@@ -1688,7 +1688,11 @@ static bool soft_prepare_new(soft_ctx_t *c) {
             fns[nf++] = g;
         }
     }
-    for (int i = 0; i < nf; i++) soft_prepare_function(c, fns[i]);
+    for (int i = 0; i < nf; i++) {
+        // x86-64 は 64 ビット整数も浮動小数点も構造体の受け渡しも、バックエンドがそのまま扱う
+        if (sgcc_target_is_x86_64(c->u->target)) sgcc_add_type(c->u, fns[i]->body);
+        else soft_prepare_function(c, fns[i]);
+    }
     free(fns);
     return (nf != 0);
 }
@@ -1761,8 +1765,9 @@ void sgcc_soft_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     c.diag = diag;
     c.tgt = u->target;
     c.id = 0;
-    c.hw_fp = sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
-    bool mem_need = soft_unit_needs(&c);
+    const bool x64 = sgcc_target_is_x86_64(u->target);
+    c.hw_fp = x64 || sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
+    bool mem_need = (!x64 && soft_unit_needs(&c));
     soft_needs_t needs;
     memset(&needs, 0, sizeof needs);
     soft_scan_needs(&c, &needs);
@@ -1793,7 +1798,8 @@ bool sgcc_soft_build_runtime(sgcc_unit_t *u, const sgcc_opts_t *opts,
     c.diag = diag;
     c.tgt = u->target;
     c.id = 0;
-    c.hw_fp = sgcc_x86_has_fpu(u->target, opts) || sgcc_i386_has_fpu(u->target, opts);
+    c.hw_fp = sgcc_target_is_x86_64(u->target) || sgcc_x86_has_fpu(u->target, opts) ||
+              sgcc_i386_has_fpu(u->target, opts);
     if (!soft_add_runtime(&c, true, need_math, need_stdio, opts)) return false;
     return !diag->has_error;
 }

@@ -20,7 +20,8 @@ typedef enum {
     // 以下は FDIS_I386 の派生。fdis_cpu_next / fdis_cpu_detect は返さない（呼び出し側が明示する）。
     // 0F 50..5E（メモリ形）と 0F F0..FE は、通常の IA-32 では SSE / MMX、これらの CPU では独自命令になる
     FDIS_I386_CT386, // Chips and Technologies Super386（SuperState V）
-    FDIS_I386_CYRIX  // Cyrix 6x86MX / MII（EMMI）
+    FDIS_I386_CYRIX, // Cyrix 6x86MX / MII（EMMI）
+    FDIS_X86_64      // ロングモード（64 ビット）。ファイルの中身から決まるので、切り替えの輪には入れない
 } fdis_cpu_t;
 
 typedef struct {

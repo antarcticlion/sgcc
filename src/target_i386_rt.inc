@@ -1411,6 +1411,11 @@ static bool i386_sym_needed(const i386_ctx_t *c, const char *name) {
 static void i386_emit_needed_runtime(i386_ctx_t *c) {
     for (int pass = 0; pass < 4; pass++) {
         int before = c->nsym;
+        if (i386_sym_needed(c, "errno")) { // <errno.h> は宣言だけなので、実体は実行時が持つ
+            c->bss_len = (c->bss_len + 3u) & ~3u;
+            i386_def_sym(c, "errno", I386_SEC_BSS, c->bss_len, true);
+            c->bss_len += 4u;
+        }
         if (i386_sym_needed(c, "abort")) i386_rt_abort(c);
         if (i386_sym_needed(c, "exit")) i386_rt_exit(c);
         if (i386_sym_needed(c, "puts")) i386_rt_puts(c);

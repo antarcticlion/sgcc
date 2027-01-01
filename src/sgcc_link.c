@@ -2038,6 +2038,11 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
     #define se_buf_le32(b, v) se_buf_u32((b), (uint32_t)(v), m->be)
     *out = NULL;
     *out_len = 0;
+    const bool e64 = (m->machine == SGCC_ELF_MACHINE_X86_64); // ELFCLASS64
+    const uint32_t xal = (e64 ? 8u : 4u);                     // 表の整列
+    const uint32_t ehsz = (e64 ? 64u : 52u);
+    // 番地・大きさの欄。ELF64 では 8 バイト（上位は 0）
+    #define se_buf_xword(b, v) do { se_buf_le32((b), (v)); if (e64) se_buf_le32((b), 0u); } while (0)
     // シンボル表（ローカル → グローバル/弱）を作る。未定義参照はここで足す。
     int maxsym = 1 + m->nsym + m->nrel;
     se_fsym_t *fs = (se_fsym_t *)calloc((size_t)maxsym, sizeof *fs);
@@ -2112,11 +2117,13 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
     }
     // .symtab
     se_buf_t symtab = {0};
-    se_buf_bytes(&symtab, NULL, 16); // null symbol
+    se_buf_bytes(&symtab, NULL, (e64 ? 24u : 16u)); // null symbol
     for (int i = 1; i < nf; i++) {
         se_buf_le32(&symtab, name_off[i]);
-        se_buf_le32(&symtab, fs[i].value);
-        se_buf_le32(&symtab, fs[i].size);
+        if (!e64) {
+            se_buf_le32(&symtab, fs[i].value);
+            se_buf_le32(&symtab, fs[i].size);
+        }
         uint8_t info = (uint8_t)(((fs[i].bind & 0xF) << 4) | (fs[i].type & 0xF));
         se_buf_byte(&symtab, info);
         se_buf_byte(&symtab, 0);
@@ -2124,6 +2131,10 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
         if (fs[i].sec < 0) shndx = (uint16_t)(fs[i].sec == -1 ? 0xFFF1u : 0u);
         else shndx = (uint16_t)(fs[i].sec + 1);
         se_buf_le16(&symtab, shndx);
+        if (e64) { // Elf64_Sym は値と大きさが後ろにある
+            se_buf_xword(&symtab, fs[i].value);
+            se_buf_xword(&symtab, fs[i].size);
+        }
     }
     // .rela.*
     se_buf_t *relbuf = (se_buf_t *)calloc((size_t)(nrelsec ? nrelsec : 1), sizeof(se_buf_t));
@@ -2153,7 +2164,14 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
                 }
                 sidx = (uint32_t)k;
             }
-            se_buf_le32(&relbuf[ri], r->off);
+            se_buf_xword(&relbuf[ri], r->off);
+            if (e64) {
+                se_buf_le32(&relbuf[ri], r->type);
+                se_buf_le32(&relbuf[ri], sidx);
+                se_buf_le32(&relbuf[ri], (uint32_t)r->addend);
+                se_buf_le32(&relbuf[ri], ((r->addend < 0) ? 0xFFFFFFFFu : 0u));
+                continue;
+            }
             se_buf_le32(&relbuf[ri], (sidx << 8) | (r->type & 0xFFu));
             se_buf_le32(&relbuf[ri], (uint32_t)r->addend);
         }
@@ -2197,6 +2215,9 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
         } else if (se_starts(ms->name, ".rodata")) {
             sf->type = 1;
             sf->flags = 2;
+        } else if (se_starts(ms->name, ".note.GNU-stack")) {
+            sf->type = 1; // 実行できるスタックは要らない、という印だけ
+            sf->flags = 0;
         } else {
             sf->type = 1;
             sf->flags = 1 | 2;
@@ -2223,21 +2244,21 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
         se_fsec_t *sf = &secs[ei];
         sf->type = 4; // SHT_RELA
         sf->flags = 0x40; // SHF_INFO_LINK
-        sf->align = 4;
+        sf->align = xal;
         sf->size = relbuf[k].len;
         sf->link = (uint32_t)symtab_idx;
         sf->info = (uint32_t)(1 + si);
-        sf->entsize = 12;
+        sf->entsize = (e64 ? 24u : 12u);
     }
     const char *k_sn = ".symtab", *k_st = ".strtab", *k_ss = ".shstrtab";
     shname[symtab_idx] = shstr.len;
     se_buf_bytes(&shstr, k_sn, (uint32_t)strlen(k_sn) + 1u);
     secs[symtab_idx].type = 2; // SHT_SYMTAB
-    secs[symtab_idx].align = 4;
+    secs[symtab_idx].align = xal;
     secs[symtab_idx].size = symtab.len;
     secs[symtab_idx].link = (uint32_t)strtab_idx;
     secs[symtab_idx].info = (uint32_t)first_global;
-    secs[symtab_idx].entsize = 16;
+    secs[symtab_idx].entsize = (e64 ? 24u : 16u);
     shname[strtab_idx] = shstr.len;
     se_buf_bytes(&shstr, k_st, (uint32_t)strlen(k_st) + 1u);
     secs[strtab_idx].type = 3;
@@ -2251,7 +2272,7 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
 
     // ファイル像を組む
     se_buf_t file = {0};
-    se_buf_bytes(&file, NULL, 52);
+    se_buf_bytes(&file, NULL, ehsz);
     // モジュールセクションの内容
     for (int i = 0; i < m->nsec; i++) {
         se_fsec_t *sf = &secs[1 + i];
@@ -2265,11 +2286,11 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
     }
     for (int k = 0; k < nrelsec; k++) {
         se_fsec_t *sf = &secs[1 + m->nsec + k];
-        se_buf_align(&file, 4);
+        se_buf_align(&file, xal);
         sf->off = file.len;
         se_buf_bytes(&file, relbuf[k].data, relbuf[k].len);
     }
-    se_buf_align(&file, 4);
+    se_buf_align(&file, xal);
     secs[symtab_idx].off = file.len;
     se_buf_bytes(&file, symtab.data, symtab.len);
     se_buf_align(&file, 1);
@@ -2278,20 +2299,20 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
     se_buf_align(&file, 1);
     secs[shstrtab_idx].off = file.len;
     se_buf_bytes(&file, shstr.data, shstr.len);
-    se_buf_align(&file, 4);
+    se_buf_align(&file, xal);
     uint32_t shoff = file.len;
     for (int i = 0; i < total_sec; i++) {
         se_fsec_t *sf = &secs[i];
         se_buf_le32(&file, shname[i]);
         se_buf_le32(&file, sf->type);
-        se_buf_le32(&file, sf->flags);
-        se_buf_le32(&file, 0);
-        se_buf_le32(&file, sf->off);
-        se_buf_le32(&file, sf->size);
+        se_buf_xword(&file, sf->flags);
+        se_buf_xword(&file, 0);
+        se_buf_xword(&file, sf->off);
+        se_buf_xword(&file, sf->size);
         se_buf_le32(&file, sf->link);
         se_buf_le32(&file, sf->info);
-        se_buf_le32(&file, sf->align ? sf->align : 1u);
-        se_buf_le32(&file, sf->entsize);
+        se_buf_xword(&file, sf->align ? sf->align : 1u);
+        se_buf_xword(&file, sf->entsize);
     }
     if (file.data && file.len >= 52) {
         uint8_t *h = file.data;
@@ -2302,16 +2323,26 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
         se_wr16e(h + 16, 1, m->be); // ET_REL
         se_wr16e(h + 18, m->machine, m->be);
         se_wr32e(h + 20, 1, m->be); // EV_CURRENT
-        se_wr32e(h + 24, 0, m->be);
-        se_wr32e(h + 28, 0, m->be);
-        se_wr32e(h + 32, shoff, m->be);
-        se_wr32e(h + 36, m->flags, m->be);
-        se_wr16e(h + 40, 52, m->be);
-        se_wr16e(h + 42, 0, m->be);
-        se_wr16e(h + 44, 0, m->be);
-        se_wr16e(h + 46, 40, m->be);
-        se_wr16e(h + 48, (uint16_t)total_sec, m->be);
-        se_wr16e(h + 50, (uint16_t)shstrtab_idx, m->be);
+        if (e64) { // e_entry・e_phoff・e_shoff が 8 バイト（残りは 0 のまま）
+            h[4] = 2; // ELFCLASS64
+            se_wr32e(h + 40, shoff, m->be);
+            se_wr32e(h + 48, m->flags, m->be);
+            se_wr16e(h + 52, 64, m->be);
+            se_wr16e(h + 58, 64, m->be);
+            se_wr16e(h + 60, (uint16_t)total_sec, m->be);
+            se_wr16e(h + 62, (uint16_t)shstrtab_idx, m->be);
+        } else {
+            se_wr32e(h + 24, 0, m->be);
+            se_wr32e(h + 28, 0, m->be);
+            se_wr32e(h + 32, shoff, m->be);
+            se_wr32e(h + 36, m->flags, m->be);
+            se_wr16e(h + 40, 52, m->be);
+            se_wr16e(h + 42, 0, m->be);
+            se_wr16e(h + 44, 0, m->be);
+            se_wr16e(h + 46, 40, m->be);
+            se_wr16e(h + 48, (uint16_t)total_sec, m->be);
+            se_wr16e(h + 50, (uint16_t)shstrtab_idx, m->be);
+        }
         *out = file.data;
         *out_len = file.len;
     }
@@ -2321,8 +2352,16 @@ bool sgcc_elf_module_write(sgcc_elf_module_t *m, uint8_t **out,
     #undef SE_FIND_SYM
     #undef se_buf_le16
     #undef se_buf_le32
+    #undef se_buf_xword
     if (!*out) { if (diag) sgcc_error(diag, NULL, 0, "out of memory"); return false; }
     return true;
+}
+
+// 番地・大きさの欄を読む。ELF64 で 32 ビットに収まらない値は 0xFFFFFFFF（範囲の検査で断られる）
+static uint32_t se_rdx(const uint8_t *p, bool be, bool e64) {
+    if (!e64) return se_rd32e(p, be);
+    const uint32_t lo = se_rd32e(p + (be ? 4 : 0), be), hi = se_rd32e(p + (be ? 0 : 4), be);
+    return ((hi != 0u) ? 0xFFFFFFFFu : lo);
 }
 
 sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
@@ -2332,11 +2371,16 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
         return NULL;
     }
     if (data[0] != 0x7F || data[1] != 'E' || data[2] != 'L' || data[3] != 'F' ||
-        data[4] != 1 || (data[5] != 1 && data[5] != 2)) {
-        if (diag) sgcc_error(diag, NULL, 0, "ELF: not an ELF32 file");
+        (data[4] != 1 && data[4] != 2) || (data[5] != 1 && data[5] != 2)) {
+        if (diag) sgcc_error(diag, NULL, 0, "ELF: not an ELF file");
         return NULL;
     }
     bool be = (data[5] == 2);
+    const bool e64 = (data[4] == 2);
+    if (e64 && (len < 64 || se_rd16e(data + 18, be) != SGCC_ELF_MACHINE_X86_64)) {
+        if (diag) sgcc_error(diag, NULL, 0, "ELF: this ELF64 machine is not supported (x86-64 only)");
+        return NULL;
+    }
     sgcc_elf_obj_t *o = (sgcc_elf_obj_t *)calloc(1, sizeof *o);
     if (!o) { if (diag) sgcc_error(diag, NULL, 0, "out of memory"); return NULL; }
     o->name = se_strdup(name ? name : "<memory>");
@@ -2351,12 +2395,13 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
     o->be = be;
     o->etype = (int)se_rd16e(data + 16, be);
     o->machine = se_rd16e(data + 18, be);
-    o->flags = se_rd32e(data + 36, be);
-    uint32_t shoff = se_rd32e(data + 32, be);
-    uint16_t shentsize = se_rd16e(data + 46, be);
-    uint16_t shnum = se_rd16e(data + 48, be);
-    uint16_t shstrndx = se_rd16e(data + 50, be);
-    if (o->etype != 1 || shentsize < 40 || shnum == 0 ||
+    const int ho = (e64 ? 12 : 0); // ELF64 のヘッダは e_flags から後ろが 12 バイトずれる
+    o->flags = se_rd32e(data + 36 + ho, be);
+    uint32_t shoff = se_rdx(data + (e64 ? 40 : 32), be, e64);
+    uint16_t shentsize = se_rd16e(data + 46 + ho, be);
+    uint16_t shnum = se_rd16e(data + 48 + ho, be);
+    uint16_t shstrndx = se_rd16e(data + 50 + ho, be);
+    if (o->etype != 1 || shentsize < (e64 ? 64 : 40) || shnum == 0 ||
         shnum == 0xFFFFu || shstrndx >= shnum ||
         (uint64_t)shoff + (uint64_t)shnum * shentsize > len) {
         if (diag) sgcc_error(diag, NULL, 0, "ELF: bad section header table");
@@ -2373,6 +2418,15 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
         o->secs[i].name = ""; // 後で shstrtab で解決
         o->secs[i].type = se_rd32e(p + 4, be);
         o->secs[i].flags = se_rd32e(p + 8, be);
+        if (e64) {
+            o->secs[i].offset = se_rdx(p + 24, be, true);
+            o->secs[i].size = se_rdx(p + 32, be, true);
+            o->secs[i].link = se_rd32e(p + 40, be);
+            o->secs[i].info = se_rd32e(p + 44, be);
+            o->secs[i].align = se_rdx(p + 48, be, true);
+            o->secs[i].entsize = se_rdx(p + 56, be, true);
+            continue;
+        }
         o->secs[i].offset = se_rd32e(p + 16, be);
         o->secs[i].size = se_rd32e(p + 20, be);
         o->secs[i].link = se_rd32e(p + 24, be);
@@ -2410,8 +2464,8 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
     }
     if (symtab >= 0) {
         uint32_t link = o->secs[symtab].link;
-        uint32_t esz = o->secs[symtab].entsize ? o->secs[symtab].entsize : 16u;
-        if (link >= (uint32_t)shnum || o->secs[link].type != 3 || esz < 16) {
+        uint32_t esz = o->secs[symtab].entsize ? o->secs[symtab].entsize : (e64 ? 24u : 16u);
+        if (link >= (uint32_t)shnum || o->secs[link].type != 3 || esz < (e64 ? 24u : 16u)) {
             if (diag) sgcc_error(diag, NULL, 0, "ELF: bad symbol table");
             goto fail;
         }
@@ -2427,12 +2481,12 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
             const uint8_t *p = st + (uint32_t)i * esz;
             uint32_t noff = se_rd32e(p, be);
             o->syms[i].name = (noff < slen && str) ? (const char *)(str + noff) : "";
-            o->syms[i].value = se_rd32e(p + 4, be);
-            o->syms[i].size = se_rd32e(p + 8, be);
-            uint8_t info = p[12];
+            o->syms[i].value = (e64 ? se_rdx(p + 8, be, true) : se_rd32e(p + 4, be));
+            o->syms[i].size = (e64 ? se_rdx(p + 16, be, true) : se_rd32e(p + 8, be));
+            uint8_t info = p[e64 ? 4 : 12];
             o->syms[i].bind = (uint8_t)(info >> 4);
             o->syms[i].type = (uint8_t)(info & 0x0F);
-            o->syms[i].shndx = se_rd16e(p + 14, be);
+            o->syms[i].shndx = se_rd16e(p + (e64 ? 6 : 14), be);
         }
     } else {
         o->syms = NULL;
@@ -2440,10 +2494,11 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
     }
     // 再配置（SHT_RELA のみ。REL は使わない）
     int nrela = 0;
+    const uint32_t rela_sz = (e64 ? 24u : 12u);
     for (int i = 0; i < shnum; i++) {
         if (o->secs[i].type != 4) continue;
-        uint32_t esz = o->secs[i].entsize ? o->secs[i].entsize : 12u;
-        if (esz < 12 || !o->secs[i].data || o->secs[i].size % esz) {
+        uint32_t esz = o->secs[i].entsize ? o->secs[i].entsize : rela_sz;
+        if (esz < rela_sz || !o->secs[i].data || o->secs[i].size % esz) {
             if (diag) sgcc_error(diag, NULL, 0, "ELF: bad relocation section '%s'",
                                  o->secs[i].name);
             goto fail;
@@ -2456,7 +2511,7 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
         int k = 0;
         for (int i = 0; i < shnum; i++) {
             if (o->secs[i].type != 4) continue;
-            uint32_t esz = o->secs[i].entsize ? o->secs[i].entsize : 12u;
+            uint32_t esz = o->secs[i].entsize ? o->secs[i].entsize : rela_sz;
             uint32_t cnt = o->secs[i].size / esz;
             uint32_t tgt = o->secs[i].info;
             if (tgt == 0 || tgt >= (uint32_t)shnum) {
@@ -2466,12 +2521,19 @@ sgcc_elf_obj_t *sgcc_elf_parse_memory(const uint8_t *data, uint32_t len,
             }
             for (uint32_t j = 0; j < cnt; j++) {
                 const uint8_t *p = o->secs[i].data + j * esz;
-                uint32_t info = se_rd32e(p + 4, be);
                 o->rels[k].sec = (int)tgt;
-                o->rels[k].off = se_rd32e(p, be);
-                o->rels[k].type = info & 0xFFu;
-                o->rels[k].sym = info >> 8;
-                o->rels[k].addend = (int32_t)se_rd32e(p + 8, be);
+                if (e64) { // Elf64_Rela: 番地 8・種別 4・シンボル 4・加数 8（リトルエンディアン）
+                    o->rels[k].off = se_rdx(p, be, true);
+                    o->rels[k].type = se_rd32e(p + 8, be);
+                    o->rels[k].sym = se_rd32e(p + 12, be);
+                    o->rels[k].addend = (int32_t)se_rd32e(p + 16, be);
+                } else {
+                    uint32_t info = se_rd32e(p + 4, be);
+                    o->rels[k].off = se_rd32e(p, be);
+                    o->rels[k].type = info & 0xFFu;
+                    o->rels[k].sym = info >> 8;
+                    o->rels[k].addend = (int32_t)se_rd32e(p + 8, be);
+                }
                 if (o->rels[k].sym >= (uint32_t)o->nsym) {
                     if (diag) sgcc_error(diag, NULL, 0, "ELF: relocation symbol is out of range");
                     goto fail;
@@ -2540,8 +2602,34 @@ bool sgcc_elf_is_elf_file(const char *path) {
     return n == 4 && b[0] == 0x7F && b[1] == 'E' && b[2] == 'L' && b[3] == 'F';
 }
 
+// x86-64 は gcc などが作った .o と混ぜて使える。そちらは標準関数を普通の名前で呼ぶので、
+// 誰も定義していなければ実行時の名前へ付け替える（引数の渡し方は同じ）
+static void el_alias_std_names(sgcc_elf_obj_t *const *objs, int nobjs) {
+    static const char *const k_std[] = {
+        "printf", "sprintf", "snprintf", "vsnprintf", "fabs", "fabsf", "sqrt", "sqrtf", "copysign", "ldexp", "trunc", "floor",
+        "ceil", "round", "fmod", "remainder", "sin", "cos", "tan", "atan", "asin", "acos", "atan2", "exp", "exp2", "expm1",
+        "log", "log2", "log10", "log1p", "pow", "hypot", "cbrt", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "fma"};
+    static char names[sizeof k_std / sizeof k_std[0]][24];
+    for (int oi = 0; oi < nobjs; oi++) {
+        sgcc_elf_obj_t *const o = objs[oi];
+        if (!o || o->machine != SGCC_ELF_MACHINE_X86_64) continue;
+        for (int i = 0; i < o->nsym; i++) {
+            const char *const nm = o->syms[i].name;
+            if (!nm || o->syms[i].shndx != 0 || o->syms[i].bind == SGCC_ELFB_LOCAL) continue;
+            for (size_t k = 0; k < sizeof k_std / sizeof k_std[0]; k++) {
+                if (strcmp(nm, k_std[k]) != 0) continue;
+                if (sgcc_elf_defines(objs, nobjs, nm)) break;
+                snprintf(names[k], sizeof names[k], "__sgcc_std_%s", nm);
+                o->syms[i].name = names[k];
+                break;
+            }
+        }
+    }
+}
+
 void sgcc_elf_runtime_needs(sgcc_elf_obj_t *const *objs, int nobjs,
                             bool *need_base, bool *need_math, int *need_stdio) {
+    el_alias_std_names(objs, nobjs);
     bool nb = false, nm = false;
     int ns = -1; // 使う書式の種類（sgcc_soft_stdio.c の SGCC_IO）。負は stdio が要らない
     for (int oi = 0; oi < nobjs; oi++) {
@@ -2556,7 +2644,7 @@ void sgcc_elf_runtime_needs(sgcc_elf_obj_t *const *objs, int nobjs,
                 const char *sfx = nm2 + 11;
                 // 末尾の .m数 は使う書式の種類。読んだら外す（無ければ全部）
                 int io = 255;
-                char *dot = strstr((char *)o->data + (nm2 - (const char *)o->data), ".m");
+                char *dot = strstr((char *)(uintptr_t)nm2, ".m"); // 付け替えた名前には付かない
                 if (dot != NULL) {
                     io = atoi(dot + 2);
                     *dot = '\0';
@@ -5928,6 +6016,8 @@ static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
 
 static sgcc_i386_rt_hook_fn g_i386_rt_hook = NULL;
 void sgcc_i386_register_rt_hook(sgcc_i386_rt_hook_fn fn) { g_i386_rt_hook = fn; }
+static sgcc_x86_64_rt_hook_fn g_x86_64_rt_hook = NULL;
+void sgcc_x86_64_register_rt_hook(sgcc_x86_64_rt_hook_fn fn) { g_x86_64_rt_hook = fn; }
 
 static void wr32le_i386(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -6150,7 +6240,172 @@ static bool el_link_i386(elink_ctx_t *L, const char *out_path) {
     return ok;
 }
 
+static void wr64le_x64(uint8_t *p, uint64_t v) {
+    wr32le_i386(p, (uint32_t)v);
+    wr32le_i386(p + 4, (uint32_t)(v >> 32));
+}
+
+// ---- x86-64（ELF64、静的リンク） ----
+// 番地 0x400000 から、命令と定数の区画（読み・実行）と、変数の区画（読み・書き）の 2 つに置く。
+// gcc の .o が使う GOT 経由の参照には、変数の後ろに表を作って応じる
+static bool el_link_x86_64(elink_ctx_t *L, const char *out_path) {
+    const uint32_t base = 0x400000u, hdr = 0x100u;
+    if (L->script || (L->opts && L->opts->fmt_name && strcmp(L->opts->fmt_name, "flat") == 0)) {
+        el_err(L, "x86-64: linker scripts and --fmt=flat are not supported");
+        return false;
+    }
+    uint32_t ngot = 0;
+    for (int oi = 0; oi < L->nobjs; oi++)
+        for (int ri = 0; L->objs[oi] && ri < L->objs[oi]->nrel; ri++) {
+            const uint32_t t = L->objs[oi]->rels[ri].type;
+            if (t == 9u || t == 41u || t == 42u) ngot++;
+        }
+    uint64_t cur = (uint64_t)base + hdr;
+    uint32_t rx_end = 0, data_vma = 0, data_end = 0, got_vma = 0;
+    // 0 = 命令、1 = 定数、2 = 変数、3 = 0 で始まる変数
+    for (int pass = 0; pass < 4; pass++) {
+        if (pass == 2) {
+            rx_end = (uint32_t)cur;
+            cur = (cur + 0xFFFu) & ~(uint64_t)0xFFFu;
+            data_vma = (uint32_t)cur;
+        } else if (pass == 3) {
+            cur = (cur + 7u) & ~(uint64_t)7u;
+            got_vma = (uint32_t)cur;
+            cur += (uint64_t)ngot * 8u;
+            data_end = (uint32_t)cur;
+        }
+        for (int i = 0; i < L->nsec; i++) {
+            const elink_sec_t *s = &L->secs[i];
+            const int kind = s->is_bss ? 3 : s->is_exec ? 0 : s->is_write ? 2 : 1;
+            if (kind != pass) continue;
+            if (!el_place_at(L, i, &cur, 0x7FFF0000u, 1, "x86-64: the image is too large")) return false;
+        }
+    }
+    const uint32_t mem_end = (uint32_t)cur;
+    if (!el_collect_globals(L)) return false;
+    const elink_sym_t *es = el_find_sym(L->gsyms, L->ngsyms, "_start");
+    if (!es || !es->defined) { el_err(L, "x86-64: no entry point (_start or main)"); return false; }
+    const uint32_t entry = es->value, file_len = data_end - base;
+    uint8_t *buf = (uint8_t *)calloc(1, file_len);
+    if (!buf) { el_err(L, "x86-64: out of memory"); return false; }
+    bool ok = true;
+    for (int i = 0; i < L->nsec; i++) {
+        const elink_sec_t *s = &L->secs[i];
+        if (!s->is_bss && s->size > 0 && s->data) memcpy(buf + (s->vma - base), s->data, s->size);
+    }
+    uint32_t used = 0;
+    for (int oi = 0; ok && oi < L->nobjs; oi++) {
+        const sgcc_elf_obj_t *o = L->objs[oi];
+        for (int ri = 0; ok && o && ri < o->nrel; ri++) {
+            const __typeof__(o->rels[0]) *r = &o->rels[ri];
+            const int li = L->secmap[oi][r->sec];
+            if (li < 0) continue; // デバッグ情報など、置かない区画
+            const elink_sec_t *ts = &L->secs[li];
+            const uint32_t width = ((r->type == 1u || r->type == 24u) ? 8u : 4u);
+            if (r->type == 0u) continue;
+            if (ts->is_bss || r->off > ts->size || ts->size - r->off < width) {
+                el_err(L, "x86-64: relocation out of range");
+                ok = false;
+                break;
+            }
+            uint32_t sv = 0;
+            bool is_code = false, is_func = false;
+            const char *en = "?";
+            if (!el_resolve_sym(L, oi, r->sym, &sv, &is_code, &is_func, &en)) {
+                if (o->syms[r->sym].bind != SGCC_ELFB_WEAK || o->syms[r->sym].shndx != 0) {
+                    el_err(L, "x86-64: undefined reference to '%s'", en);
+                    ok = false;
+                    break;
+                }
+                sv = 0; // 定義のない弱いシンボルは 0
+            }
+            const uint32_t P = ts->vma + r->off;
+            uint8_t *p = buf + (P - base);
+            int64_t v = (int64_t)sv + r->addend;
+            switch (r->type) {
+            case 1:  // R_X86_64_64
+                wr64le_x64(p, (uint64_t)v);
+                break;
+            case 24: // R_X86_64_PC64
+                wr64le_x64(p, (uint64_t)(v - (int64_t)P));
+                break;
+            case 9: case 41: case 42: { // GOTPCREL / GOTPCRELX / REX_GOTPCRELX
+                uint32_t k = 0;
+                uint8_t *got = buf + (got_vma - base);
+                while (k < used && se_rd32e(got + k * 8u, false) != sv) k++;
+                if (k == used) wr64le_x64(got + 8u * used++, sv);
+                wr32le_i386(p, (uint32_t)((int64_t)got_vma + (int64_t)k * 8 + r->addend - (int64_t)P));
+                break;
+            }
+            case 2: case 4: // R_X86_64_PC32 / PLT32
+                v -= (int64_t)P;
+                // fall through
+            case 11: // R_X86_64_32S
+            case 10: // R_X86_64_32
+                if ((r->type == 10u) ? (v < 0 || v > 0xFFFFFFFFll) : (v < INT32_MIN || v > INT32_MAX)) {
+                    el_err(L, "x86-64: relocation for '%s' does not fit in 32 bits", en);
+                    ok = false;
+                    break;
+                }
+                wr32le_i386(p, (uint32_t)v);
+                break;
+            default:
+                el_err(L, "x86-64: unsupported relocation type %u", (unsigned)r->type);
+                ok = false;
+                break;
+            }
+        }
+    }
+    static const uint8_t id[24] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 62, 0, 1};
+    memcpy(buf, id, sizeof id);
+    wr64le_x64(buf + 24, entry);
+    wr64le_x64(buf + 32, 64); // e_phoff
+    wr16le_at(buf + 52, 64);
+    wr16le_at(buf + 54, 56);
+    wr16le_at(buf + 56, 3);
+    wr16le_at(buf + 58, 64);
+    const struct { uint32_t type, flags, off, vma, fsz, msz, align; } ph[3] = {
+        {1, 5, 0, base, rx_end - base, rx_end - base, 0x1000u},
+        {1, 6, data_vma - base, data_vma, data_end - data_vma, mem_end - data_vma, 0x1000u},
+        {0x6474E551u, 6, 0, 0, 0, 0, 16}, // PT_GNU_STACK: スタックは実行しない
+    };
+    for (int i = 0; i < 3; i++) {
+        uint8_t *q = buf + 64 + i * 56;
+        wr32le_i386(q, ph[i].type);
+        wr32le_i386(q + 4, ph[i].flags);
+        wr64le_x64(q + 8, ph[i].off);
+        wr64le_x64(q + 16, ph[i].vma);
+        wr64le_x64(q + 24, ph[i].vma);
+        wr64le_x64(q + 32, ph[i].fsz);
+        wr64le_x64(q + 40, ph[i].msz);
+        wr64le_x64(q + 48, ph[i].align);
+    }
+    if (ok) {
+        FILE *fp = fopen(out_path, "wb");
+        if (!fp) {
+            el_err(L, "x86-64: cannot open '%s' for writing", out_path);
+            ok = false;
+        } else {
+            if (fwrite(buf, 1, file_len, fp) != file_len) {
+                el_err(L, "x86-64: write failed for '%s'", out_path);
+                ok = false;
+            }
+            fclose(fp);
+#if !defined(_WIN32) && !defined(SGCC_BUILD_SGX)
+            if (ok) (void)chmod(out_path, 0755);
+#endif
+        }
+    }
+    if (ok && L->opts && L->opts->map_path)
+        ok = el_write_map(L, L->opts->map_path, "x86-64", mem_end - base, file_len, entry);
+    if (ok && L->opts && L->opts->disasm_out)
+        ok = el_write_linked_disasm(L, L->opts->disasm_out, "x86-64", FDIS_X86_64, buf, base, file_len, entry);
+    free(buf);
+    return ok;
+}
+
 static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
+    if (sgcc_target_is_x86_64(L->tgt)) return el_link_x86_64(L, out_path);
     if (strcmp(L->target_name, "z80") == 0) return el_link_z80(L, out_path);
     if (strcmp(L->target_name, "x86") == 0) return el_link_x86(L, out_path);
     if (strcmp(L->target_name, "i386") == 0 || strcmp(L->target_name, "i486") == 0 ||
@@ -6161,7 +6416,9 @@ static bool el_link_dispatch(elink_ctx_t *L, const char *out_path) {
         strcmp(L->target_name, "ct386") == 0 || strcmp(L->target_name, "ibm386slc") == 0 ||
         strcmp(L->target_name, "ibm486slc2") == 0 || strcmp(L->target_name, "cyrix-mii") == 0 ||
         strcmp(L->target_name, "via-c3") == 0 || strcmp(L->target_name, "via-c7") == 0 ||
-        strcmp(L->target_name, "via-nano") == 0 || strcmp(L->target_name, "kaixian") == 0)
+        strcmp(L->target_name, "via-nano") == 0 || strcmp(L->target_name, "kaixian") == 0 ||
+        strcmp(L->target_name, "athlon") == 0 || strcmp(L->target_name, "athlon-xp") == 0 ||
+        strcmp(L->target_name, "pentium4") == 0 || strcmp(L->target_name, "prescott") == 0)
         return el_link_i386(L, out_path);
     if (strcmp(L->target_name, "m33-sgx") == 0) return el_link_m33(L, out_path);
     if (strncmp(L->target_name, "68000", 5) == 0)
@@ -6197,7 +6454,7 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
         }
     }
     // i386: synthesize startup + needed runtime object before layout
-    sgcc_elf_obj_t *i386_rt = NULL;
+    sgcc_elf_obj_t *cpu_rt = NULL;
     sgcc_elf_obj_t **all_objs = NULL;
     sgcc_elf_obj_t *const *use_objs = objs;
     int use_nobjs = nobjs;
@@ -6209,7 +6466,9 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
                       strcmp(tgt->name, "ct386") == 0 || strcmp(tgt->name, "ibm386slc") == 0 ||
                       strcmp(tgt->name, "ibm486slc2") == 0 || strcmp(tgt->name, "cyrix-mii") == 0 ||
                       strcmp(tgt->name, "via-c3") == 0 || strcmp(tgt->name, "via-c7") == 0 ||
-                      strcmp(tgt->name, "via-nano") == 0 || strcmp(tgt->name, "kaixian") == 0) &&
+                      strcmp(tgt->name, "via-nano") == 0 || strcmp(tgt->name, "kaixian") == 0 ||
+                      strcmp(tgt->name, "athlon") == 0 || strcmp(tgt->name, "athlon-xp") == 0 ||
+                      strcmp(tgt->name, "pentium4") == 0 || strcmp(tgt->name, "prescott") == 0) &&
         g_i386_rt_hook && !sgcc_elf_defines(objs, nobjs, "_start")) {
         char **und = NULL;
         int nund = 0;
@@ -6225,11 +6484,37 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
                                   &rt_b, &rt_l, diag);
         sgcc_elf_free_names(und, nund);
         if (!rok) { free(rt_b); return false; }
-        i386_rt = sgcc_elf_parse_memory(rt_b, rt_l, "<i386-rt>", diag);
+        cpu_rt = sgcc_elf_parse_memory(rt_b, rt_l, "<i386-rt>", diag);
         free(rt_b);
-        if (!i386_rt) return false;
+        if (!cpu_rt) return false;
         all_objs = (sgcc_elf_obj_t **)malloc((size_t)(nobjs + 1) * sizeof(*all_objs));
-        all_objs[0] = i386_rt; // put _start first!
+        all_objs[0] = cpu_rt; // put _start first!
+        for (int i = 0; i < nobjs; i++) all_objs[i + 1] = objs[i];
+        use_objs = all_objs;
+        use_nobjs = nobjs + 1;
+    }
+    if (sgcc_target_is_x86_64(tgt) && g_x86_64_rt_hook && !sgcc_elf_defines(objs, nobjs, "_start")) {
+        char **und = NULL;
+        int nund = 0;
+        if (!sgcc_elf_collect_undefined(objs, nobjs, &und, &nund)) {
+            if (diag) sgcc_error(diag, NULL, 0, "out of memory");
+            return false;
+        }
+        // ほかのオブジェクトが定義している名前は、実行時から足さない
+        int n = 0;
+        for (int i = 0; i < nund; i++) {
+            if (sgcc_elf_defines(objs, nobjs, und[i])) free(und[i]);
+            else und[n++] = und[i];
+        }
+        uint8_t *rt_b = NULL;
+        uint32_t rt_l = 0;
+        const bool rok = g_x86_64_rt_hook((const char *const *)und, n, &rt_b, &rt_l, diag);
+        sgcc_elf_free_names(und, n);
+        if (rok) cpu_rt = sgcc_elf_parse_memory(rt_b, rt_l, "<x86-64-rt>", diag);
+        free(rt_b);
+        if (!cpu_rt) return false;
+        all_objs = (sgcc_elf_obj_t **)malloc((size_t)(nobjs + 1) * sizeof(*all_objs));
+        all_objs[0] = cpu_rt;
         for (int i = 0; i < nobjs; i++) all_objs[i + 1] = objs[i];
         use_objs = all_objs;
         use_nobjs = nobjs + 1;
@@ -6237,13 +6522,13 @@ bool sgcc_elf_link_objects(sgcc_elf_obj_t *const *objs, int nobjs,
 
     elink_ctx_t L;
     if (!el_ctx_init(&L, use_objs, use_nobjs, tgt, opts, diag)) {
-        sgcc_elf_obj_free(i386_rt);
+        sgcc_elf_obj_free(cpu_rt);
         free(all_objs);
         return false;
     }
     bool ok = el_link_dispatch(&L, out_path);
     el_ctx_free(&L);
-    sgcc_elf_obj_free(i386_rt);
+    sgcc_elf_obj_free(cpu_rt);
     free(all_objs);
     return ok;
 }
@@ -6262,6 +6547,15 @@ static const char *el_reloc_name(uint16_t machine, uint32_t type) {
         if (type == 2) return "R_386_PC32";
         if (type == 20) return "R_386_16";
         if (type == 21) return "R_386_PC16";
+    } else if (machine == SGCC_ELF_MACHINE_X86_64) {
+        if (type == 1) return "R_X86_64_64";
+        if (type == 2) return "R_X86_64_PC32";
+        if (type == 4) return "R_X86_64_PLT32";
+        if (type == 9) return "R_X86_64_GOTPCREL";
+        if (type == 10) return "R_X86_64_32";
+        if (type == 11) return "R_X86_64_32S";
+        if (type == 41) return "R_X86_64_GOTPCRELX";
+        if (type == 42) return "R_X86_64_REX_GOTPCRELX";
     } else if (machine == SGCC_ELF_MACHINE_Z80) {
         if (type == 1) return "R_Z80_8";
         if (type == 2) return "R_Z80_16";
@@ -6286,6 +6580,7 @@ static bool el_cpu_for_machine(uint16_t machine, uint32_t flags, fdis_cpu_t *cpu
         *cpu = (flags & SGCC_ELF_I386_32BIT) ? el_i386_fdis_cpu(SGCC_ELF_I386_CPU(flags)) : FDIS_X86;
         return true;
     }
+    if (machine == SGCC_ELF_MACHINE_X86_64) { *cpu = FDIS_X86_64; return true; }
     if (machine == SGCC_ELF_MACHINE_Z80) { *cpu = FDIS_Z80; return true; }
     if (machine == SGCC_ELF_MACHINE_68000) { *cpu = FDIS_68000; return true; }
     return false;
@@ -6583,11 +6878,16 @@ static bool el_disasm_linked_other(const char *path, const uint8_t *img,
                 uint16_t chars = se_rd16(cf + 18);
                 bool is_dll = (chars & 0x2000u) != 0;
                 const uint8_t *oh = cf + 20u;
+                if (mach == 0x8664u) i386 = FDIS_X86_64; // PE32+。番地は下の 32 ビットだけを出す
+                const bool pe64 = (mach == 0x8664u);
                 uint32_t entry_rva = (optsz >= 20u) ? se_rd32(oh + 16) : 0u;
-                uint32_t img_base  = (optsz >= 32u) ? se_rd32(oh + 28) : 0x00400000u;
+                uint32_t img_base  = (optsz >= 32u) ? se_rd32(oh + (pe64 ? 24 : 28)) : 0x00400000u;
                 uint16_t subsys    = (optsz >= 70u) ? se_rd16(oh + 68) : 0u;
-                fprintf(out, "; sgcc i386 Win32 PE32 %s disassembly: %s\n",
+                fprintf(out, "; sgcc %s %s disassembly: %s\n", pe64 ? "x86-64 Win64 PE32+" : "i386 Win32 PE32",
                         is_dll ? ".DLL" : ".EXE", path);
+                if (pe64 && optsz >= 32u)
+                    fprintf(out, ";   64-bit ImageBase=0x%X%08X (the listing shows the low 32 bits)\n",
+                            (unsigned)se_rd32(oh + 28), (unsigned)img_base);
                 fprintf(out, ";   Machine=0x%04X  ImageBase=0x%08X  EntryPoint=0x%08X  Subsystem=%u  Sections=%u\n",
                         (unsigned)mach, (unsigned)img_base, (unsigned)(img_base + entry_rva),
                         (unsigned)subsys, (unsigned)nsec);
@@ -6939,8 +7239,11 @@ bool sgcc_elf_disasm_file(const char *path, uint32_t i386_cpu, FILE *out, sgcc_d
         if (efp) {
             uint8_t eh[52];
             size_t egot = fread(eh, 1, sizeof eh, efp);
-            if (egot == sizeof eh && eh[4] == 1 && eh[5] == 1 &&
-                se_rd16(eh + 16) == 2u && se_rd16(eh + 18) == 3u) {
+            const bool e64 = (egot == sizeof eh && eh[4] == 2 && se_rd16(eh + 18) == SGCC_ELF_MACHINE_X86_64);
+            const fdis_cpu_t xcpu = (e64 ? FDIS_X86_64 : i386);
+            if (egot == sizeof eh && (eh[4] == 1 || e64) && eh[5] == 1 &&
+                (se_rd16(eh + 16) == 2u || (e64 && se_rd16(eh + 16) == 3u)) &&
+                (e64 || se_rd16(eh + 18) == 3u)) {
                 fseek(efp, 0, SEEK_END);
                 long esz = ftell(efp);
                 rewind(efp);
@@ -6948,21 +7251,22 @@ bool sgcc_elf_disasm_file(const char *path, uint32_t i386_cpu, FILE *out, sgcc_d
                     uint8_t *eb = (uint8_t *)malloc((size_t)esz);
                     if (eb && fread(eb, 1, (size_t)esz, efp) == (size_t)esz) {
                         uint32_t e_entry = se_rd32(eb + 24);
-                        uint32_t e_phoff = se_rd32(eb + 28);
-                        uint16_t e_phent = se_rd16(eb + 42);
-                        uint16_t e_phnum = se_rd16(eb + 44);
-                        fprintf(out, "; sgcc i386 Linux ELF32 executable disassembly: %s\n", path);
+                        uint32_t e_phoff = se_rd32(eb + (e64 ? 32 : 28));
+                        uint16_t e_phent = se_rd16(eb + (e64 ? 54 : 42));
+                        uint16_t e_phnum = se_rd16(eb + (e64 ? 56 : 44));
+                        fprintf(out, "; sgcc %s executable disassembly: %s\n",
+                                e64 ? "x86-64 Linux ELF64" : "i386 Linux ELF32", path);
                         fprintf(out, ";   Entry=0x%08X  ProgramHeaders=%u\n",
                                 (unsigned)e_entry, (unsigned)e_phnum);
                         for (uint16_t pi = 0; pi < e_phnum; pi++) {
                             uint32_t po = e_phoff + (uint32_t)pi * (uint32_t)e_phent;
-                            if (po + 32u > (uint32_t)esz) break;
+                            if (po + (e64 ? 56u : 32u) > (uint32_t)esz) break;
                             uint32_t p_type  = se_rd32(eb + po + 0);
-                            uint32_t p_off   = se_rd32(eb + po + 4);
-                            uint32_t p_vaddr = se_rd32(eb + po + 8);
-                            uint32_t p_fsz   = se_rd32(eb + po + 16);
-                            uint32_t p_msz   = se_rd32(eb + po + 20);
-                            uint32_t p_flg   = se_rd32(eb + po + 24);
+                            uint32_t p_off   = se_rd32(eb + po + (e64 ? 8 : 4));
+                            uint32_t p_vaddr = se_rd32(eb + po + (e64 ? 16 : 8));
+                            uint32_t p_fsz   = se_rd32(eb + po + (e64 ? 32 : 16));
+                            uint32_t p_msz   = se_rd32(eb + po + (e64 ? 40 : 20));
+                            uint32_t p_flg   = se_rd32(eb + po + (e64 ? 4 : 24));
                             if (p_type != 1u) continue;
                             fprintf(out, "\n; PT_LOAD[%u] VMA=0x%08X off=0x%X filesz=%u memsz=%u flags=%c%c%c\n",
                                     (unsigned)pi, (unsigned)p_vaddr, (unsigned)p_off,
@@ -6976,9 +7280,9 @@ bool sgcc_elf_disasm_file(const char *path, uint32_t i386_cpu, FILE *out, sgcc_d
                                 uint32_t fend = (p_off + p_fsz <= (uint32_t)esz) ? (p_off + p_fsz) : (uint32_t)esz;
                                 for (uint32_t i = fstart; i < fend;) {
                                     uint32_t addr = p_vaddr + (i - p_off);
-                                    el_print_insn(out, i386, addr, eb + i, fend - i);
+                                    el_print_insn(out, xcpu, addr, eb + i, fend - i);
                                     fdis_insn_t in;
-                                    fdis_decode(i386, eb + i, fend - i, addr, &in);
+                                    fdis_decode(xcpu, eb + i, fend - i, addr, &in);
                                     uint32_t n = in.len ? in.len : 1u;
                                     if (i + n < i) break;
                                     i += n;

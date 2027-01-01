@@ -1111,8 +1111,10 @@ static void opt_drop_dead(sgcc_unit_t *u, const sgcc_opts_t *opts) {
         return;
     }
     const bool keep_ext = (opts->emit_object || (opts->linker_script != NULL) ||
-                           (u->reach_roots != NULL));
+                           (u->reach_roots != NULL) || (opts->opt_level == 0));
     bool has_main = false;
+    // 32/64 ビットの Windows は、main の代わりに WinMain・DllMain・輸出した関数が入口になる
+    const bool win = (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target));
     int i = 0;
     for (sgcc_obj_t *g = u->globals; g != NULL; g = g->next, i++) {
         opt_ent_t *e = &L.ents[i];
@@ -1122,6 +1124,9 @@ static void opt_drop_dead(sgcc_unit_t *u, const sgcc_opts_t *opts) {
         L.tab[h] = e;
         if (g->is_func && g->is_defined && (g->name != NULL) &&
             (strcmp(g->name, "main") == 0)) has_main = true;
+        if (win && g->is_func && g->is_defined && (g->name != NULL) &&
+            ((strcmp(g->name, "WinMain") == 0) || (strcmp(g->name, "DllMain") == 0) ||
+             ((g->win16_flags & SGCC_W16_EXPORT) != 0))) has_main = true;
     }
     for (i = 0; i < n; i++) {
         const sgcc_obj_t *g = L.ents[i].obj;
@@ -1157,7 +1162,13 @@ static void opt_drop_dead(sgcc_unit_t *u, const sgcc_opts_t *opts) {
 }
 
 void sgcc_optimize(sgcc_unit_t *u, const sgcc_opts_t *opts) {
-    if ((u == NULL) || (u->target == NULL) || (opts == NULL) || (opts->opt_level == 0)) return;
+    if ((u == NULL) || (u->target == NULL) || (opts == NULL)) return;
+    if (opts->opt_level == 0) {
+        // ia32 と x86-64 は、呼ばれないヘッダの関数が要る実行時の名前まで解決しようとするので、
+        // -O0 でも届かない static の関数は捨てる（利用者の外部関数は残す）
+        if (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target)) opt_drop_dead(u, opts);
+        return;
+    }
     opt_ctx_t c;
     memset(&c, 0, sizeof(c));
     c.u = u;

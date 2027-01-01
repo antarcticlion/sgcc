@@ -63,6 +63,7 @@ const sgcc_link_output_t *sgcc_link_chunk_output(const sgcc_link_script_t *ls,
 #define SGCC_ELF_I386_CPU(flags) ((flags) & 0xFFu) // 同、CPU 種別（i386_elf_cpu_code の値）
 #define SGCC_ELF_I386_CPU_CT386 14u // C&T Super386: 0F F0..FE が MMX ではなく SuperState V 命令
 #define SGCC_ELF_I386_CPU_CYRIX 18u // Cyrix 6x86MX/MII: 0F 50..5E のメモリ形が SSE ではなく EMMI
+#define SGCC_ELF_MACHINE_X86_64 62u // EM_X86_64（ELFCLASS64 で読み書きする）
 #define SGCC_ELF_MACHINE_Z80 220u   // EM_Z80
 #define SGCC_ELF_MACHINE_68000 4u   // EM_68K
 #define SGCC_ELF_MACHINE_HITAC10 0x4810u // HITAC 10 (16-bit big-endian)
@@ -183,5 +184,10 @@ typedef bool (*sgcc_i386_rt_hook_fn)(bool has_fpu, bool flat_mode,
                                      sgcc_diag_t *diag);
 sgcc_i386_rt_hook_fn sgcc_i386_get_rt_hook(void);
 void sgcc_i386_register_rt_hook(sgcc_i386_rt_hook_fn fn);
+// x86-64 の実行時（_start と need にある名前）のオブジェクトを作る口。同じく登録して使う
+typedef bool (*sgcc_x86_64_rt_hook_fn)(const char *const *need, int n_need, uint8_t **out,
+                                       uint32_t *out_len, sgcc_diag_t *diag);
+sgcc_x86_64_rt_hook_fn sgcc_x86_64_get_rt_hook(void);
+void sgcc_x86_64_register_rt_hook(sgcc_x86_64_rt_hook_fn fn);
 
 #endif

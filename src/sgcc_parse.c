@@ -1149,6 +1149,15 @@ static sgcc_type_t *parse_typename(parser_t *p) {
     return ty;
 }
 
+// ポインタと同じ幅の整数（size_t / ptrdiff_t）。long がポインタより狭い LLP64 では long long
+static sgcc_type_t *ty_ptr_int(const parser_t *p, bool uns) {
+    const sgcc_target_t *t = p->unit->target;
+    const int psz = (t ? t->ptr_size : 4);
+    const int isz = ((t && t->int_size > 0) ? t->int_size : 4);
+    if (psz <= isz) return sgcc_ty_int(p->unit, uns);
+    return ((t && (t->long_size < psz)) ? sgcc_ty_llong(p->unit, uns) : sgcc_ty_long(p->unit, uns));
+}
+
 // 添字 r に、指す先 bt の大きさを掛ける。ポインタより広い添字（long long、16 ビットの
 // ターゲットの long）は先にポインタの幅へ落とす（広いまま掛けて足すと、生成器が足し算を
 // 64 ビットの値として扱い、違う番地を作っていた）
@@ -1163,7 +1172,7 @@ static sgcc_node_t *scale_index(parser_t *p, const sgcc_type_t *bt, sgcc_node_t 
     } else if (psz > isz && r->ty->size < psz) {
         sgcc_node_t *c = new_node(p, ND_CAST, line);
         c->lhs = r;
-        c->ty = sgcc_ty_long(p->unit, r->ty->is_unsigned);
+        c->ty = ty_ptr_int(p, r->ty->is_unsigned);
         r = c;
     }
     if (bt && (bt->kind == TY_ARRAY) && bt->is_vla && bt->vla_size_expr) {
@@ -1172,7 +1181,7 @@ static sgcc_node_t *scale_index(parser_t *p, const sgcc_type_t *bt, sgcc_node_t 
     const int sz = (bt ? bt->size : 1);
     if (sz > 1) {
         sgcc_node_t *szn = new_num(p, sz, line);
-        if (psz > isz) szn->ty = sgcc_ty_long(p->unit, false);
+        if (psz > isz) szn->ty = ty_ptr_int(p, false);
         return new_bin(p, ND_MUL, r, szn, line);
     }
     return r;
@@ -1210,7 +1219,7 @@ static sgcc_node_t *new_sub(parser_t *p, sgcc_node_t *l, sgcc_node_t *r, int lin
         int sz = bt ? bt->size : 1;
         const int psz = (p->unit->target ? p->unit->target->ptr_size : 4);
         const int isz = (p->unit->target && p->unit->target->int_size > 0) ? p->unit->target->int_size : 4;
-        sgcc_type_t *diff_ty = (psz > isz) ? sgcc_ty_long(p->unit, false) : sgcc_ty_int(p->unit, false);
+        sgcc_type_t *diff_ty = ty_ptr_int(p, false);
         sgcc_node_t *d = new_bin(p, ND_SUB, l, r, line);
         d->ty = diff_ty;
         if (bt && (bt->kind == TY_ARRAY) && bt->is_vla && bt->vla_size_expr) {
@@ -1784,6 +1793,22 @@ static sgcc_node_t *parse_builtin_va_arg(parser_t *p, int line) {
         return new_num(p, 0, line);
     }
     sgcc_add_type(p->unit, ap);
+    if (sgcc_target_is_x86_64(p->unit->target)) {
+        // 取り出す場所の番地はバックエンドが決める（SysV は札の組、Win64 は 8 バイトの並び）
+        if (sgcc_target_is_x86_64_pe(p->unit->target)) {
+            sgcc_node_t *ad = new_node(p, ND_ADDR, line);
+            ad->lhs = ap;
+            ap = ad;
+        }
+        sgcc_node_t *call = new_node(p, ND_CALL, line);
+        call->func_name = xstrdup_p("__sgcc_va_arg");
+        call->args = ap;
+        call->ty = sgcc_ty_ptr(p->unit, ty);
+        sgcc_add_type(p->unit, call);
+        sgcc_node_t *dv = new_deref_of(p, call, line);
+        dv->ty = ty;
+        return dv;
+    }
     sgcc_type_t *char_ptr = sgcc_ty_ptr(p->unit, sgcc_ty_char(p->unit, false));
     sgcc_type_t *uint_ty = sgcc_ty_int(p->unit, true);
     /* M33 は AAPCS の並び（8 バイト整列・4 バイト語）。それ以外の CPU は
@@ -1924,7 +1949,8 @@ static sgcc_node_t *parse_primary(parser_t *p) {
             sgcc_error(p->diag, NULL, line, "__builtin_offsetof: no member");
         expect(p, ")");
         sgcc_node_t *n = new_num(p, off, line);
-        n->ty = sgcc_ty_int(p->unit, true);
+        n->ty = (sgcc_target_is_x86_64(p->unit->target) ? ty_ptr_int(p, true)
+                                                        : sgcc_ty_int(p->unit, true));
         return n;
     }
     if (sgcc_tok_eq(p->tok, "__builtin_va_arg") && sgcc_tok_eq(p->tok->next, "("))
@@ -2198,8 +2224,9 @@ static sgcc_node_t *parse_unary(parser_t *p) {
             }
             n = new_num(p, sizeof_size(p, e->ty, line), line);
         }
-        // sizeof の結果は size_t = unsigned int（C99 6.5.3.4）
-        n->ty = sgcc_ty_int(p->unit, true);
+        // sizeof の結果は size_t（C99 6.5.3.4）。x86-64 のほかは unsigned int
+        n->ty = (sgcc_target_is_x86_64(p->unit->target) ? ty_ptr_int(p, true)
+                                                        : sgcc_ty_int(p->unit, true));
         return n;
     }
     return parse_postfix(p);
@@ -2997,6 +3024,17 @@ static void write_scalar_val(parser_t *p, uint8_t *dst, int sz, int64_t v) {
 }
 
 // 大域初期化子のビットフィールド 1 つ（buf へビットを詰める）
+// 型 ty の整数へ入れる静的な初期値。_Bool は 0 でない値を 1 にする（C99 6.3.1.2）
+static int64_t eval_const_init(parser_t *p, const sgcc_node_t *e, const sgcc_type_t *ty,
+                               const char **sym) {
+    if (ty->kind != TY_BOOL) return eval_const_node(p, e, sym);
+    if (e->ty && sgcc_ty_is_float(e->ty)) return (eval_const_fp(p, e) != 0.0);
+    const int64_t v = eval_const_node(p, e, sym);
+    if (*sym == NULL) return (v != 0);
+    *sym = NULL; // 番地は 0 にならない
+    return 1;
+}
+
 static void parse_ginit_bitfield(parser_t *p, const sgcc_obj_t *g, const sgcc_member_t *m,
                                  uint8_t *buf, int off) {
     bool wrapped = consume(p, "{");
@@ -3004,18 +3042,18 @@ static void parse_ginit_bitfield(parser_t *p, const sgcc_obj_t *g, const sgcc_me
     if (wrapped) expect(p, "}");
     sgcc_add_type(p->unit, e);
     const char *sym = NULL;
-    int64_t val = eval_const_node(p, e, &sym);
+    int64_t val = eval_const_init(p, e, m->ty, &sym);
     if (sym) {
         sgcc_error(p->diag, NULL, e->line, "non-constant bit-field initializer");
         return;
     }
     int w = m->bit_width;
-    uint64_t mask = (w >= 32) ? 0xFFFFFFFFull : ((1ull << w) - 1ull);
+    uint64_t mask = (w >= 64) ? ~0ull : ((1ull << w) - 1ull);
     uint64_t bits = (uint64_t)val & mask;
     if (!buf) return;
     uint64_t placed = bits << m->bit_offset;
     uint64_t fmask = mask << m->bit_offset;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < (m->bit_offset + w + 7) / 8; k++) {
         int bytepos = off + m->offset + k;
         if (bytepos < 0 || bytepos + 1 > g->init_len) continue;
         uint8_t cur = buf[bytepos];
@@ -3237,7 +3275,7 @@ static void parse_ginit_into(parser_t *p, sgcc_obj_t *g, sgcc_type_t *ty, uint8_
         return;
     }
     const char *sym = NULL;
-    int64_t val = eval_const_node(p, e, &sym);
+    int64_t val = eval_const_init(p, e, ty, &sym);
     clear_greloc(g, off);
     if (sym) {
         int relsz = ty->size > 0 ? ty->size : 4;
@@ -3705,7 +3743,8 @@ void sgcc_args_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     if (!u || !u->target || !u->target->name) return;
     if (strcmp(u->target->name, "m33-sgx") == 0 ||
         strcmp(u->target->name, "hitac10") == 0) return;
-    if (sgcc_target_is_x86_exe(u->target) || sgcc_target_is_i386(u->target)) return;
+    if (sgcc_target_is_x86_exe(u->target) || sgcc_target_is_i386(u->target) ||
+        sgcc_target_is_x86_64(u->target)) return;
     sgcc_obj_t *main_fn = NULL;
     for (sgcc_obj_t *g = u->globals; g; g = g->next) {
         if (g->is_func && g->is_defined && strcmp(g->name, "main") == 0) {
@@ -3743,6 +3782,7 @@ typedef struct {
     int n, cap;
     unsigned want; // bit0 = ヒープ、bit1 = ファイル
     bool in_internal; // いま辿っている関数が内蔵ヘッダの道具（lc_internal）
+    bool roomy;       // 大きさを気にしない CPU。fputs(s, stdout) などから届くファイルの読み書きも数える
 } lc_reach_t;
 
 static const sgcc_obj_t *lc_defined(const sgcc_unit_t *u, const char *name) {
@@ -3780,6 +3820,8 @@ static bool lc_internal(const char *name) {
 static void lc_mark(lc_reach_t *r, const char *name) {
     if (!name || !*name) return;
     unsigned g = lc_group(name);
+    if (r->roomy && (strncmp(name, "__sgx_", 6) == 0) &&
+        ((strcmp(name + 6, "read_file") == 0) || (strcmp(name + 6, "write_file") == 0))) g = 2u;
     // 内蔵の <stdio.h> の中の道具（lc_internal）から届いたヒープは数えない。ファイルを使うなら
     // ファイルの組がヒープも連れてくる（下の sgcc_libc_prepare）
     if (g == 1u && r->in_internal) g = 0u;
@@ -3835,6 +3877,8 @@ static const char *lc_file_src(const char *tn) {
                       (strncmp(tn, "cyrix-", 6) == 0) ||
                       (strncmp(tn, "via-", 4) == 0) ||
                       (strncmp(tn, "kaixian", 7) == 0) ||
+                      (strncmp(tn, "athlon", 6) == 0) || (strncmp(tn, "prescott", 8) == 0) ||
+                      sgcc_name_is_x86_64(tn) ||
                       (strcmp(tn, "s370") == 0) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
@@ -3844,8 +3888,8 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     if (!u || !u->target || !u->target->name) return;
     const char *const tn = u->target->name;
     const bool is68 = (strncmp(tn, "68000", 5) == 0);
-    const bool isx86 = (strncmp(tn, "x86", 3) == 0);
-    const bool isi386 = sgcc_target_is_i386(u->target);
+    const bool isx86 = ((strncmp(tn, "x86", 3) == 0) && !sgcc_name_is_x86_64(tn));
+    const bool isi386 = (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target));
     if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 && !isi386 &&
         (strcmp(tn, "s370") != 0) && !is68)
         return;
@@ -3858,6 +3902,7 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     lc_reach_t r;
     memset(&r, 0, sizeof r);
     r.u = u;
+    r.roomy = isi386;
     lc_mark(&r, u->args_wrapper ? "__sgcc_start_main" : "main");
     lc_mark(&r, "WinMain");
     lc_mark(&r, "LibMain");
@@ -3880,7 +3925,7 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
         if (lc_defined(u, lc_names[4u + i])) r.want &= ~2u;
     }
     if ((isx86 && (u->target->ptr_size == 4 || sgcc_target_is_x86_ne(u->target))) || isi386) {
-        /* Far-data x86 models, Win16 NE, and 32-bit i386 provide native malloc/free in runtime */
+        /* Far-data x86 models, Win16 NE, and i386 / x86-64 provide native malloc/free in runtime */
         r.want &= ~1u;
     }
     if (to_obj) {
@@ -3919,7 +3964,8 @@ bool sgcc_libc_build(sgcc_unit_t *u, const char *const *names, int n,
     for (int k = 0; k < LC_NAMES; k++) { // 自分で書いた組には足さない
         if (user_def(ctx, lc_names[k])) want &= ~((k < 4) ? 1u : 2u);
     }
-    const bool native_heap = (u->target && sgcc_target_is_i386(u->target));
+    const bool native_heap = (u->target && (sgcc_target_is_i386(u->target) ||
+                                            sgcc_target_is_x86_64(u->target)));
     if (native_heap) {
         want &= ~1u;
         for (int k = 0; k < 4; k++) ref[k] = false;

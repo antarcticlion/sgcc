@@ -697,6 +697,8 @@ static const char *xct386_name(uint8_t op2) {
     }
 }
 
+#include "fdis_x64.inc"
+
 static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
                       fdis_insn_t *o, bool is32, fdis_cpu_t cpu) {
     xc_t x;
@@ -718,6 +720,9 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
             x.pos++;
         } else if (c == 0x65 && !is32) {
             xpre(&x, "repc ");
+            x.pos++;
+        } else if (c == 0x64 || c == 0x65) {
+            snprintf(x.seg, sizeof x.seg, "%s", c == 0x64 ? "fs:" : "gs:");
             x.pos++;
         } else if (c == 0x66 && is32) {
             x.op16 = true;
@@ -1071,11 +1076,27 @@ static bool decx86_ex(const uint8_t *p, uint32_t n, uint32_t addr,
             } else if (op2 == 0xC2 || op2 == 0xC6) {
                 xmr_read(&x, &m);
                 unsigned imm = xr8(&x);
-                if (m.is_mem) snprintf(a, sizeof a, "xmmword ptr %s%s", x.seg, m.mem);
+                if (m.is_mem) snprintf(a, sizeof a, "%s%s%s", x.sse_f3 ? "dword ptr " : "xmmword ptr ", x.seg, m.mem);
                 else          snprintf(a, sizeof a, "xmm%u", (unsigned)m.rm);
                 xout(o, &x, "%s xmm%u, %s, %02Xh",
                      op2 == 0xC6 ? "shufps" : (x.sse_f3 ? "cmpss" : "cmpps"),
                      (unsigned)m.reg, a, imm);
+            } else if (op2 == 0xC4 || op2 == 0xC5) {
+                xmr_read(&x, &m);
+                unsigned imm = xr8(&x) & 3u;
+                if (op2 == 0xC5) {
+                    if (m.is_mem) return false;
+                    xout(o, &x, "pextrw %s, mm%u, %02Xh", xr32n[m.reg], (unsigned)m.rm, imm);
+                } else {
+                    if (m.is_mem) snprintf(a, sizeof a, "word ptr %s%s", x.seg, m.mem);
+                    else          snprintf(a, sizeof a, "%s", xr32n[m.rm]);
+                    xout(o, &x, "pinsrw mm%u, %s, %02Xh", (unsigned)m.reg, a, imm);
+                }
+            } else if (op2 == 0xE7 || op2 == 0xF7) {
+                xmr_read(&x, &m);
+                if (m.is_mem != (op2 == 0xE7)) return false;
+                if (op2 == 0xE7) xout(o, &x, "movntq qword ptr %s%s, mm%u", x.seg, m.mem, (unsigned)m.reg);
+                else             xout(o, &x, "maskmovq mm%u, mm%u", (unsigned)m.reg, (unsigned)m.rm);
             } else if (op2 == 0xD7) {
                 xmr_read(&x, &m);
                 xout(o, &x, "pmovmskb %s, mm%u", xr32n[m.reg], (unsigned)m.rm);
@@ -1513,7 +1534,9 @@ static bool decx86(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o) 
     return decx86_ex(p, n, addr, o, false, FDIS_X86);
 }
 static bool deci386(const uint8_t *p, uint32_t n, uint32_t addr, fdis_insn_t *o, fdis_cpu_t cpu) {
-    return decx86_ex(p, n, addr, o, true, cpu);
+    if (cpu == FDIS_I386_CT386) return decx86_ex(p, n, addr, o, true, cpu);
+    return dec_ia32_simd(p, n, addr, o, true) || decx86_ex(p, n, addr, o, true, cpu) ||
+           dec_ia32_simd(p, n, addr, o, false);
 }
 
 // ---- ARMv8-M / Cortex-M33（Thumb / Thumb-2 の整数命令）----
@@ -4220,6 +4243,7 @@ const char *fdis_cpu_label(fdis_cpu_t cpu) {
     case FDIS_I386:
     case FDIS_I386_CT386:
     case FDIS_I386_CYRIX: return "i386";
+    case FDIS_X86_64: return "x86-64";
     case FDIS_6502: return "6502";
     case FDIS_Z80: return "Z80";
     case FDIS_68000: return "68000";
@@ -4310,6 +4334,13 @@ bool fdis_decode(fdis_cpu_t cpu, const uint8_t *p, uint32_t n, uint32_t addr,
     if (cpu == FDIS_S370) return decs370(p, n, addr, out);
     if (cpu == FDIS_X86) {
         if (!decx86(p, n, addr, out)) {
+            out->len = 1;
+            snprintf(out->text, sizeof out->text, ".byte $%02X", p[0]);
+        }
+        return true;
+    }
+    if (cpu == FDIS_X86_64) {
+        if (!dec_x64(p, n, addr, out)) {
             out->len = 1;
             snprintf(out->text, sizeof out->text, ".byte $%02X", p[0]);
         }

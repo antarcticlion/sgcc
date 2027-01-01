@@ -15,6 +15,14 @@
 
 int putchar(int c);
 
+/* x86-64 の可変長引数は普通の va_arg で取る。SysV の va_list は配列なので、仮引数では
+ * 先頭の要素へのポインタになっている */
+#if defined(__SGCC_X86_64__) && !defined(_WIN64)
+#define IO_AP(ap) ((va_list *)(ap))
+#else
+#define IO_AP(ap) (&(ap))
+#endif
+
 #if SGCC_IO & 3
 #define IO_RAW 25
 
@@ -100,7 +108,11 @@ static int __sgcc_io_utoa2(unsigned long hi, unsigned long lo,
 }
 /* 非 M33 の可変長引数では、double / long long は番地 1 語で積まれる。 */
 static void __sgcc_io_arg64(va_list *app, u32 *hi, u32 *lo) {
-#ifdef SGCC_HOST_VA
+#if defined(__SGCC_X86_64__)
+    unsigned long long v = va_arg(*app, unsigned long long);
+    *hi = (u32)(v >> 32);
+    *lo = (u32)v;
+#elif defined(SGCC_HOST_VA)
     long long v = va_arg(*app, long long);
     const unsigned char *b = (const unsigned char *)&v;
     *hi = __sgcc_rt_rd32(b + (SGCC_BE ? 0 : 4));
@@ -116,7 +128,7 @@ static void __sgcc_io_arg64(va_list *app, u32 *hi, u32 *lo) {
 }
 #if SGCC_IO & 1
 static void __sgcc_io_argdouble(va_list *app, double *dst) {
-#if defined(SGCC_HOST_VA) || ((defined(__SGCC_X86__) || defined(__SGCC_I386__)) && defined(__SGCC_FPU__) && __SGCC_FPU__)
+#if defined(SGCC_HOST_VA) || defined(__SGCC_X86_64__) || ((defined(__SGCC_X86__) || defined(__SGCC_I386__)) && defined(__SGCC_FPU__) && __SGCC_FPU__)
     *dst = va_arg(*app, double);
 #else
     const unsigned char *p = (const unsigned char *)(*app);
@@ -530,21 +542,26 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
         else if (*p == 'L' || *p == 'j') { p++; lmod = 2; }
         else if (*p == 'z' || *p == 't') {
             p++;
-#if defined(__LP64__) || defined(__FAR_DATA__)
+#if defined(_WIN64)
+            lmod = 2;
+#elif defined(__LP64__) || defined(__FAR_DATA__)
             lmod = 1;
 #endif
         }
+#ifdef __LP64__
+        if (lmod == 1) lmod = 2; /* long は 64 ビット */
+#endif
         char conv = *p ? *p++ : 0;
         if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'o' ||
             conv == 'x' || conv == 'X') {
-            unsigned long hi = 0, lo = 0;
+            u32 hi = 0, lo = 0;
             char sign = 0;
             if (conv == 'd' || conv == 'i') {
                 if (lmod == 2) {
-                    __sgcc_io_arg64(&ap, &hi, &lo);
+                    __sgcc_io_arg64(IO_AP(ap), &hi, &lo);
                     if (hi & 0x80000000UL) {
                         sign = '-';
-                        unsigned long oldlo = lo;
+                        u32 oldlo = lo;
                         lo = 0UL - lo;
                         hi = 0UL - hi - (oldlo != 0UL ? 1UL : 0UL);
                     }
@@ -562,7 +579,7 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
                 if (!sign) { if (plus) sign = '+'; else if (space) sign = ' '; }
             } else {
                 if (lmod == 2) {
-                    __sgcc_io_arg64(&ap, &hi, &lo);
+                    __sgcc_io_arg64(IO_AP(ap), &hi, &lo);
                 } else if (lmod == 1) {
                     lo = (unsigned long)va_arg(ap, unsigned long);
                 } else {
@@ -600,15 +617,20 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
             __sgcc_io_str(buf, cap, &pos, s, n);
             if (left) __sgcc_io_pad(buf, cap, &pos, ' ', pad);
         } else if (conv == 'p') {
-            unsigned long v = (unsigned long)va_arg(ap, void *);
             char d[70];
+#ifdef __SGCC_X86_64__
+            unsigned long long v = (unsigned long long)va_arg(ap, void *);
+            __sgcc_io_utoa2((u32)(v >> 32), (u32)v, 16UL, 0, d);
+#else
+            unsigned long v = (unsigned long)va_arg(ap, void *);
             __sgcc_io_utoa2(0UL, v, 16UL, 0, d);
+#endif
             __sgcc_io_emit(buf, cap, &pos, d, width, left, 0, 0, "0x", 0);
 #if SGCC_IO & 1
         } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
                    conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A') {
             double v;
-            __sgcc_io_argdouble(&ap, &v);
+            __sgcc_io_argdouble(IO_AP(ap), &v);
             char nb[300];
             __sgcc_io_float(nb, 300, v, conv, (int)prec, alt, plus, space);
             int has_sign = (nb[0] == '-' || nb[0] == '+' || nb[0] == ' ');
@@ -631,12 +653,20 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *fmt, va_list
 #else
 /* 浮動小数点も long long も要らないときの小さい版。出力の行き先は静的な変数に置く
  * （8 ビット機では引数で渡すより短い） */
-#if SGCC_IO & 4
+#ifdef __SGCC_X86_64__
+#define IO_NUM unsigned long long
+#define IO_INT long long
+#elif SGCC_IO & 4
 #define IO_NUM unsigned long
 #define IO_INT long
 #else
 #define IO_NUM unsigned int
 #define IO_INT int
+#endif
+#ifdef __SGCC_X86_64__
+#define IO_DIG 24 /* 64 ビットの 8 進で 22 桁 */
+#else
+#define IO_DIG 12
 #endif
 static unsigned int __sgcc_io_n;
 #if SGCC_IO & 16
@@ -658,7 +688,7 @@ static void __sgcc_io_pad(int ch, int n) {
 }
 #endif
 static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list ap) {
-    char d[12];
+    char d[IO_DIG];
     const char *s;
     int c, n;
 #if SGCC_IO & 8
@@ -710,7 +740,9 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
         lmod = 0;
         if (c == 'l') { lmod = 1; c = *p++; }
         else if (c == 'z' || c == 't') {
-#if defined(__LP64__) || defined(__FAR_DATA__)
+#if defined(_WIN64)
+            lmod = 4;
+#elif defined(__LP64__) || defined(__FAR_DATA__)
             lmod = 1;
 #endif
             c = *p++;
@@ -752,6 +784,10 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
 #if SGCC_IO & 4
                 if (lmod == 1) sv = va_arg(ap, long);
                 else
+#ifdef _WIN64
+                if (lmod == 4) sv = va_arg(ap, long long);
+                else
+#endif
 #endif
                     sv = va_arg(ap, int);
 #if SGCC_IO & 64
@@ -773,6 +809,10 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
 #if SGCC_IO & 4
                 if (lmod == 1) v = va_arg(ap, unsigned long);
                 else
+#ifdef _WIN64
+                if (lmod == 4) v = va_arg(ap, unsigned long long);
+                else
+#endif
 #endif
                     v = va_arg(ap, unsigned int);
 #if SGCC_IO & 64
@@ -790,7 +830,7 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
                 }
 #endif
             }
-            n = 12;
+            n = IO_DIG;
 #if SGCC_IO & 8
             if (prec != 0 || v != 0)
 #endif
@@ -801,7 +841,7 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
                     d[--n] = (char)(g + '0');
                 } while (v);
             s = d + n;
-            n = 12 - n;
+            n = IO_DIG - n;
 #if SGCC_IO & 8
 #if SGCC_IO & 32
             if (alt && c == 'o' && (n == 0 || s[0] != '0') && prec <= n) prec = n + 1;
@@ -845,7 +885,9 @@ static int __sgcc_fmt_core(char *buf, unsigned int cap, const char *p, va_list a
 #endif
 
 #if SGCC_IO & 16
-#if defined(__LP64__) || defined(__FAR_DATA__)
+#if defined(_WIN64)
+typedef unsigned long long __sgcc_io_sz_t;
+#elif defined(__LP64__) || defined(__FAR_DATA__)
 typedef unsigned long __sgcc_io_sz_t;
 #else
 typedef unsigned int __sgcc_io_sz_t;

@@ -7,7 +7,8 @@ Covers:
   - --target=i386-dos32  DOS32 Linear Executable (LE .EXE for DOS/4GW & DOS/32A)
   - --fpu=387 (default)  Hardware 80387 x87 FPU (arithmetic, NaN, FSQRT/FABS/FSIN/FCOS, printf %f)
   - --fpu=none           Software floating point
-  - 互換 CPU（11-15）    C&T Super386 / IBM SLC / Cyrix MII / VIA PadLock / Zhaoxin KaiXian
+  - 互換 CPU（11-16）    C&T Super386 / IBM SLC / Cyrix MII / VIA PadLock / Zhaoxin KaiXian / AMD K7
+  - Pentium 4（17）      SSE2（Willamette / Northwood）と SSE3（Prescott）
   - sgcc --disasm        32-bit FDIS_I386 disassembly of ELF32, ELF .o, PE32, and LE
 """
 import argparse
@@ -18,6 +19,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+
+from x86_simd_src import EXPECT, SIMD_C
 
 PASSED = 0
 FAILED = 0
@@ -53,7 +56,7 @@ def can_run_i386_native():
     return platform.system() == "Linux" and platform.machine() in ("x86_64", "i386", "i686")
 
 # ----------------------------------------------------------------------
-# 11-15. 互換 CPU（C&T / IBM / Cyrix / VIA / Zhaoxin）
+# 11-16. 互換 CPU（C&T / IBM / Cyrix / VIA / Zhaoxin / AMD K7）
 # ----------------------------------------------------------------------
 # どの CPU でも通る普通の C。固有命令を使わない部分が壊れていないかを、実際に動かして確かめる
 GENERIC_C = r"""
@@ -243,6 +246,78 @@ int main(void) {
 IBM_OUT = "IBM_OK 123456789abcdef0 00000001ffff0000"
 
 
+# MMX 拡張（SSE の整数部分）。どちらのヘッダからでも同じ名前で使える
+MMXEXT_BODY_C = r"""
+static int lo(__m64 m) { return _mm_cvtsi64_si32(m); }
+static int hi(__m64 m) { return _mm_cvtsi64_si32(_mm_srli_si64(m, 32)); }
+static int mmxext(void) {
+    __m64 a = _mm_set_pi16(4, -3, 2, (short)0x8001), b = _mm_set_pi16(1, 5, -7, 0x7FFF);
+    int r = 0;
+    if (_mm_extract_pi16(a, 0) != 0x8001 || _mm_extract_pi16(a, 2) != 0xFFFD || _mm_extract_pi16(a, 3) != 4) r = 1;
+    __m64 c = _mm_insert_pi16(a, 0x1234, 1);
+    if (!r && (lo(c) != 0x12348001 || hi(c) != 0x0004FFFD)) r = 2;
+    c = _mm_max_pi16(a, b);
+    if (!r && (lo(c) != 0x00027FFF || hi(c) != 0x00040005)) r = 3;
+    c = _mm_min_pi16(a, b);
+    if (!r && (lo(c) != (int)0xFFF98001 || hi(c) != 0x0001FFFD)) r = 4;
+    c = _mm_shuffle_pi16(a, 0x1B);
+    if (!r && (lo(c) != (int)0xFFFD0004 || hi(c) != (int)0x80010002)) r = 5;
+    c = _mm_mulhi_pu16(a, b); /* 8001h * 7FFFh = 3FFF_FFFFh */
+    if (!r && (lo(c) & 0xFFFF) != 0x3FFF) r = 6;
+    c = _mm_sad_pu8(_mm_set1_pi8(9), _mm_set_pi8(9, 9, 9, 9, 10, 8, 0, 19));
+    if (!r && (lo(c) != 1 + 1 + 9 + 10 || hi(c) != 0)) r = 7;
+    if (!r && _mm_movemask_pi8(_mm_set_pi8(-1, 0, 0, -1, 0, 0, -1, 0)) != 0x92) r = 8;
+    c = _mm_avg_pu8(_mm_set1_pi8(4), _mm_set1_pi8(7));
+    if (!r && lo(c) != 0x06060606) r = 9;
+    __m64 cell;
+    char buf[8];
+    for (int i = 0; i < 8; i++) buf[i] = '.';
+    _mm_stream_pi(&cell, b);
+    _mm_maskmove_si64(_mm_set1_pi8('X'), _mm_set_pi8(-1, 0, 0, 0, -1, -1, 0, -1), buf);
+    _mm_sfence();
+    _mm_prefetch(buf, _MM_HINT_NTA);
+    if (!r && (lo(cell) != lo(b) || hi(cell) != hi(b))) r = 10;
+    char want[9] = "X.XX...X";
+    for (int i = 0; i < 8; i++) if (!r && buf[i] != want[i]) r = 11;
+    _mm_empty();
+    return r;
+}
+"""
+K7_EXT_C = r"""
+#include <stdio.h>
+#include <mm3dnow.h>
+""" + MMXEXT_BODY_C + r"""
+int main(void) {
+    float f[2];
+    int r = mmxext();
+    if (r) { printf("MMXEXT_NG %d\n", r); return r; }
+    __m64 a = _m_from_float2(7.0f, 3.0f), b = _m_from_float2(2.0f, 10.0f);
+    *(__m64 *)f = _m_pswapd(_m_pfpnacc(_m_pfmul(a, b), a)); /* [30,14] -> [30-14, 3+7] -> swap */
+    _m_femms();
+    printf("K7_OK %.0f %.0f\n", f[0], f[1]);
+    return 0;
+}
+"""
+XP_EXT_C = r"""
+#include <stdio.h>
+#include <xmmintrin.h>
+#include <mm3dnow.h>
+""" + MMXEXT_BODY_C + r"""
+int main(void) {
+    float f[2], v[4];
+    int r = mmxext();
+    if (r) { printf("MMXEXT_NG %d\n", r); return r; }
+    *(__m64 *)f = _m_pfadd(_m_from_float2(1.5f, 2.5f), _m_from_float2(1.0f, 1.0f));
+    _m_femms();
+    _mm_storeu_ps(v, _mm_mul_ps(_mm_set_ps(4.0f, 3.0f, 2.0f, 1.0f), _mm_set1_ps(f[0])));
+    printf("XP_OK %.1f %.1f %.1f %.1f\n", v[0], v[1], v[2], v[3]);
+    return 0;
+}
+"""
+P3_EXT_C = "#include <stdio.h>\n#include <xmmintrin.h>\n" + MMXEXT_BODY_C + \
+    "int main(void) { int r = mmxext(); printf(\"P3_EXT %d\\n\", r); return r; }\n"
+
+
 def test_vendor_cpus(sgcc, run_pe32, native_elf, td):
     def write(name, text):
         p = os.path.join(td, name)
@@ -356,7 +431,7 @@ def test_vendor_cpus(sgcc, run_pe32, native_elf, td):
     generic(["ibm386slc", "ibm486slc2"])
 
     print("=== 13. Cyrix 6x86MX / MII (EMMI) ===")
-    check_macros("cyrix-mii", ["__SGCC_CYRIX_EMMI__", "__MMX__"])
+    check_macros("cyrix-mii", ["__SGCC_CYRIX_EMMI__", "__MMX__", "__i686__"])
     reject("<cyrixmmx.h> rejected on pentium-mmx", "pentium-mmx", "#include <cyrixmmx.h>\nint main(void){return 0;}\n")
     reject("<xmmintrin.h> rejected on cyrix-mii", "cyrix-mii", "#include <xmmintrin.h>\nint main(void){return 0;}\n")
     two = {"_mm_ave_pu8": ("50", "paveb"), "_mm_addsiw": ("51", "paddsiw"), "_mm_mag_pi16": ("52", "pmagw"),
@@ -386,7 +461,7 @@ def test_vendor_cpus(sgcc, run_pe32, native_elf, td):
     generic(["cyrix-mii"])
 
     print("=== 14. VIA C3 (Nehemiah) / C7 / Nano (PadLock) ===")
-    pl = ["__VIA__", "__VIA_PADLOCK__", "__MMX__", "__SSE__"]
+    pl = ["__VIA__", "__VIA_PADLOCK__", "__MMX__", "__SSE__", "__i686__"]
     c7 = pl + ["__VIA_PADLOCK_ACE2__", "__VIA_PADLOCK_PHE__", "__VIA_PADLOCK_PMM__"]
     check_macros("via-c3", pl + ["__VIA_C3__"])
     check_macros("via-c7", c7 + ["__VIA_C7__"])
@@ -424,9 +499,79 @@ def test_vendor_cpus(sgcc, run_pe32, native_elf, td):
     check("kaixian .o: Zhaoxin opcodes & mnemonics", r.returncode == 0 and not miss, f"{r.stderr} missing={miss}")
     generic(["kaixian"])
 
+    print("=== 16. AMD Athlon / Athlon XP (K7) ===")
+    r = run_cmd([sgcc, "--list-targets"])
+    check("list-targets includes athlon*, athlon-xp*",
+          {t + e for t in ("athlon", "athlon-xp") for e in ("", "-pe", "-dos32")} <= {ln.split()[0] for ln in r.stdout.splitlines() if ln.strip()})
+    k7 = ["__MMX__", "__3dNOW__", "__3dNOW_A__", "__athlon__", "__i686__"]
+    check_macros("athlon", k7)
+    check_macros("athlon-xp", k7 + ["__athlon_sse__", "__SSE__"])
+    check_macros("athlon-mp", k7 + ["__athlon_sse__", "__SSE__"])
+    check_macros("athlon", k7 + ["__athlon_sse__", "__SSE__"], ["--cpu=athlon-4"])
+    check_macros("i386", k7, ["--cpu=duron"])
+    check_macros("athlon-xp", ["__MMX__", "__3dNOW__"], ["--cpu=k6-2"])
+    reject("<xmmintrin.h> rejected on athlon (no SSE)", "athlon", "#include <xmmintrin.h>\nint main(void){return 0;}\n")
+    reject("MMX extensions rejected on k6-2+", "k6-2+", "#include <mm3dnow.h>\nint __builtin_ia32_pextrw(__m64 a, int n);\n"
+           "int main(void){ __m64 a = _mm_set1_pi8(1); return __builtin_ia32_pextrw(a, 0); }\n")
+    run_exe("MMX extensions + 3DNow!+", K7_EXT_C, "athlon", ["K7_OK 10 16"])
+    run_exe("MMX extensions + 3DNow! + SSE", XP_EXT_C, "athlon-xp", ["XP_OK 3.5 7.0 10.5 14.0"])
+    run_exe("MMX extensions via <xmmintrin.h>", P3_EXT_C, "pentium3", ["P3_EXT 0"])
+    obj = os.path.join(td, "k7.o")
+    r = compile_c(sgcc, K7_EXT_C, obj, target="athlon", extra=["-c"], cwd=td, filename="k7.c")
+    d = disasm(obj)
+    miss = [m for m in ("pextrw eax, mm0, 02h", "pinsrw mm0, ecx, 01h", "movntq qword ptr [eax], mm0", "maskmovq mm0, mm1",
+                        "pmulhuw", "psadbw", "pshufw", "sfence", "prefetchnta", "pswapd", "pfpnacc", "femms") if m not in d]
+    check("athlon .o: disassembly of MMX extensions and 3DNow!+", r.returncode == 0 and not miss, f"{r.stderr} missing={miss}")
+    d = disasm(os.path.join(td, "g_athlon.elf")) if generic(["athlon", "athlon-xp"]) is None else ""
+    check("athlon uses P6 CMOVcc / FUCOMIP", "cmov" in d and "fucomip" in d)
+
+    print("=== 17. Intel Pentium 4 (SSE2) / Prescott (SSE3) ===")
+    r = run_cmd([sgcc, "--list-targets"])
+    check("list-targets includes pentium4*, prescott*",
+          {t + e for t in ("pentium4", "prescott") for e in ("", "-pe", "-dos32")} <= {ln.split()[0] for ln in r.stdout.splitlines() if ln.strip()})
+    p4 = ["__MMX__", "__SSE__", "__SSE2__", "__pentium4__", "__i686__"]
+    check_macros("pentium4", p4)
+    check_macros("prescott", p4 + ["__SSE3__", "__prescott__"])
+    for alias in ("northwood", "p4-pe", "pentium-m-dos32"):
+        check_macros(alias, p4)
+    check_macros("yonah", p4 + ["__SSE3__", "__prescott__"])
+    check_macros("i386", p4, ["--cpu=willamette"])
+    check_macros("prescott", ["__MMX__", "__SSE__", "__i686__"], ["--cpu=pentium3"])
+    reject("<emmintrin.h> rejected on pentium3", "pentium3", "#include <emmintrin.h>\nint main(void){return 0;}\n")
+    reject("<pmmintrin.h> rejected on pentium4", "pentium4", "#include <pmmintrin.h>\nint main(void){return 0;}\n")
+    reject("<tmmintrin.h> rejected on prescott", "prescott", "#include <tmmintrin.h>\nint main(void){return 0;}\n")
+    reject("immediate operand must be a constant", "pentium4", "#include <emmintrin.h>\nint main(int n, char **v){\n"
+           "__m128i a = _mm_shuffle_epi32(_mm_set1_epi32(n), n); return _mm_cvtsi128_si32(a); }\n")
+    for t, feats in (("pentium4", ["SSE2"]), ("prescott", ["SSE2", "SSE3"])):
+        want = [ln for f in feats for ln in EXPECT[f]]
+        for o in ("-O0", "-O1", "-Os"):
+            run_exe(f"SIMD results {o}", SIMD_C, t, want, [o])
+            elf = os.path.join(td, "p4.elf")
+            r = compile_c(sgcc, SIMD_C, elf, target=t, extra=[o], cwd=td, filename="p4.c")
+            ok, det = r.returncode == 0, r.stderr
+            if ok and native_elf:
+                got = run_cmd([elf]).stdout.splitlines()
+                ok, det = sorted(got) == sorted(want), str([ln for ln in want if ln not in got])
+            check(f"{t}: SIMD results {o} (ELF32, native)", ok, det)
+    # -O0 では _MM_SHUFFLE(...) が式のまま届く（以前は黙って 0 になっていた）
+    run_exe("constant expression as immediate at -O0", """#include <stdio.h>
+#include <xmmintrin.h>
+int main(void){ __m128 a = _mm_setr_ps(1, 2, 3, 4); float f[4]; a = _mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 1, 2, 3));
+ _mm_storeu_ps(f, a); printf("IMM %d%d%d%d\\n", (int)f[0], (int)f[1], (int)f[2], (int)f[3]); return 0; }
+""", "pentium3", ["IMM 4321"], ["-O0"])
+    obj = os.path.join(td, "p4.o")
+    r = compile_c(sgcc, SIMD_C, obj, target="prescott", extra=["-c"], cwd=td, filename="p4.c")
+    d = disasm(obj)
+    miss = [m for m in ("paddq xmm0, xmm1", "pshufd xmm0, xmm0, 1Bh", "pslldq xmm0, 05h", "maskmovdqu xmm0, xmm1", "cvtpd2ps", "sqrtpd",
+                        "divsd xmm0, xmm1", "cmpltpd", "comisd", "haddpd", "addsubps", "movddup", "lddqu xmm0, xmmword ptr [eax]")
+            if m not in d]
+    check("prescott .o: disassembly of SSE2 / SSE3", r.returncode == 0 and not miss, f"{r.stderr} missing={miss}")
+    generic(["pentium4", "prescott"])
+
 
 ALL_MACROS = ["__SGCC_CT386__", "__SGCC_IBM_SLC__", "__IBM_386SLC__", "__IBM_486SLC2__", "__IBM_BLUE_LIGHTNING__",
-              "__SGCC_CYRIX_EMMI__", "__MMX__", "__SSE__", "__3dNOW__", "__VIA__", "__VIA_C3__", "__VIA_C7__",
+              "__SGCC_CYRIX_EMMI__", "__MMX__", "__SSE__", "__3dNOW__", "__3dNOW_A__", "__athlon__", "__athlon_sse__", "__i686__",
+              "__SSE2__", "__SSE3__", "__pentium4__", "__prescott__", "__VIA__", "__VIA_C3__", "__VIA_C7__",
               "__VIA_NANO__", "__VIA_PADLOCK__", "__VIA_PADLOCK_ACE2__", "__VIA_PADLOCK_PHE__", "__VIA_PADLOCK_PMM__",
               "__ZHAOXIN__", "__KAIXIAN__", "__SGCC_ZHAOXIN_GMI__", "__ZHAOXIN_GMI__", "__ZHAOXIN_SM2__",
               "__ZHAOXIN_SM3__", "__ZHAOXIN_SM4__", "__SM3__", "__SM4__"]
@@ -437,7 +582,7 @@ def main():
     ap.add_argument("--sgcc", default="build/sgcc")
     ap.add_argument("--run-pe32", default=None, help="Path to compiled run_pe32 binary")
     ap.add_argument("--part", choices=["all", "base", "vendor"], default="all",
-                    help="base = sections 1-10, vendor = 11-15 (the two can run in parallel)")
+                    help="base = sections 1-10, vendor = 11-17 (the two can run in parallel)")
     args = ap.parse_args()
 
     sgcc = os.path.abspath(args.sgcc)
