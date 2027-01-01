@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from memcopy_src import MEMCOPY_BIG_C, MEMCOPY_C
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMS = (("vax",), ("vax-bsd",), ("vax-bsd", "--fmt=omagic"))
 OPTS = ("-O0", "-O1", "-Os")
@@ -229,13 +231,15 @@ def main():
             return ok, f"rc={e.returncode} {e.stderr.strip()[:200]} {e.stdout[:600]!r}"
 
         print("=== 1. Programs on the CPU core ===")
-        for name, text in (("lib", LIB_C), ("misc", MISC_C), ("arith", ARITH_C), ("fp", FP_C), ("io", IO_C)):
+        for name, text in (("lib", LIB_C), ("misc", MISC_C), ("arith", ARITH_C), ("fp", FP_C), ("io", IO_C),
+                           ("copies", MEMCOPY_C), ("copybig", MEMCOPY_BIG_C)):
             w(name + ".c", text)
         for form in FORMS:
             tag = " ".join(form)
             for opt in OPTS:
                 for name, want, rc, av, sin, err in (("lib", LIB_OUT, 3, ("x", "yy"), "h", ""), ("misc", MISC_OUT, 33, (), "h", ""),
                                                      ("arith", ARITH_OUT, 0, (), "h", ""), ("fp", FP_OUT, 0, (), "h", ""),
+                                                     ("copies", "copies ok\n", 0, (), "h", ""), ("copybig", "0000\n", 0, (), "h", ""),
                                                      ("io", IO_OUT, 0, (), "hey\nq\0r", "err 5\n")):
                     if len(form) > 1 and (name not in ("lib", "io") or opt == "-O1"):
                         continue

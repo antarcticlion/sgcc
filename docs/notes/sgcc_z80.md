@@ -50,7 +50,8 @@ sgcc --target=z80 [--cpu=z80] input.c -o output.com
   気にしなくてよい。
 - ランタイム（利用者が定義していなければ内蔵）: `putchar`・`puts`
   （文字列と CR LF）・`putint`（符号付き 10 進）・`exit`/`abort`（BDOS 0）・
-  `strlen`・`strcmp`・`strcpy`・`strncpy`・`memcpy`・`memset`・`memcmp`。
+  `strlen`・`strcmp`・`strcpy`・`strncpy`・`memcpy`・`memmove`・`memset`・`memcmp`。
+  `memcpy` は `LDIR`、`memmove` は向きを見て `LDIR` か `LDDR` を使う。
   `malloc`/`calloc`/`realloc` は 0 を返すだけ、`free` などは何もしない。
   BDOS は `LD E,A; LD C,機能番号; CALL 5` で呼ぶ。
 

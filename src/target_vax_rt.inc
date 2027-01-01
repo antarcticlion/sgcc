@@ -43,6 +43,11 @@ static const char *const k_vax_rt[] = {
 // ---- メモリと文字列。movc3 / movc5 は 1 回に 65535 バイトまで ----
 "memcpy:\n .word 0x7c\n movl 12(ap),r6\n movl 8(ap),r1\n movl 4(ap),r3\n1: movzwl $65535,r2\n cmpl r6,r2\n jgequ 2f\n"
 " movl r6,r2\n2: subl2 r2,r6\n movc3 r2,(r1),(r3)\n tstl r6\n jneq 1b\n movl 4(ap),r0\n ret\n",
+// movc3 は重なっていても正しく写す。65535 バイトを超えて後ろへずらすときだけ、後ろのかたまりから
+"memmove:\n .word 0x7c\n movl 12(ap),r6\n cmpl r6,$65535\n jgtru 1f\n movc3 r6,*8(ap),*4(ap)\n movl 4(ap),r0\n ret\n"
+"1: subl3 8(ap),4(ap),r0\n cmpl r0,r6\n jlssu 2f\n pushl r6\n pushl 8(ap)\n pushl 4(ap)\n calls $3,memcpy\n ret\n"
+"2: movzwl $65535,r2\n cmpl r6,r2\n jgequ 3f\n movl r6,r2\n3: subl2 r2,r6\n addl3 r6,8(ap),r1\n addl3 r6,4(ap),r3\n"
+" movc3 r2,(r1),(r3)\n tstl r6\n jneq 2b\n movl 4(ap),r0\n ret\n",
 "memset:\n .word 0x7c\n movl 12(ap),r6\n movl 4(ap),r3\n1: movzwl $65535,r2\n cmpl r6,r2\n jgequ 2f\n movl r6,r2\n"
 "2: subl2 r2,r6\n movc5 $0,(r3),8(ap),r2,(r3)\n tstl r6\n jneq 1b\n movl 4(ap),r0\n ret\n",
 "memcmp:\n .word 0\n movq 4(ap),r0\n1: decl 12(ap)\n jlss 2f\n cmpb (r0)+,(r1)+\n jeql 1b\n movzbl -(r0),r0\n movzbl -(r1),r1\n"

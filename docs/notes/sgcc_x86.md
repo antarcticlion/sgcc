@@ -31,7 +31,7 @@ sgcc --target=x86 --cpu=8086|186|286 --fpu=none|8087|287 input.c -o output.com
   `apps/sgcc/x86_runtime.s` を `as` で組んだランタイム（`udiv32`/`sdiv32`/`shl32`/`lsr32`/`asr32`）を呼ぶ。
 - **ランタイム**: `apps/sgcc/x86_runtime.s` を `.code16`（8086 の命令だけ）で組み、そのバイト列を
   `apps/sgcc/target_x86_rt.inc` に埋めている。`putchar`・`puts`・`putint`・`printf`（%c %s %d %u %x %X %o
-  と l 修飾）・`exit`・`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memset`/`memcmp`。
+  と l 修飾）・`exit`・`abort`・`strlen`/`strcmp`/`strcpy`/`strncpy`/`memcpy`/`memmove`/`memset`/`memcmp`。
   `stdin`/`stdout`/`stderr`/`errno` は bss の 0 の箱。`malloc`/`calloc`/`realloc` はまだ 0 を返すだけ。
 - **x87**: `--fpu` があるときだけ。定数はデータ末尾の定数置き場から `FLD`、変数は `[BX]` から `FLD`、
   代入は `FST`/`FSTP`、四則は `FADDP`/`FSUBP`/`FMULP`/`FDIVP`、比較は `FCOMPP`+`FNSTSW`+`SAHF`、

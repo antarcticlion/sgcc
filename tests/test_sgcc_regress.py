@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 
+from memcopy_src import MEMCOPY_BIG_C, MEMCOPY_C
 from test_sgcc_agc import EXE, Bench
 
 TARGETS = ("m33-sgx", "x86", "6502", "z80", "68000", "68000-human", "68000-cpm", "68000-os9", "cray1", "agc", "agc-64k", "s370", "hitac10", "6809", "6809-os9", "vax", "vax-bsd")
@@ -87,6 +88,9 @@ int main(void) {
 }
 
 # 構造体の値渡しと、構造体を返す関数（AGC の標準と 64K 語の拡張）
+# CPU ごとの memcpy / memmove
+PROGS["copies"] = MEMCOPY_C
+
 BYVAL = r"""
 #include <stdio.h>
 #include <stdarg.h>
@@ -307,7 +311,8 @@ def main():
         # この計算機で動くもの
         if platform.system() == "Linux" and platform.machine() == "x86_64":
             b.write("narrow", NARROW)
-            for name, tgt in (("rvalue", "x86-64"), ("rvalue", "i386"), ("narrow", "x86-64"), ("narrow", "i386")):
+            b.write("copybig", MEMCOPY_BIG_C)
+            for name, tgt in ((n, t) for n in ("rvalue", "narrow", "copies", "copybig") for t in ("x86-64", "i386")):
                 h = b.host(name)
                 for opt in ("-O0", "-O1", "-Os"):
                     out = os.path.join(td, name + ".out")

@@ -21,7 +21,7 @@ enum { // 補助ルーチン。並びは k_so_rt と同じ
     SR_SMOD16, SR_UDM16, SR_SPREP16, SR_NEG16, SR_NOT16, SR_SHL1, SR_SHL16, SR_SHR16, SR_SAR16,
     SR_POPOP, SR_POPVAL, SR_PUSHA, SR_PUSHAX, SR_PUSHR, SR_DROP, SR_ARGS, SR_ENTER, SR_LEAVE,
     SR_MOVE, SR_JPAX, SR_SW8, SR_SW16, SR_TEQ, SR_TNE, SR_TMI, SR_TPL,
-    SR_PUTCHAR, SR_PUTS, SR_STRLEN, SR_STRCMP, SR_STRCPY, SR_COPYN, SR_MEMCPY, SR_MEMSET,
+    SR_PUTCHAR, SR_PUTS, SR_STRLEN, SR_STRCMP, SR_STRCPY, SR_COPYN, SR_MEMCPY, SR_MEMMOVE, SR_MEMSET,
     SR_MEMCMP, SR_BDOS, SR_COPY8, SR_COPYY,
     SR_N
 };
@@ -258,6 +258,11 @@ static const so_rt_t k_so_rt[SR_N] = {
     [SR_MEMCPY] = {"__t6502_memcpyx",
         "sta 22\nstx 23\nlda 12\nldx 13\nldy 22\nsty 12\nldy 23\nsty 13\njsr __t6502_move\nlda 22\n"
         "ldx 23\nrts", SO_ONE(SR_MOVE)},
+    [SR_MEMMOVE] = {"__t6502_memmove", // 先 - 元（符号なし）が長さ以上なら memcpy と同じ
+        "sta 22\nstx 23\nsec\nsbc 10\ntay\ntxa\nsbc 11\ncpy 12\nsbc 13\nbcc _b\nlda 22\nldx 23\n"
+        "jmp __t6502_memcpyx\n_b:\nlda 22\nsta 4\nclc\nlda 23\nadc 13\nsta 5\nclc\nlda 11\nadc 13\n"
+        "sta 11\nldx 13\nldy 12\nbeq _q\n_l:\ndey\nlda (10),y\nsta (4),y\ncpy #0\nbne _l\n_q:\n"
+        "txa\nbeq _e\ndec 5\ndec 11\ndex\njmp _l\n_e:\nlda 22\nldx 23\nrts", SO_ONE(SR_MEMCPY)},
     [SR_MEMSET] = {"__t6502_memset",
         "sta 4\nstx 5\nsta 22\nstx 23\nldy #0\nlda 10\nldx 13\nbeq _r\n_p:\nsta (4),y\niny\n"
         "bne _p\ninc 5\ndex\nbne _p\n_r:\ncpy 12\nbeq _e\nsta (4),y\niny\nbne _r\n_e:\nlda 22\n"
@@ -1972,6 +1977,7 @@ static bool so_builtin(t6502_ctx_t *c, const sgcc_node_t *n) { // レジスタ�
     static const struct { const char *name; uint8_t argc; uint8_t rt; } k_b[] = {
         {"putchar", 1, SR_PUTCHAR}, {"puts", 1, SR_PUTS}, {"strlen", 1, SR_STRLEN},
         {"strcmp", 2, SR_STRCMP}, {"strcpy", 2, SR_STRCPY}, {"memcpy", 3, SR_MEMCPY},
+        {"memmove", 3, SR_MEMMOVE},
         {"memset", 3, SR_MEMSET}, {"memcmp", 3, SR_MEMCMP}, {"__sgcc_bdos", 2, SR_BDOS},
     };
     if (c->object_mode || c->link_mode || user_defines_func(c, n->func_name)) return false;

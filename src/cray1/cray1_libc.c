@@ -99,10 +99,50 @@ char *strncpy(char *dst, const char *src, size_t n) {
     return dst;
 }
 
+/* Copies ascending, a 64-bit word at a time once dst is aligned (shifting when src is not).
+ * memmove relies on this being safe for overlapping buffers with dst below src. */
 void *memcpy(void *dst, const void *src, size_t n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    if (n >= 16) {
+        while ((uintptr_t)d & 7) { *d++ = *s++; n--; }
+        unsigned long *dw = (unsigned long *)d;
+        size_t off = (uintptr_t)s & 7;
+        const unsigned long *sw = (const unsigned long *)(s - off);
+        if (off == 0) {
+            for (; n >= 8; n -= 8) *dw++ = *sw++;
+            s = (const unsigned char *)sw;
+        } else {
+            int k = (int)off * 8;
+            unsigned long a = *sw++;
+            for (; n >= 8; n -= 8) {
+                unsigned long b = *sw++;
+                *dw++ = (a << k) | (b >> (64 - k));
+                a = b;
+            }
+            s = (const unsigned char *)sw - 8 + off;
+        }
+        d = (unsigned char *)dw;
+    }
+    for (; n > 0; n--) *d++ = *s++;
+    return dst;
+}
+
+void *memmove(void *dst, const void *src, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    if ((uintptr_t)d - (uintptr_t)s >= n) return memcpy(dst, src, n);
+    d += n;
+    s += n;
+    if (n >= 16 && (((uintptr_t)d ^ (uintptr_t)s) & 7) == 0) {
+        while ((uintptr_t)d & 7) { *--d = *--s; n--; }
+        for (; n >= 8; n -= 8) {
+            d -= 8;
+            s -= 8;
+            *(unsigned long *)d = *(const unsigned long *)s;
+        }
+    }
+    for (; n > 0; n--) *--d = *--s;
     return dst;
 }
 
