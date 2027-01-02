@@ -4,7 +4,7 @@ Standalone multi-target C99 compiler, ELF/binary linker, and disassembler separa
 
 ## Supported Host Platforms
 
-- **sgnano** (`sgcc.sgx` — ARM Cortex-M33 / RP2350B via `arm-none-eabi-gcc`)
+- **sgnano** (`sgcc.sgx` + `sgcc.ovl` — ARM Cortex-M33 / RP2350B via `arm-none-eabi-gcc`)
 - **Linux (POSIX)** (`sgcc` — GCC / Clang)
 - **Windows** (`sgcc.exe` — MSVC / MinGW-w64)
 
@@ -101,7 +101,18 @@ cmake --preset sgnano-sgx
 cmake --build --preset sgnano-sgx -j
 ```
 
-Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.elf`.
+Output: `build/sgnano-sgx/sgx/sgcc.sgx` and `build/sgnano-sgx/sgx/sgcc.ovl`. Copy **both** files to the same folder
+(for example `A:/bin`); they must come from the same build.
+
+`sgcc.sgx` is the part that stays in memory. The code generators, the disassembler, the built-in headers and the runtime
+sources are in `sgcc.ovl` and are loaded into PSRAM only when they are needed. Configure with `-DSGCC_SGX_OVERLAY=OFF` to
+get one large `sgcc.sgx` instead. Linux and Windows builds are always a single file.
+
+To run `sgcc.sgx` under QEMU and compare it with a host build (needs `qemu-system-arm`):
+
+```bash
+python3 tests/sgx/test_sgx.py build/sgnano-sgx/sgx/sgcc.sgx build/linux-release/sgcc
+```
 
 ## Usage
 

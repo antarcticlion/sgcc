@@ -10,6 +10,7 @@
 //   - 式の途中の値は push / pop。alloca や式の途中からの分岐がある関数では、代わりにフレームの
 //     中の置き場を使う（RSP が動いても壊れない）
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <ctype.h>
 #include <math.h>
@@ -1607,7 +1608,7 @@ static bool x64_compile_unit(const sgcc_unit_t *unit, const sgcc_opts_t *opts, x
     return !diag->has_error;
 }
 
-static bool x64_emit_elf(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path,
+bool x64_emit_elf(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path,
                          sgcc_diag_t *diag) {
     x64_ctx_t c;
     const bool ok = x64_compile_unit(unit, opts, X64_FMT_ELF, false, &c, NULL, NULL, diag) &&
@@ -1615,7 +1616,7 @@ static bool x64_emit_elf(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const
     x64_ctx_free(&c);
     return ok;
 }
-static bool x64_emit_pe(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path,
+bool x64_emit_pe(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path,
                         sgcc_diag_t *diag) {
     x64_ctx_t c;
     bool dll = false, gui = false;
@@ -1624,7 +1625,7 @@ static bool x64_emit_pe(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const 
     x64_ctx_free(&c);
     return ok;
 }
-static bool x64_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, uint8_t **out,
+bool x64_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, uint8_t **out,
                              uint32_t *out_len, sgcc_diag_t *diag) {
     x64_ctx_t c;
     const bool ok = x64_compile_unit(unit, opts, X64_FMT_ELF, true, &c, NULL, NULL, diag) &&
@@ -1634,7 +1635,7 @@ static bool x64_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, u
 }
 
 // リンクのとき（sgcc_link.c）: _start と、足りない実行時の関数だけのオブジェクト
-static bool x64_link_rt(const char *const *need, int n_need, uint8_t **out, uint32_t *out_len,
+bool x64_link_rt(const char *const *need, int n_need, uint8_t **out, uint32_t *out_len,
                         sgcc_diag_t *diag) {
     x64_ctx_t c;
     sgcc_unit_t u;
@@ -1654,42 +1655,3 @@ static bool x64_link_rt(const char *const *need, int n_need, uint8_t **out, uint
     x64_ctx_free(&c);
     return ok;
 }
-sgcc_x86_64_rt_hook_fn sgcc_x86_64_get_rt_hook(void) { return x64_link_rt; }
-
-// ---- ターゲット ----
-#define X64_COMMON_MACROS                                                                    \
-    "__SGCC_X86_64__", "__x86_64__", "__x86_64", "__amd64__", "__amd64", \
-    "__SIZEOF_INT__=4", "__SIZEOF_POINTER__=8", "__LITTLE_ENDIAN__=1"
-static const char *const k_x64_elf_macros[] = {
-    X64_COMMON_MACROS, "__LP64__", "_LP64", "__SIZEOF_LONG__=8", "__linux__", "__unix__",
-    "__ELF__", NULL
-};
-static const char *const k_x64_pe_macros[] = {
-    X64_COMMON_MACROS, "__SGCC_X86_64_PE__", "_WIN32", "_WIN64", "__WIN32__", "__WIN64__", "WIN32",
-    "__PE__", "__SIZEOF_LONG__=4", NULL
-};
-#define X64_TARGET(nm, text, lsz, ext, mac, emit, build)                                     \
-    {                                                                                        \
-        .name = nm, .desc = text, .ptr_size = 8, .ptr_align = 8, .long_size = lsz,            \
-        .long_align = lsz, .int_size = 4, .int_align = 4, .float_size = 4, .float_align = 4,  \
-        .double_align = 8, .is_little_endian = true, .char_is_unsigned = false,               \
-        .encode_fp64 = NULL, .out_ext = ext, .predef_macros = mac, .emit_file = emit,         \
-        .emit_asm = NULL, .build_object = build                                               \
-    }
-#define X64_PAIR(nm, text)                                                                   \
-    X64_TARGET(nm, text " (Linux ELF64)", 8, ".out", k_x64_elf_macros, x64_emit_elf, x64_build_object), \
-    X64_TARGET(nm "-pe", text " (Windows PE32+ .EXE / .DLL)", 4, ".exe", k_x64_pe_macros, x64_emit_pe, NULL)
-// 命令の組は sgcc_x86_64_cpu_bits（sgcc.h）が名前から決める
-const sgcc_target_t g_sgcc_targets_x86_64[SGCC_X86_64_NTARGETS] = {
-    X64_PAIR("x86-64", "x86-64 baseline, SSE2"),
-    X64_PAIR("athlon64", "AMD Athlon 64 / Opteron (K8) x86-64 + SSE2 + 3DNow!"),
-    X64_PAIR("k10", "AMD K10 (Phenom / Opteron) x86-64 + SSE3 + SSE4a + LZCNT/POPCNT"),
-    X64_PAIR("bobcat", "AMD Bobcat x86-64 + SSSE3 + SSE4a + LZCNT/POPCNT"),
-    X64_PAIR("bdver1", "AMD Bulldozer x86-64-v2 + SSE4a + LZCNT + AES (no AVX code)"),
-    X64_PAIR("nocona", "Intel Pentium 4 EM64T / Pentium D x86-64 + SSE3"),
-    X64_PAIR("core2", "Intel Core 2 (65 nm) x86-64 + SSSE3"),
-    X64_PAIR("penryn", "Intel Core 2 (45 nm) x86-64 + SSE4.1"),
-    X64_PAIR("nehalem", "Intel Core i7 (1st gen) x86-64-v2, SSE4.2 + POPCNT"),
-    X64_PAIR("westmere", "Intel Westmere x86-64-v2 + AES + PCLMULQDQ"),
-    X64_PAIR("x86-64-v2", "x86-64-v2, SSE4.2 + POPCNT + CMPXCHG16B"),
-};

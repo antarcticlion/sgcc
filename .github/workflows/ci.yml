@@ -58,10 +58,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install ARM toolchain
-        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
       - name: Configure & Build sgcc.sgx
         run: |
           cmake --preset sgnano-sgx
           cmake --build --preset sgnano-sgx -j
       - name: Verify sgcc.sgx artifact
-        run: ls -lh build/sgnano-sgx/sgx/sgcc.sgx build/sgnano-sgx/sgx/sgcc.elf
+        run: ls -lh build/sgnano-sgx/sgx/sgcc.sgx build/sgnano-sgx/sgx/sgcc.ovl build/sgnano-sgx/sgx/sgcc.elf
+      - name: Build the host sgcc
+        run: |
+          cmake --preset linux-release -G Ninja
+          cmake --build --preset linux-release -j
+      - name: Run sgcc.sgx under QEMU and compare with the host sgcc
+        run: python3 tests/sgx/test_sgx.py build/sgnano-sgx/sgx/sgcc.sgx build/linux-release/sgcc

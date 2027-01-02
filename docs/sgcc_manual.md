@@ -29,6 +29,10 @@ sgcc [オプション] <file.c> [file.o ...]
 
 実機では `A:/bin` がシェルの PATH に入っているので、シェルやファイラーから `sgcc` と名前だけで実行できます（`A:/bin/sgcc.sgx`）。ファイルのパスは sgnano のパス（`A:/work/hello.c` など）で指定します。
 
+実機（sgnano・sgcore）では、`sgcc.sgx` と `sgcc.ovl` の **2 つのファイルを同じフォルダに置いてください**。`sgcc.sgx` は常駐する部分で、コード生成・逆アセンブラ・内蔵ヘッダ・実行時のソースは `sgcc.ovl` に入っており、要る分だけを PSRAM に読み込みます。2 つは同じ版の組でなければならず、違っていると `does not match this sgcc.sgx` と知らせて終わります。Linux 版と Windows 版は 1 つのファイルです。
+
+PSRAM の最大使用量の目安（`printf` を使う小さなプログラム。QEMU で測定）は、`m33-sgx` で約 0.7〜0.75 MB です。ほかのターゲットで浮動小数点の `printf` などを使うと、実行時のソースもコンパイルするので約 1.4〜2.2 MB になります。
+
 ```text
 sgcc --target=x86 hello.c -o A:/hello.com
 sgcc --target=6502 --cpu=65c02 hello.c -o A:/hello.com

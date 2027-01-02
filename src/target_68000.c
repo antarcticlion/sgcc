@@ -10,6 +10,7 @@
 // 式の値は D0、関数呼び出しは引数を右から左へ 4 バイトずつ積み、呼ぶ側が片づける。
 // ランタイムの文字出力と終了は TRAP #15（D0=0 終了、D1=状態 / D0=1 文字出力、D1=文字）。
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -39,17 +40,6 @@ static void buf_reserve(buf_t *b, uint32_t add) {
 static void b8(buf_t *b, uint8_t v) {
     buf_reserve(b, 1);
     if (b->len < b->cap) b->data[b->len++] = v;
-}
-
-static bool eq_ci(const char *a, const char *b) {
-    if (!a || !b) return false;
-    while (*a && *b) {
-        char x = *a++, y = *b++;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return false;
-    }
-    return *a == '\0' && *b == '\0';
 }
 
 static bool parse_cpu_opts(const sgcc_opts_t *opts, sgcc_diag_t *diag) {
@@ -3145,7 +3135,6 @@ static void m68k_build_reach(const sgcc_unit_t *u, m68k_reach_t *r, bool all_glo
     }
 }
 
-
 static bool t68_is_builtin_sym(const char *n) {
     static const char *const names[] = {
         "putchar", "puts", "putint", "strlen", "strcmp", "strcpy",
@@ -3574,95 +3563,11 @@ static bool t68_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     }
 }
 
-static bool t68_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool t68_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           const char *out_path, sgcc_diag_t *diag) {
     return t68_emit_impl(unit, opts, out_path, NULL, NULL, diag);
 }
-static bool t68_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool t68_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                              uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
     return t68_emit_impl(unit, opts, NULL, out, out_len, diag);
 }
-
-static const char *const k_68000_predefs[] = {
-    "__SGCC_68000__=1",
-    "__m68k__=1",
-    "__M68000__=1",
-    "__MC68000__=1",
-    "__mc68000__=1",
-    "__BIG_ENDIAN__=1",
-    "__SIZEOF_SHORT__=2",
-    "__SIZEOF_INT__=4",
-    "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=4",
-    "__CHAR_UNSIGNED__=1",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_68000 = {
-    .name = "68000",
-    .desc = "Motorola 68000 (flat image at 0x0000, big-endian)",
-    .ptr_size = 4,
-    .ptr_align = 2,
-    .long_size = 4,
-    .long_align = 2,
-    .int_size = 4,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = false,
-    .char_is_unsigned = true,
-    .out_ext = ".bin",
-    .predef_macros = k_68000_predefs,
-    .emit_file = t68_emit_file,
-    .emit_asm = NULL,
-    .build_object = t68_build_object,
-};
-
-static const char *const k_68000_os9_predefs[] = {
-    "__SGCC_68000__=1", "__m68k__=1", "__M68000__=1", "__MC68000__=1",
-    "__mc68000__=1", "__BIG_ENDIAN__=1", "__SIZEOF_SHORT__=2",
-    "__SIZEOF_INT__=4", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    "__CHAR_UNSIGNED__=1", "__SGCC_68000_OS9__=1", NULL
-};
-static const char *const k_68000_human_predefs[] = {
-    "__SGCC_68000__=1", "__m68k__=1", "__M68000__=1", "__MC68000__=1",
-    "__mc68000__=1", "__BIG_ENDIAN__=1", "__SIZEOF_SHORT__=2",
-    "__SIZEOF_INT__=4", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    "__CHAR_UNSIGNED__=1", "__SGCC_68000_HUMAN__=1", NULL
-};
-static const char *const k_68000_cpm_predefs[] = {
-    "__SGCC_68000__=1", "__m68k__=1", "__M68000__=1", "__MC68000__=1",
-    "__mc68000__=1", "__BIG_ENDIAN__=1", "__SIZEOF_SHORT__=2",
-    "__SIZEOF_INT__=4", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    "__CHAR_UNSIGNED__=1", "__SGCC_68000_CPM__=1", NULL
-};
-
-const sgcc_target_t g_sgcc_target_68000_os9 = {
-    .name = "68000-os9",
-    .desc = "Motorola 68000 OS-9/68K program module (4AFC, PIC)",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 4, .int_align = 2, .double_align = 2,
-    .is_little_endian = false, .char_is_unsigned = true,
-    .out_ext = ".os9", .predef_macros = k_68000_os9_predefs,
-    .emit_file = t68_emit_file, .emit_asm = NULL,
-    .build_object = t68_build_object,
-};
-const sgcc_target_t g_sgcc_target_68000_human = {
-    .name = "68000-human",
-    .desc = "Motorola 68000 Human68k .X executable",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 4, .int_align = 2, .double_align = 2,
-    .is_little_endian = false, .char_is_unsigned = true,
-    .out_ext = ".x", .predef_macros = k_68000_human_predefs,
-    .emit_file = t68_emit_file, .emit_asm = NULL,
-    .build_object = t68_build_object,
-};
-const sgcc_target_t g_sgcc_target_68000_cpm = {
-    .name = "68000-cpm",
-    .desc = "Motorola 68000 CP/M-68K .68K executable",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 4, .int_align = 2, .double_align = 2,
-    .is_little_endian = false, .char_is_unsigned = true,
-    .out_ext = ".68k", .predef_macros = k_68000_cpm_predefs,
-    .emit_file = t68_emit_file, .emit_asm = NULL,
-    .build_object = t68_build_object,
-};

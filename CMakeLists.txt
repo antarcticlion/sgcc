@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(sgcc VERSION 0.8.0 LANGUAGES C)
 
 option(SGCC_BUILD_SGX "Build sgcc.sgx for sgnano (RP2350B / ARM Cortex-M33)" OFF)
+option(SGCC_SGX_OVERLAY "Split sgcc.sgx: keep backends and headers in sgcc.ovl and load them on demand" ON)
 option(SGCC_BUILD_TESTS "Build and register host unit tests" ON)
 option(SGCC_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
@@ -13,6 +14,7 @@ set(SGCC_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_soft.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_parse.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_target.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_target_defs.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_link.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_m33.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/target_x86.c
@@ -71,6 +73,31 @@ if(SGCC_BUILD_SGX)
         INCLUDES ${SGCC_INCLUDES}
         DEFINES SGCC_BUILD_SGX SGNANO_SGX
         OPTIONS -DSGX_APP_ABI_MINOR=43 -Os)
+    if(SGCC_SGX_OVERLAY)
+        # 部品を sgcc.ovl に分ける（tools/sgx_modules.py、src/sgcc_mod.h）。SDK の台本の代わりに、部品の節を足した台本で結ぶ
+        set(_ld ${CMAKE_CURRENT_BINARY_DIR}/sgcc_modules.ld)
+        set(_tool ${CMAKE_CURRENT_SOURCE_DIR}/tools/sgx_modules.py)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        add_custom_command(OUTPUT ${_ld}
+            COMMAND ${Python3_EXECUTABLE} ${_tool} ld ${SGX_SDK_DIR}/sgx.ld ${_ld}
+            DEPENDS ${_tool} ${SGX_SDK_DIR}/sgx.ld ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_pp.c)
+        add_custom_target(sgcc_modules_ld DEPENDS ${_ld})
+        add_dependencies(sgcc sgcc_modules_ld)
+        target_sources(sgcc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/sgcc_mod.c)
+        target_compile_definitions(sgcc PRIVATE SGCC_SGX_MODULES)
+        get_target_property(_lo sgcc LINK_OPTIONS)
+        list(TRANSFORM _lo REPLACE "^-T.*/sgx\\.ld$" "-T${_ld}")
+        set_target_properties(sgcc PROPERTIES LINK_OPTIONS "${_lo}")
+        foreach(_f fdis_cpu_label fdis_entry_off fdis_decode sgcc_cray1_prepare)
+            target_link_options(sgcc PRIVATE -Wl,--wrap=${_f})
+        endforeach()
+        set_property(TARGET sgcc APPEND PROPERTY LINK_DEPENDS ${_ld} ${_tool})
+        add_custom_command(TARGET sgcc POST_BUILD
+            COMMAND ${Python3_EXECUTABLE} ${_tool} pack $<TARGET_FILE:sgcc>
+                    ${CMAKE_BINARY_DIR}/sgx/sgcc.sgx ${CMAKE_BINARY_DIR}/sgx/sgcc.ovl
+            BYPRODUCTS ${CMAKE_BINARY_DIR}/sgx/sgcc.ovl
+            COMMENT "SGX: sgcc.ovl")
+    endif()
 else()
     add_executable(sgcc ${SGCC_SOURCES})
     sgcc_apply_host_flags(sgcc)

@@ -9,6 +9,7 @@
 // 引数はソフトウェアスタック（ZP_SP / ZP_FP）に置く。式の途中の値は
 // ハードウェアスタック（PUSH AF / POP AF）に短く退避する。
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -38,17 +39,6 @@ static void b8(buf_t *b, uint8_t v) {
 }
 
 typedef enum { CPU_Z80 = 0, CPU_Z80_ALT = 1 } tz80_cpu_t;
-
-static bool eq_ci(const char *a, const char *b) {
-    if (!a || !b) return false;
-    while (*a && *b) {
-        char x = *a++, y = *b++;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return false;
-    }
-    return *a == '\0' && *b == '\0';
-}
 
 static bool parse_cpu_opts(const sgcc_opts_t *opts, tz80_cpu_t *cpu,
                            sgcc_diag_t *diag) {
@@ -587,7 +577,6 @@ static bool check_expr_type(tz80_ctx_t *c, const sgcc_type_t *t, int line) {
 static void gen_expr(tz80_ctx_t *c, const sgcc_node_t *n);
 static void gen_stmt(tz80_ctx_t *c, const sgcc_node_t *n);
 static void gen_addr(tz80_ctx_t *c, const sgcc_node_t *n);
-
 
 // ---- ソフトウェアスタック（SP）とハードウェアスタックの退避 ----
 static void emit_sp_sub(tz80_ctx_t *c, uint16_t n) {
@@ -3038,7 +3027,6 @@ static void free_z80_ctx(tz80_ctx_t *c) {
     sgcc_link_free(c->link_script);
 }
 
-
 static bool tz80_is_builtin_sym(const char *n) {
     static const char *const names[] = {
         "putchar", "puts", "putint", "strlen", "strcmp", "strcpy",
@@ -3431,42 +3419,11 @@ static bool tz80_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return ok;
 }
 
-static bool tz80_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool tz80_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                            const char *out_path, sgcc_diag_t *diag) {
     return tz80_emit_impl(unit, opts, out_path, NULL, NULL, diag);
 }
-static bool tz80_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool tz80_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                               uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
     return tz80_emit_impl(unit, opts, NULL, out, out_len, diag);
 }
-
-static const char *const k_z80_predefs[] = {
-    "__SGCC_Z80__=1",
-    "__Z80__=1",
-    "__CPM80__=1",
-    "__SGCC_CPM80__=1",
-    "__SIZEOF_INT__=2",
-    "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=2",
-    "__CHAR_UNSIGNED__=1",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_z80 = {
-    .name = "z80",
-    .desc = "Zilog Z80 (CP/M-80 .COM)",
-    .ptr_size = 2,
-    .ptr_align = 2,
-    .long_size = 4,
-    .long_align = 2,
-    .int_size = 2,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = true,
-    .char_is_unsigned = true,
-    .out_ext = ".com",
-    .predef_macros = k_z80_predefs,
-    .emit_file = tz80_emit_file,
-    .emit_asm = NULL,
-    .build_object = tz80_build_object,
-};

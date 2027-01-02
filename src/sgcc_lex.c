@@ -355,15 +355,18 @@ static void sys_use_text(lex_t *lx, const char *p, const char *end) { // 文の�
     }
 }
 
+static void free_block(sgcc_tok_t *b) {
+    for (int i = 1; i <= b->len; i++) {
+        if ((b[i].kind != TK_STR) && (b[i].kind != TK_ATTR)) continue;
+        free(b[i].str);
+        free(b[i].wstr);
+    }
+    free(b);
+}
 static void free_blocks(sgcc_tok_t *b) {
     while (b != NULL) {
         sgcc_tok_t *const nb = b->next;
-        for (int i = 1; i <= b->len; i++) {
-            if ((b[i].kind != TK_STR) && (b[i].kind != TK_ATTR)) continue;
-            free(b[i].str);
-            free(b[i].wstr);
-        }
-        free(b);
+        free_block(b);
         b = nb;
     }
 }
@@ -915,4 +918,26 @@ sgcc_tok_t *sgcc_tokenize_needed(const char *src, const char *filename, const sg
 
 void sgcc_free_tokens(sgcc_tok_t *tok) {
     if (tok != NULL) free_blocks(tok[-1].next);
+}
+
+// 読み終えた分を、かたまりごとに先に返す（構文解析は宣言 1 つごとに呼ぶ。大きなソースで、節と字句が
+// どちらも丸ごと残るのを避ける）。かたまりの先頭の line に、読み終えた数を控える。first のあるかたまりは
+// 並びの頭を持つので、最後まで残す
+void sgcc_tokens_passed(sgcc_tok_t *first, sgcc_tok_t **from, const sgcc_tok_t *upto) {
+    sgcc_tok_t *b = NULL;
+    for (sgcc_tok_t *t = *from, *next; t != NULL && t != upto; t = next) {
+        next = t->next;
+        if (b == NULL || (uintptr_t)t < (uintptr_t)b || (uintptr_t)t >= (uintptr_t)(b + TOK_BLOCK)) {
+            b = first[-1].next;
+            while (b != NULL && ((uintptr_t)t < (uintptr_t)b || (uintptr_t)t >= (uintptr_t)(b + TOK_BLOCK))) b = b->next;
+        }
+        if (b == NULL || ++b->line < b->len) continue;
+        if ((uintptr_t)first >= (uintptr_t)b && (uintptr_t)first < (uintptr_t)(b + TOK_BLOCK)) continue;
+        sgcc_tok_t **pp = &first[-1].next;
+        while (*pp != b) pp = &(*pp)->next;
+        *pp = b->next;
+        free_block(b);
+        b = NULL;
+    }
+    *from = (sgcc_tok_t *)upto;
 }

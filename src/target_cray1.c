@@ -6,6 +6,7 @@
 // into a runnable .cry binary (or emits assembly with -S).
 #define SGCC_PLAIN_ALLOC
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "cray1_defs.h"
 #include "cray1/cray1_rt.inc"
 #include "cray1/cray1_libc.inc"
@@ -1558,7 +1559,7 @@ static bool build_cray1_asm(const sgcc_unit_t *unit, bool include_rt,
     return ok;
 }
 
-static bool tcray1_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool tcray1_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                             FILE *out, sgcc_diag_t *diag) {
     (void)opts;
     c1_sb_t asm_buf = {0};
@@ -1574,7 +1575,7 @@ static bool tcray1_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return ok;
 }
 
-static bool tcray1_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool tcray1_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                              const char *out_path, sgcc_diag_t *diag) {
     (void)opts;
     c1_sb_t full_asm = {0};
@@ -1606,39 +1607,3 @@ static bool tcray1_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     if (!ok) sgcc_error(diag, NULL, 0, "cray1: cannot write '%s'", out_path);
     return ok;
 }
-
-static const char *const k_cray1_predef[] = {
-    "__CRAY1__=1",
-    "__SGCC_CRAY1__=1",
-    "__LP64__=1",
-    "__SIZEOF_INT__=4",
-    "__SIZEOF_LONG__=8",
-    "__SIZEOF_POINTER__=8",
-    "__SIZEOF_FLOAT__=8",
-    "__SIZEOF_DOUBLE__=8",
-    "__BYTE_ORDER__=4321",
-    "__ORDER_BIG_ENDIAN__=4321",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_cray1 = {
-    .name = "cray1",
-    .desc = "Cray-1 64-bit supercomputer (LP64 big-endian) -> .cry",
-    .ptr_size = 8,
-    .ptr_align = 8,
-    .long_size = 8,
-    .long_align = 8,
-    .int_size = 4,
-    .int_align = 4,
-    .float_size = 8,
-    .float_align = 8,
-    .double_align = 8,
-    .is_little_endian = false,
-    .char_is_unsigned = false,
-    .encode_fp64 = double_to_cray1_fp,
-    .out_ext = ".cry",
-    .predef_macros = k_cray1_predef,
-    .emit_file = tcray1_emit_file,
-    .emit_asm = tcray1_emit_asm,
-    .build_object = NULL,
-};

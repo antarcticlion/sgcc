@@ -1,8 +1,6 @@
 // target_vax_asm.inc — VAX の命令の符号化・表示・アセンブラ・のぞき穴 (MIT License)
 
 static const char *const k_vx_reg[16] = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "ap", "fp", "sp", "pc"};
-static uint64_t vx_fp64(double d);
-static uint32_t vx_fp32(double d);
 
 static const vx_op_t *vx_info(const vctx_t *c, int op) {
     if (op >= 0xFE00) return NULL;

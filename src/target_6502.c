@@ -9,6 +9,7 @@
 // 引数は RAM 上のソフトウェアスタック（ZP_SP / ZP_FP）に置く。式の途中の値は
 // ハードウェアスタック（PHA/PLA）に短く退避する。
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -38,17 +39,6 @@ static void b8(buf_t *b, uint8_t v) {
 }
 
 typedef enum { CPU_6502 = 0, CPU_65C02 = 1 } t6502_cpu_t;
-
-static bool eq_ci(const char *a, const char *b) {
-    if (!a || !b) return false;
-    while (*a && *b) {
-        char x = *a++, y = *b++;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return false;
-    }
-    return *a == '\0' && *b == '\0';
-}
 
 static bool parse_cpu_opts(const sgcc_opts_t *opts, t6502_cpu_t *cpu,
                            sgcc_diag_t *diag) {
@@ -368,7 +358,6 @@ static void u32_push(uint32_t **arr, int *n, int *cap, uint32_t v) {
     (*arr)[(*n)++] = v;
 }
 
-
 static void emit_zp_operand(t6502_ctx_t *c, uint8_t zp) {
     uint32_t off = c->img.len;
     b8(&c->img, zp);
@@ -536,7 +525,6 @@ static bool check_expr_type(t6502_ctx_t *c, const sgcc_type_t *t, int line) {
 static void gen_expr(t6502_ctx_t *c, const sgcc_node_t *n);
 static void gen_stmt(t6502_ctx_t *c, const sgcc_node_t *n);
 static void gen_addr(t6502_ctx_t *c, const sgcc_node_t *n);
-
 
 // ---- ソフトウェアスタック（SP）とハードウェアスタックの退避 ----
 static void emit_sp_sub(t6502_ctx_t *c, uint16_t n) {
@@ -2265,7 +2253,6 @@ static void emit_fast_helpers(t6502_ctx_t *c) {
     }
 }
 
-
 static void emit_setjmp_helpers(t6502_ctx_t *c) {
     // setjmp(jmp_buf env): ソフトウェア SP/FP、ハードウェア SP、戻り番地を env に控える。
     // jmp_buf は unsigned int[12] = 24 バイト。オフセット 0:SP, 2:FP, 4:戻り下位, 5:戻り上位, 6:ハードSP。
@@ -3699,43 +3686,12 @@ static bool t6502_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return ok;
 }
 
-static bool t6502_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool t6502_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                             const char *out_path, sgcc_diag_t *diag) {
     return t6502_emit_impl(unit, opts, out_path, NULL, NULL, diag);
 }
-static bool t6502_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool t6502_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                                uint8_t **out, uint32_t *out_len,
                                sgcc_diag_t *diag) {
     return t6502_emit_impl(unit, opts, NULL, out, out_len, diag);
 }
-
-static const char *const k_6502_predefs[] = {
-    "__SGCC_6502__=1",
-    "__6502__=1",
-    "__CPM65__=1",
-    "__SGCC_CPM65__=1",
-    "__SIZEOF_INT__=2",
-    "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=2",
-    "__CHAR_UNSIGNED__=1",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_6502 = {
-    .name = "6502",
-    .desc = "MOS 6502/65C02 (CP/M-65 .COM; --cpu=6502|65c02)",
-    .ptr_size = 2,
-    .ptr_align = 2,
-    .long_size = 4,
-    .long_align = 2,
-    .int_size = 2,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = true,
-    .char_is_unsigned = true,
-    .out_ext = ".com",
-    .predef_macros = k_6502_predefs,
-    .emit_file = t6502_emit_file,
-    .emit_asm = NULL,
-    .build_object = t6502_build_object,
-};

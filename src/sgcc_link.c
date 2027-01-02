@@ -5589,13 +5589,15 @@ static bool el_link_68000(elink_ctx_t *L, const char *out_path) {
 }
 
 
-static sgcc_h10_link_hooks_t g_h10_hooks;
+static const sgcc_h10_link_hooks_t *g_h10_hooks;
 void sgcc_h10_register_link_hooks(const sgcc_h10_link_hooks_t *hooks) {
-    if (hooks) g_h10_hooks = *hooks;
-    else memset(&g_h10_hooks, 0, sizeof g_h10_hooks);
+    g_h10_hooks = hooks;
 }
 static void el_h10_disasm_w(uint16_t addr, uint16_t w, char *out, size_t cap) {
-    if (g_h10_hooks.disasm_word) g_h10_hooks.disasm_word(addr, w, out, cap);
+    if (g_h10_hooks) { // -d ではターゲットを読み込んでいない
+        sgcc_mod_need(&g_h10_hooks->disasm_word);
+        g_h10_hooks->disasm_word(addr, w, out, cap);
+    }
     else snprintf(out, cap, "DC    X\"%04X\"", (unsigned)w);
 }
 
@@ -5657,7 +5659,7 @@ static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
     const uint32_t H10_FIXED_END_WORD = H10_START_WORD + H10_START_NWORDS; /* 0x021A */
     const uint32_t H10_FIXED_END_BYTE = H10_FIXED_END_WORD * 2u;           /* 0x0434 */
 
-    if (!g_h10_hooks.is_builtin || !g_h10_hooks.link_support) {
+    if (!g_h10_hooks) {
         el_err(L, "hitac10: target link hooks are not registered");
         return false;
     }
@@ -5724,7 +5726,7 @@ static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
         for (int si = 0; si < o->nsym; si++) {
             const char *nm = o->syms[si].name;
             if (!nm || !*nm || o->syms[si].shndx != 0u || o->syms[si].bind == SGCC_ELFB_LOCAL) continue;
-            if (!g_h10_hooks.is_builtin(nm)) continue;
+            if (!g_h10_hooks->is_builtin(nm)) continue;
             if (sgcc_elf_defines(L->objs, L->nobjs, nm)) continue;
             bool dup = false;
             for (int k = 0; k < n_builtins; k++) {
@@ -5749,7 +5751,7 @@ static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
 
     /* 3. Lay out sections & emit Page 0 + builtins + runtimes */
     if (!L->script) {
-        if (!g_h10_hooks.link_support(cpu_basic, rt_vec_mask, builtins, n_builtins,
+        if (!g_h10_hooks->link_support(cpu_basic, rt_vec_mask, builtins, n_builtins,
                                    mem, is_code, &rt_end_word,
                                    rt_syms, 32, &n_rt_syms, L->diag)) {
             free(mem); free(is_code);
@@ -5805,7 +5807,7 @@ static bool el_link_hitac10(elink_ctx_t *L, const char *out_path) {
             if (oe > end64) end64 = oe;
         }
         rt_end_word = (uint32_t)((end64 + 1u) >> 1);
-        if (!g_h10_hooks.link_support(cpu_basic, rt_vec_mask, builtins, n_builtins,
+        if (!g_h10_hooks->link_support(cpu_basic, rt_vec_mask, builtins, n_builtins,
                                    mem, is_code, &rt_end_word,
                                    rt_syms, 32, &n_rt_syms, L->diag)) {
             free(mem); free(is_code);

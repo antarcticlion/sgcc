@@ -9,6 +9,7 @@
 // 局所変数は S からの位置で指す（積んだ深さは命令ごとに覚え、符号化のときに足す）。よく使う
 // ポインタや回数は U（フラットでは Y も）に置く。大きさの変わる確保をする関数だけ U をフレームにする。
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <ctype.h>
 #include <stdarg.h>
@@ -427,7 +428,7 @@ static bool m09_check_opts(const sgcc_opts_t *opts, sgcc_diag_t *diag) {
 static bool m09_is_os9(const sgcc_unit_t *u) {
     return u->target && u->target->name && strcmp(u->target->name, "6809-os9") == 0;
 }
-static bool m09_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, uint8_t **out,
+bool m09_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, uint8_t **out,
                              uint32_t *out_len, sgcc_diag_t *diag) {
     if (!m09_check_opts(opts, diag)) return false;
     m09_ctx_t c;
@@ -438,7 +439,7 @@ static bool m09_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, u
     return ok;
 }
 // 1 本の C からの出力も、オブジェクトを作ってからリンクする（経路を 1 つにする）
-static bool m09_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path,
+bool m09_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path,
                           sgcc_diag_t *diag) {
     uint8_t *b = NULL;
     uint32_t n = 0;
@@ -451,7 +452,7 @@ static bool m09_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts, cons
     sgcc_elf_obj_free(o);
     return ok;
 }
-static bool m09_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts, FILE *out, sgcc_diag_t *diag) {
+bool m09_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts, FILE *out, sgcc_diag_t *diag) {
     if (!m09_check_opts(opts, diag)) return false;
     m09_ctx_t c;
     m09_init(&c, unit, opts, m09_is_os9(unit), diag);
@@ -464,7 +465,7 @@ static bool m09_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts, FILE 
 }
 
 // リンクのとき（sgcc_link.c）: 起動コードと、足りない実行時の名前だけのオブジェクト
-static bool m09_link_rt(bool os9, bool args, const char *const *need, int n_need, uint8_t **out,
+bool m09_link_rt(bool os9, bool args, const char *const *need, int n_need, uint8_t **out,
                         uint32_t *out_len, sgcc_diag_t *diag) {
     m09_ctx_t c;
     m09_init(&c, NULL, NULL, os9, diag);
@@ -473,23 +474,3 @@ static bool m09_link_rt(bool os9, bool args, const char *const *need, int n_need
     m09_free(&c);
     return ok;
 }
-sgcc_m6809_rt_hook_fn sgcc_m6809_get_rt_hook(void) { return m09_link_rt; }
-
-// ---- ターゲット ----
-#define M09_MACROS                                                                            \
-    "__SGCC_6809__=1", "__6809__=1", "__MC6809__=1", "__M6809__=1", "__m6809__=1", "__BIG_ENDIAN__=1", \
-    "__SIZEOF_SHORT__=2", "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2"
-static const char *const k_m09_flat_macros[] = {M09_MACROS, NULL};
-static const char *const k_m09_os9_macros[] = {M09_MACROS, "__SGCC_6809_OS9__=1", "__OS9__=1", NULL};
-#define M09_TARGET(nm, text, ex, mac)                                                         \
-    {                                                                                         \
-        .name = nm, .desc = text, .ptr_size = 2, .ptr_align = 1, .long_size = 4, .long_align = 1, \
-        .int_size = 2, .int_align = 1, .float_size = 4, .float_align = 1, .double_align = 1,   \
-        .is_little_endian = false, .char_is_unsigned = false, .encode_fp64 = NULL, .out_ext = ex, \
-        .predef_macros = mac, .emit_file = m09_emit_file, .emit_asm = m09_emit_asm,            \
-        .build_object = m09_build_object                                                      \
-    }
-const sgcc_target_t g_sgcc_target_6809 =
-    M09_TARGET("6809", "Motorola MC6809 (flat image at $0000, big-endian)", ".689", k_m09_flat_macros);
-const sgcc_target_t g_sgcc_target_6809_os9 =
-    M09_TARGET("6809-os9", "Motorola MC6809 OS-9/6809 program module (87CD, PIC)", ".os9", k_m09_os9_macros);

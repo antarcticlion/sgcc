@@ -2,6 +2,7 @@
 // 2026-12-14 (MIT License)
 //   sgx_header_t (84B) + スタートアップ/最小ランタイム + .text (Thumb-2) + .rodata/.data + 再配置表
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <sgx_api.h>
 #include <stddef.h>
@@ -3261,7 +3262,6 @@ static bool emit_linked_m33(m33_ctx_t *c, const sgcc_opts_t *opts,
     return ok;
 }
 
-
 static bool m33_find_chunk_old(const m33_ctx_t *c, uint32_t old, int *ch, uint32_t *coff) {
     for (int i = 0; i < c->n_chunks; i++) {
         uint32_t st = c->chunk_old[i];
@@ -3867,45 +3867,11 @@ static bool m33_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return ok;
 }
 
-static bool m33_emit_sgx(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool m33_emit_sgx(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                          const char *out_path, sgcc_diag_t *diag) {
     return m33_emit_impl(unit, opts, out_path, NULL, NULL, diag);
 }
-static bool m33_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool m33_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                              uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
     return m33_emit_impl(unit, opts, NULL, out, out_len, diag);
 }
-
-static const char *const k_m33_predefs[] = {
-    "__arm__=1",
-    "__thumb__=1",
-    "__thumb2__=1",
-    "__ARM_ARCH=8",
-    "__sgnano__=1",
-    "__SIZEOF_INT__=4",
-    "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=4",
-    "__SIZEOF_SHORT__=2",
-    "__SIZEOF_LONG_LONG__=8",
-    "__ILP32__=1",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_m33 = {
-    .name = "m33-sgx",
-    .desc = "ARM Cortex-M33 (ARMv8-M Mainline Thumb-2) -> sgnano .sgx",
-    .ptr_size = 4,
-    .ptr_align = 4,
-    .long_size = 4,
-    .long_align = 4,
-    .int_size = 4,
-    .int_align = 4,
-    .double_align = 8,
-    .is_little_endian = true,
-    .char_is_unsigned = true,
-    .out_ext = ".sgx",
-    .predef_macros = k_m33_predefs,
-    .emit_file = m33_emit_sgx,
-    .emit_asm = NULL,
-    .build_object = m33_build_object,
-};
