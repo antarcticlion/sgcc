@@ -1803,6 +1803,41 @@ const sgcc_target_t g_sgcc_target_s370 = {
     .build_object = NULL,
 };
 
+// OS/360 のサービスだけで動く Object Deck（同じバックエンド）
+static const char *const k_s370_os360_predefs[] = {
+    "__S370__=1",
+    "__S360__=1",
+    "__SGCC_S370__=1",
+    "__SGCC_OS360__=1",
+    "__BIG_ENDIAN__=1",
+    "__SIZEOF_INT__=4",
+    "__SIZEOF_LONG__=4",
+    "__SIZEOF_POINTER__=4",
+    NULL
+};
+
+const sgcc_target_t g_sgcc_target_s370_os360 = {
+    .name = "s370-os360",
+    .desc = "IBM System/370, OS/360 or VM/370 CMS program -> .obj (Object Deck)",
+    .ptr_size = 4,
+    .ptr_align = 4,
+    .long_size = 4,
+    .long_align = 4,
+    .int_size = 4,
+    .int_align = 4,
+    .double_align = 8,
+    .is_little_endian = false,
+    .char_is_unsigned = false,
+    .out_ext = ".obj",
+    .predef_macros = k_s370_os360_predefs,
+    .emit_file = ts370_emit_file,
+    .emit_asm = ts370_emit_asm,
+    .build_object = NULL,
+};
+// 実行時の C のソース（target_s370_os.inc）
+extern const char ts370_os360_src[];
+const char *const g_sgcc_os360_src = ts370_os360_src;
+
 // ---- HITAC 10 ----
 static const char *const k_hitac10_predefs[] = {
     "__SGCC_HITAC10__=1", "__HITAC10__=1", "__BIG_ENDIAN__=1",

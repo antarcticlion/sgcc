@@ -56,6 +56,8 @@ TARGETS
                  comrun emulator -> .agc (aliases agc64k, block2-64k)
     s370         IBM System/370 -> .370 flat image at 0x010000
                  (aliases s360, 370, 360, m168, s370m168)
+    s370-os360   program for OS/360 or VM/370 CMS -> .obj (object deck;
+                 aliases os360, s360-os360)
 
 LIMITS
     x86 emits .COM only (no MZ/NE/PE; 8086/186/286 only).  Z80, 6502 and
@@ -77,6 +79,19 @@ IBM System/370
     supported.
     With -o name.obj it writes an IBM object deck instead (80-byte ESD,
     TXT, RLD and END cards) for s370m168.
+
+    --target=s370-os360 always writes an object deck, for a program that
+    uses OS/360 services only (it also runs under VM/370 CMS).
+      stdout  DD SYSPRINT, RECFM=F, LRECL=132. Longer lines are folded
+      stderr  DD SYSTERM, or SYSPRINT if it cannot be opened
+      stdin   DD SYSIN, RECFM=F or V. Trailing blanks of F records are
+              dropped. Without DCB parameters: F, LRECL=80
+      argv    the PARM field split at blanks, or the CMS tokens (8 upper
+              case characters each). argv[0] is empty
+      exit    the exit code & 255 is the return code. 16: no storage
+    The program takes 88 KB to 1 MB of storage for heap and stack. Files
+    (fopen, remove, rename) always fail, time() is 0, and <gfx.h> and
+    s370_stidp are errors. Macro __SGCC_OS360__ is defined.
 
 SEE ALSO
     sgas(1), comrun(1), make(1), man(1)

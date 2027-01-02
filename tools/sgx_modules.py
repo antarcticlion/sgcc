@@ -28,7 +28,7 @@ SOFT = {"rt_core": "sgcc_soft_rt_src", "rt_math": "sgcc_soft_lib_src", "rt_stdio
 # 部品を指してよい常駐の変数・関数（名前の初め）
 BACK_OK = ("g_sgcc_", "k_builtin_headers", "k_rt_srcs", "k_mod_", "sgcc_i386_get_rt_hook", "sgcc_x86_64_get_rt_hook",
            "sgcc_m6809_get_rt_hook", "sgcc_vax_get_rt_hook")
-BACK_DATA_OK = ("k_rt_srcs",)   # 関数でないもの（文字列）を指してよい変数
+BACK_DATA_OK = ("k_rt_srcs", "g_sgcc_os360_src")   # 関数でないもの（文字列）を指してよい変数
 
 R_ABS32, R_REL32, R_CALL, R_JUMP24, R_TARGET1 = 2, 3, 10, 30, 38
 
