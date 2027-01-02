@@ -1105,6 +1105,19 @@ static void i386_rt_heap(i386_ctx_t *c) {
     b_u8(&c->code, 0xC3);
 }
 
+// PE32: push the handle at [EBP+8]. 0, 1 and 2 (never real handles) are the standard ones
+static void i386_push_handle(i386_ctx_t *c) {
+    i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 8);
+    i386_cmp_r_imm(&c->code, R32_EAX, 3);
+    uint32_t j_real = i386_jcc_rel32(&c->code, CC_AE);
+    b_u8(&c->code, 0xF7); b_u8(&c->code, 0xD0); // NOT EAX
+    i386_sub_r_imm(&c->code, R32_EAX, 9);       // -10 - h: STD_INPUT_HANDLE and so on
+    i386_push_r(&c->code, R32_EAX);
+    i386_emit_iat_call(c, "KERNEL32.dll", "GetStdHandle");
+    i386_patch_rel32(&c->code, j_real, c->code.len);
+    i386_push_r(&c->code, R32_EAX);
+}
+
 // ---- File I/O primitives for <stdio.h> (sgcc_libc_file2_src) ----
 static void i386_rt_file_io(i386_ctx_t *c) {
     if (i386_find_sym(c, "__sgcc_f_open") >= 0) return;
@@ -1217,7 +1230,7 @@ static void i386_rt_file_io(i386_ctx_t *c) {
         i386_push_r(&c->code, R32_EAX);
         i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 16); i386_push_r(&c->code, R32_EAX);
         i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 12); i386_push_r(&c->code, R32_EAX);
-        i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 8);  i386_push_r(&c->code, R32_EAX);
+        i386_push_handle(c);
         i386_emit_iat_call(c, "KERNEL32.dll", "ReadFile");
         b_u8(&c->code, 0x85); b_u8(&c->code, 0xC0);
         uint32_t j_rok = i386_jcc_rel32(&c->code, CC_NE);
@@ -1240,7 +1253,7 @@ static void i386_rt_file_io(i386_ctx_t *c) {
         i386_push_r(&c->code, R32_EAX);
         i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 16); i386_push_r(&c->code, R32_EAX);
         i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 12); i386_push_r(&c->code, R32_EAX);
-        i386_mov_r_rm(&c->code, R32_EAX, R32_EBP, 8);  i386_push_r(&c->code, R32_EAX);
+        i386_push_handle(c);
         i386_emit_iat_call(c, "KERNEL32.dll", "WriteFile");
         b_u8(&c->code, 0x85); b_u8(&c->code, 0xC0);
         uint32_t j_wok = i386_jcc_rel32(&c->code, CC_NE);

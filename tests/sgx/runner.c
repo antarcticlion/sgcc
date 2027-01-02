@@ -109,6 +109,12 @@ int sgx_hf_add_region(sgx_heap_t *h, void *p, uint32_t n) { (void)h; (void)p; (v
 static void a_exit(int c) { finish(c); }
 static void a_out(const char *s, unsigned n) { h_write(h_out, s, n); }
 static void a_err(const char *s, unsigned n) { h_write(h_err, s, n); }
+// 端末の 1 行: 作業フォルダの stdin.txt から読む
+static unsigned a_getline(char *b, unsigned max) {
+    static int h;
+    if (!h) h = h_open("stdin.txt", 1);
+    return h < 0 ? 0u : max - (unsigned)SEMI(0x06, (uint32_t)h, (uint32_t)b, max);
+}
 // newlib-nano の printf は長さの z・t・j を知らないので、同じ幅の l・ll に読み替える
 static int a_vsnprintf(char *b, size_t n, const char *f, va_list ap) {
     static char g[8192];
@@ -204,6 +210,7 @@ void reset_handler(void) {
     api.exit = a_exit;
     api.term_write = a_out;
     api.term_write_err = a_err;
+    api.term_getline = a_getline;
     api.log = a_err;
     api.vsnprintf = a_vsnprintf;
     api.ms = a_ms;

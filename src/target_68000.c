@@ -2106,9 +2106,10 @@ static void emit_sys_os9(t68_ctx_t *c) {
     e_moveq(c, R_D0, 2); // 書く
     e_moveq(c, R_D1, 3); // 持ち主が読み書きできる
     sys_os9_end(c, 0x0083u, false); // I$Create
-    static const struct { const char *name; uint16_t code; } RW[2] = {
-        {"__sgcc_f_read", 0x0089u}, {"__sgcc_f_write", 0x008Au}};
-    for (int i = 0; i < 2; i++) {
+    static const struct { const char *name; uint16_t code; } RW[3] = {
+        {"__sgcc_f_read", 0x0089u}, {"__sgcc_f_write", 0x008Au},
+        {"__sgcc_f_readln", 0x008Bu}}; // I$ReadLn（CR まで。端末では行の編集が効く）
+    for (int i = 0; i < 3; i++) {
         sys_begin(c, RW[i].name);
         e_move_d16an_dn(c, 4, R_A5, 8, R_D0);
         e_movea_d16an_an(c, R_A5, 12, R_A0);
