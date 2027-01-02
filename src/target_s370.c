@@ -2,6 +2,7 @@
 // 2026-12-25 (MIT License)
 //
 //   sgcc --target=s370 file.c [-o out.370]
+//   sgcc --target=s370 file.c -o out.obj     IBM の Object Deck（80 バイトのカード。s370m168 で走らせる）
 //   sgcc --target=s370 -S file.c [-o out.s]
 //
 // 32-bit ビッグエンディアン・フラットイメージ（ロード番地 0x010000、初期 SP=0x0FF000）。
@@ -2023,6 +2024,16 @@ static bool compile_unit(s370_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *dia
         uint32_t sz = (g->ty && g->ty->size > 0) ? (uint32_t)g->ty->size : 4u;
         bss += sz;
     }
+    /* <errno.h> and <signal.h> only declare these; they take space when something refers to them */
+    static const struct { const char *name; uint32_t size; } k_rt[] = {{"errno", 4u}, {"_sgcc_sig_tbl", 64u}};
+    for (unsigned k = 0; k < sizeof k_rt / sizeof k_rt[0]; k++) {
+        for (int i = 0; i < c->n_syms; i++) {
+            if (c->syms[i].defined || strcmp(c->syms[i].name, k_rt[k].name) != 0) continue;
+            bss = (bss + 3u) & ~3u;
+            sym_define_addr(c, k_rt[k].name, bss);
+            bss += k_rt[k].size;
+        }
+    }
     bss = (bss + 7u) & ~7u;
     c->bss_end = bss;
     sym_define_addr(c, "__bss_end", bss);
@@ -2084,11 +2095,91 @@ static bool write_image(const char *path, const uint8_t *data, uint32_t len) {
 #endif
 }
 
+/* ---- IBM Object Deck (-o name.obj) ----
+   80-byte cards without line ends: column 1 is X'02', 2-4 the type, 73-80 a sequence number, unused
+   columns are EBCDIC blanks. One control section (ESDID 1) from address 0; the loader adds the load
+   address to every 4-byte word listed in the RLD cards. */
+#define DECK_TXT 56u /* text bytes on a TXT card */
+#define DECK_RLD 7u  /* 8-byte items on an RLD card */
+
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put24(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 16); put16(p + 1, v); }
+
+/* appends a blank card of this type; index 0 of the result is column 1 */
+static uint8_t *deck_card(uint8_t *deck, uint32_t *n, uint8_t t0, uint8_t t1, uint8_t t2) {
+    uint8_t *const p = deck + (size_t)*n * 80u;
+    memset(p, 0x40, 80);
+    p[0] = 0x02;
+    p[1] = t0;
+    p[2] = t1;
+    p[3] = t2;
+    uint32_t seq = ++*n;
+    for (int i = 79; i >= 72; i--, seq /= 10u) p[i] = (uint8_t)(0xF0u + seq % 10u);
+    return p;
+}
+
+static uint8_t *build_deck(s370_cg_t *c, uint32_t *out_len) {
+    const uint32_t len = c->img.len;
+    const uint32_t cards = 2u + (len + DECK_TXT - 1u) / DECK_TXT + ((uint32_t)c->n_fixes + DECK_RLD - 1u) / DECK_RLD;
+    /* addresses inside the control section instead of addresses at 0x010000 */
+    for (int i = 0; i < c->n_fixes; i++) {
+        uint8_t *const w = c->img.data + c->fixes[i].off;
+        const uint32_t v = ((uint32_t)w[0] << 24) | ((uint32_t)w[1] << 16) | ((uint32_t)w[2] << 8) | w[3];
+        patch32(c, c->fixes[i].off, v - S370_LOAD_BASE);
+    }
+    uint8_t *const deck = (uint8_t *)malloc((size_t)cards * 80u);
+    uint32_t n = 0;
+    uint8_t *p = deck_card(deck, &n, 0xC5, 0xE2, 0xC4); /* ESD */
+    put16(p + 10, 16u);
+    put16(p + 14, 1u);
+    p[16] = 0xD4; p[17] = 0xC1; p[18] = 0xC9; p[19] = 0xD5; /* MAIN */
+    p[24] = 0x00; /* SD */
+    put24(p + 25, 0u);
+    put24(p + 29, c->bss_end - S370_LOAD_BASE); /* with .bss: the loader puts its heap after this */
+    for (uint32_t at = 0; at < len; at += DECK_TXT) {
+        const uint32_t k = len - at < DECK_TXT ? len - at : DECK_TXT;
+        p = deck_card(deck, &n, 0xE3, 0xE7, 0xE3); /* TXT */
+        put24(p + 5, at);
+        put16(p + 10, k);
+        put16(p + 14, 1u);
+        memcpy(p + 16, c->img.data + at, k);
+    }
+    for (int i = 0; i < c->n_fixes;) {
+        const uint32_t left = (uint32_t)(c->n_fixes - i), k = left < DECK_RLD ? left : DECK_RLD;
+        p = deck_card(deck, &n, 0xD9, 0xD3, 0xC4); /* RLD */
+        put16(p + 10, k * 8u);
+        for (uint32_t j = 0; j < k; j++, i++) {
+            uint8_t *const q = p + 16 + j * 8u;
+            put16(q, 1u);
+            put16(q + 2, 1u);
+            q[4] = 0x0C; /* A-type, 4 bytes, positive */
+            put24(q + 5, c->fixes[i].off);
+        }
+    }
+    p = deck_card(deck, &n, 0xC5, 0xD5, 0xC4); /* END */
+    put24(p + 5, 0u); /* _start */
+    put16(p + 14, 1u);
+    *out_len = n * 80u;
+    return deck;
+}
+
+static bool is_obj_name(const char *path) {
+    const size_t n = strlen(path);
+    return n > 4u && eq_ci(path + n - 4u, ".obj");
+}
+
 bool ts370_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                             const char *out_path, sgcc_diag_t *diag) {
     (void)opts;
     s370_cg_t *cg = (s370_cg_t *)calloc(1, sizeof(s370_cg_t));
     bool ok = compile_image(cg, unit, diag);
+    if (ok && is_obj_name(out_path)) {
+        uint32_t n = 0;
+        uint8_t *const deck = build_deck(cg, &n);
+        free(cg->img.data);
+        cg->img.data = deck;
+        cg->img.len = n;
+    }
     if (ok && !write_image(out_path, cg->img.data, cg->img.len)) {
         sgcc_error(diag, NULL, 0, "s370: cannot write '%s'", out_path);
         ok = false;
