@@ -9,6 +9,7 @@
 // 命令は MicroVAX II（78032 + 78132）がじかに行うものだけを使う。文字列命令は movc3 と movc5 だけ。
 // アセンブラの書式は 4.3BSD の as と同じ（$ が即値、* が間接）。分岐の長さは自動で決める。
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <ctype.h>
 #include <stdarg.h>
@@ -337,7 +338,7 @@ static bool vx_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, bool nea
     vx_free(&c);
     return ok;
 }
-static bool vx_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, uint8_t **out, uint32_t *out_len,
+bool vx_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts, uint8_t **out, uint32_t *out_len,
                             sgcc_diag_t *diag) {
     return vx_check_opts(opts, diag) && vx_object(unit, opts, false, out, out_len, diag);
 }
@@ -355,12 +356,12 @@ static bool vx_emit_link(const sgcc_unit_t *unit, const sgcc_opts_t *opts, bool 
 }
 // 1 本の C からの出力も、オブジェクトを作ってからリンクする（経路を 1 つにする）。
 // 先に距離をワードで表して作り、届かなければロングで作り直す
-static bool vx_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path, sgcc_diag_t *diag) {
+bool vx_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts, const char *out_path, sgcc_diag_t *diag) {
     sgcc_diag_t quiet = {0};
     if (!vx_check_opts(opts, diag)) return false;
     return vx_emit_link(unit, opts, true, out_path, &quiet) || vx_emit_link(unit, opts, false, out_path, diag);
 }
-static bool vx_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts, FILE *out, sgcc_diag_t *diag) {
+bool vx_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts, FILE *out, sgcc_diag_t *diag) {
     if (!vx_check_opts(opts, diag)) return false;
     vctx_t c;
     vx_init(&c, unit, opts, diag);
@@ -373,7 +374,7 @@ static bool vx_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts, FILE *
 }
 
 // リンクのとき（sgcc_link.c）: 起動コードと、足りない実行時の名前だけのオブジェクト
-static bool vx_link_rt(const char *const *need, int n_need, uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
+bool vx_link_rt(const char *const *need, int n_need, uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
     vctx_t c;
     vx_init(&c, NULL, NULL, diag);
     vx_runtime(&c, need, n_need);
@@ -381,14 +382,13 @@ static bool vx_link_rt(const char *const *need, int n_need, uint8_t **out, uint3
     vx_free(&c);
     return ok;
 }
-sgcc_vax_rt_hook_fn sgcc_vax_get_rt_hook(void) { return vx_link_rt; }
 
 // ---- D_floating の定数（メモリ上の並びをリトルエンディアンの整数で返す）----
 // 上の 16 ビットの組から順に並ぶ。指数は 128 の下駄で 0.1f の形。入らない大きさは端に丸める
 static uint64_t vx_swap(uint64_t v) { // 16 ビットの組の順を逆にする
     return (v << 48) | ((v & 0xFFFF0000u) << 16) | ((v >> 16) & 0xFFFF0000u) | (v >> 48);
 }
-static uint64_t vx_fp64(double d) {
+uint64_t vx_fp64(double d) {
     uint64_t b;
     memcpy(&b, &d, 8);
     const uint64_t sign = b & 0x8000000000000000ull, f = b & 0xFFFFFFFFFFFFFull;
@@ -399,27 +399,9 @@ static uint64_t vx_fp64(double d) {
     if (x > 255) return vx_swap(sign | 0x7FFFFFFFFFFFFFFFull);
     return vx_swap(sign | ((uint64_t)(unsigned)x << 55) | (f << 3));
 }
-static uint32_t vx_fp32(double d) {
+uint32_t vx_fp32(double d) {
     const uint64_t v = vx_swap(vx_fp64(d)); // 上の 32 ビットが F と同じ並び
     uint32_t h = (uint32_t)(v >> 32);
     if (((uint32_t)v & 0x80000000u) && (h & 0x7FFFFFFFu) != 0x7FFFFFFFu) h++; // 四捨五入（端はあふれさせない）
     return (h << 16) | (h >> 16);
 }
-
-// ---- ターゲット ----
-#define VAX_MACROS                                                                            \
-    "__SGCC_VAX__=1", "__vax__=1", "__vax=1", "vax=1", "__D_FLOAT=1", "__LITTLE_ENDIAN__=1",  \
-    "__SIZEOF_SHORT__=2", "__SIZEOF_INT__=4", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4"
-static const char *const k_vax_macros[] = {VAX_MACROS, NULL};
-static const char *const k_vax_bsd_macros[] = {VAX_MACROS, "__SGCC_VAX_BSD__=1", "__unix__=1", "unix=1", "BSD=43", NULL};
-#define VAX_TARGET(nm, text, ex, mac)                                                         \
-    {                                                                                         \
-        .name = nm, .desc = text, .ptr_size = 4, .ptr_align = 4, .long_size = 4, .long_align = 4, \
-        .int_size = 4, .int_align = 4, .float_size = 4, .float_align = 4, .double_align = 4,   \
-        .is_little_endian = true, .char_is_unsigned = false, .encode_fp64 = vx_fp64,           \
-        .encode_fp32 = vx_fp32, .out_ext = ex, .predef_macros = mac, .emit_file = vx_emit_file, \
-        .emit_asm = vx_emit_asm, .build_object = vx_build_object                               \
-    }
-const sgcc_target_t g_sgcc_target_vax = VAX_TARGET("vax", "DEC VAX (flat image, D_floating)", ".vax", k_vax_macros);
-const sgcc_target_t g_sgcc_target_vax_bsd =
-    VAX_TARGET("vax-bsd", "DEC VAX 4.3BSD a.out (ZMAGIC; --fmt=omagic for 0407)", ".out", k_vax_bsd_macros);

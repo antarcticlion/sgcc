@@ -3728,6 +3728,16 @@ static bool s_parse_hw_fp = false;
 
 void sgcc_parse_set_hw_fp(bool on) { s_parse_hw_fp = on; }
 
+// 終わりまで読む。読み終えた字句は宣言 1 つごとに返す（先頭の字句は呼び手が sgcc_free_tokens に渡す）
+static void parse_all(parser_t *p) {
+    sgcc_tok_t *const first = p->tok;
+    sgcc_tok_t *done = first;
+    while (p->tok && p->tok->kind != TK_EOF && !p->diag->has_error) {
+        parse_toplevel(p);
+        sgcc_tokens_passed(first, &done, p->tok);
+    }
+}
+
 sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *tgt,
                         sgcc_diag_t *diag) {
     sgcc_unit_t *u = (sgcc_unit_t *)calloc(1, sizeof(sgcc_unit_t));
@@ -3742,9 +3752,7 @@ sgcc_unit_t *sgcc_parse(sgcc_tok_t *tok, const char *file, const sgcc_target_t *
     p.file = file;
     enter_scope(&p); // ファイルスコープ（typedef / enum / struct タグ用）
 
-    while (p.tok && p.tok->kind != TK_EOF && !diag->has_error) {
-        parse_toplevel(&p);
-    }
+    parse_all(&p);
 
     attrs_clear(&p);
     while (p.scope) leave_scope(&p);
@@ -3906,7 +3914,7 @@ bool sgcc_parse_add_user_source(sgcc_unit_t *u, const char *pp, const char *file
     p.file = filename;
     p.str_id = u->str_id;
     enter_scope(&p);
-    while (p.tok && p.tok->kind != TK_EOF && !diag->has_error) parse_toplevel(&p);
+    parse_all(&p);
     attrs_clear(&p);
     while (p.scope) leave_scope(&p);
     u->str_id = p.str_id;
@@ -3919,8 +3927,8 @@ static bool parse_add_source_impl(sgcc_unit_t *u, const char *src, char *own, co
                                   const sgcc_names_t *need, const sgcc_opts_t *opts,
                                   sgcc_diag_t *diag, bool soft_rt_source) {
     if (!u || !src) return false;
-    char *pp = sgcc_preprocess_string(src, filename, opts, u->target, diag);
-    free(own);
+    char *pp = own ? sgcc_preprocess_owned(own, filename, opts, u->target, diag)
+                   : sgcc_preprocess_string(src, filename, opts, u->target, diag);
     if (!pp) return false;
     sgcc_tok_t *tok = ((need != NULL) ? sgcc_tokenize_needed(pp, filename, need, u, diag)
                                       : sgcc_tokenize(pp, filename, diag));
@@ -3936,7 +3944,7 @@ static bool parse_add_source_impl(sgcc_unit_t *u, const char *src, char *own, co
     p.str_id = u->str_id;
     p.soft_rt_source = soft_rt_source;
     enter_scope(&p);
-    while (p.tok && p.tok->kind != TK_EOF && !diag->has_error) parse_toplevel(&p);
+    parse_all(&p);
     attrs_clear(&p);
     while (p.scope) leave_scope(&p);
     u->str_id = p.str_id;

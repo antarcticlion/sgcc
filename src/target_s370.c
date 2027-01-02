@@ -17,6 +17,7 @@
 //   - R15     : 呼び出し先アドレス / SVC 200 戻り値
 //   - OS 連携 : comrun の S/370 HLE SVC 200（exit/putchar/getchar/file I/O/argc/argv/gfx）
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "fdisasm.h"
 #if defined(SGCC_BUILD_SGX) && !defined(SGCC_HOST_TEST)
 #include "sgx_api.h"
@@ -2083,7 +2084,7 @@ static bool write_image(const char *path, const uint8_t *data, uint32_t len) {
 #endif
 }
 
-static bool ts370_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool ts370_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                             const char *out_path, sgcc_diag_t *diag) {
     (void)opts;
     s370_cg_t *cg = (s370_cg_t *)calloc(1, sizeof(s370_cg_t));
@@ -2097,7 +2098,7 @@ static bool ts370_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return ok;
 }
 
-static bool ts370_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool ts370_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                            FILE *out, sgcc_diag_t *diag) {
     (void)opts;
     s370_cg_t *cg = (s370_cg_t *)calloc(1, sizeof(s370_cg_t));
@@ -2125,33 +2126,3 @@ static bool ts370_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     free(cg);
     return ok;
 }
-
-static const char *const k_s370_predefs[] = {
-    "__S370__=1",
-    "__S360__=1",
-    "__SGCC_S370__=1",
-    "__BIG_ENDIAN__=1",
-    "__SIZEOF_INT__=4",
-    "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=4",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_s370 = {
-    .name = "s370",
-    .desc = "IBM System/370 Model 168 (32-bit big-endian) -> .370",
-    .ptr_size = 4,
-    .ptr_align = 4,
-    .long_size = 4,
-    .long_align = 4,
-    .int_size = 4,
-    .int_align = 4,
-    .double_align = 8,
-    .is_little_endian = false,
-    .char_is_unsigned = false,
-    .out_ext = ".370",
-    .predef_macros = k_s370_predefs,
-    .emit_file = ts370_emit_file,
-    .emit_asm = ts370_emit_asm,
-    .build_object = NULL,
-};

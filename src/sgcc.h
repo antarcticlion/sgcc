@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "sgcc_mod.h"
 
 // 足りなければ知らせて終わる確保（sgcc_main.c）。NULL を返すと、あちこちで落ちていた（2026-12-19）
 void *sgcc_xmalloc(size_t n);
@@ -320,6 +321,8 @@ const sgcc_target_t *sgcc_target_find(const char *name);
 const sgcc_target_t *sgcc_target_default(void);
 int sgcc_target_count(void);
 const sgcc_target_t *sgcc_target_get(int idx);
+// コード生成とリンクに使うと決めたターゲットを知らせる（sgnano 版はここで部品を読み込む）
+void sgcc_target_use(const sgcc_target_t *t);
 
 // ---- C99 型システム ----
 typedef enum {
@@ -380,6 +383,8 @@ struct sgcc_type {
 // ---- プリプロセッサ ----
 char *sgcc_preprocess_file(const char *path, const sgcc_opts_t *opts,
                            const sgcc_target_t *tgt, sgcc_diag_t *diag);
+char *sgcc_preprocess_owned(char *src, const char *filename, const sgcc_opts_t *opts, const sgcc_target_t *tgt,
+                            sgcc_diag_t *diag); // src は malloc したもので、中で返す
 char *sgcc_preprocess_string(const char *src, const char *filename,
                              const sgcc_opts_t *opts, const sgcc_target_t *tgt,
                              sgcc_diag_t *diag);
@@ -434,6 +439,7 @@ sgcc_tok_t *sgcc_tokenize_needed(const char *src, const char *filename, const sg
                                  const struct sgcc_unit *u, sgcc_diag_t *diag);
 void sgcc_fold_ucn(char *src); // 識別子の \uXXXX / \UXXXXXXXX を UTF-8 に直す（その場で縮める）
 void sgcc_free_tokens(sgcc_tok_t *tok);
+void sgcc_tokens_passed(sgcc_tok_t *first, sgcc_tok_t **from, const sgcc_tok_t *upto);
 bool sgcc_tok_eq(const sgcc_tok_t *t, const char *s);
 
 // ---- AST & 記号表 ----

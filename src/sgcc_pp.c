@@ -28,28 +28,33 @@ void sgcc_error(sgcc_diag_t *d, const char *file, int line, const char *fmt, ...
 }
 
 // ---- 組み込み仮想標準ヘッダ（実機/ホストで -I なしでも即座に使える）----
-static const char *join_builtin_parts(const char *const *parts, size_t nparts, char **owned_out) {
-    size_t total = 0;
-    for (size_t i = 0; i < nparts; i++) total += strlen(parts[i]);
+// 長いものは文字列の上限があるので分けて渡す。終わりは NULL
+static const char *join_builtin_parts(char **owned_out, ...) {
+    va_list ap;
+    size_t total = 0, pos = 0;
+    va_start(ap, owned_out);
+    for (const char *s; (s = va_arg(ap, const char *)) != NULL;) total += strlen(s);
+    va_end(ap);
     char *buf = (char *)malloc(total + 1);
     if (!buf) return NULL;
-    size_t pos = 0;
-    for (size_t i = 0; i < nparts; i++) {
-        size_t l = strlen(parts[i]);
-        memcpy(buf + pos, parts[i], l);
+    va_start(ap, owned_out);
+    for (const char *s; (s = va_arg(ap, const char *)) != NULL;) {
+        const size_t l = strlen(s);
+        memcpy(buf + pos, s, l);
         pos += l;
     }
+    va_end(ap);
     buf[total] = '\0';
     *owned_out = buf;
     return buf;
 }
 
-static const char *lookup_builtin_header(const char *name, char **owned_out) {
-    *owned_out = NULL;
-    if (strcmp(name, "iconv.h") == 0) {
+static const char *hdr_iconv(char **owned_out) {
+    (void)owned_out;
         return sgcc_builtin_iconv_h;
-    }
-    if (strcmp(name, "agc.h") == 0) {
+}
+static const char *hdr_agc(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_AGC_H\n"
             "#define _SGCC_AGC_H\n"
@@ -71,8 +76,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "extern int agc_time1(void);\n"
             "extern int agc_time2(void);\n"
             "#endif\n";
-    }
-    if (strcmp(name, "s370.h") == 0) {
+}
+static const char *hdr_s370(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_S370_H\n"
             "#define _SGCC_S370_H\n"
@@ -80,9 +86,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "extern unsigned int s370_stidp(void *out8);\n"
             "extern unsigned int s370_stck(void *out8);\n"
             "#endif\n";
-    }
-    if (strcmp(name, "stdio.h") == 0) {
-        static const char *const parts[] = {
+}
+static const char *hdr_stdio(char **owned_out) {
+        return join_builtin_parts(owned_out,
             "#ifndef _SGCC_STDIO_H\n"
             "#define _SGCC_STDIO_H\n"
             "#ifdef __AGC__\n"
@@ -1156,11 +1162,11 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return r;\n"
             "}\n"
             "#endif\n"
-            "#endif\n"
-        };
-        return join_builtin_parts(parts, sizeof(parts) / sizeof(parts[0]), owned_out);
-    }
-    if (strcmp(name, "stdlib.h") == 0) {
+            "#endif\n",
+            (const char *)NULL);
+}
+static const char *hdr_stdlib(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_STDLIB_H\n"
             "#define _SGCC_STDLIB_H\n"
@@ -1651,8 +1657,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define exit(code) (_sgcc_run_atexit(), exit(code))\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "string.h") == 0) {
+}
+static const char *hdr_string(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_STRING_H\n"
             "#define _SGCC_STRING_H\n"
@@ -1811,8 +1818,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return start;\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "stdint.h") == 0) {
+}
+static const char *hdr_stdint(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_STDINT_H\n"
             "#define _SGCC_STDINT_H\n"
@@ -1979,8 +1987,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define INTMAX_C(c) c##LL\n"
             "#define UINTMAX_C(c) c##ULL\n"
             "#endif\n";
-    }
-    if (strcmp(name, "stdbool.h") == 0) {
+}
+static const char *hdr_stdbool(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_STDBOOL_H\n"
             "#define _SGCC_STDBOOL_H\n"
@@ -1989,8 +1998,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define false 0\n"
             "#define __bool_true_false_are_defined 1\n"
             "#endif\n";
-    }
-    if (strcmp(name, "stddef.h") == 0) {
+}
+static const char *hdr_stddef(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_STDDEF_H\n"
             "#define _SGCC_STDDEF_H\n"
@@ -2014,8 +2024,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#endif\n"
             "#define offsetof(type, member) ((size_t)__builtin_offsetof(type, member))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "limits.h") == 0) {
+}
+static const char *hdr_limits(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_LIMITS_H\n"
             "#define _SGCC_LIMITS_H\n"
@@ -2069,8 +2080,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define LLONG_MAX 9223372036854775807LL\n"
             "#define ULLONG_MAX 18446744073709551615ULL\n"
             "#endif\n";
-    }
-    if (strcmp(name, "ctype.h") == 0) {
+}
+static const char *hdr_ctype(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_CTYPE_H\n"
             "#define _SGCC_CTYPE_H\n"
@@ -2089,8 +2101,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "static int tolower(int c) { return isupper(c) ? c + 32 : c; }\n"
             "static int toupper(int c) { return islower(c) ? c - 32 : c; }\n"
             "#endif\n";
-    }
-    if (strcmp(name, "assert.h") == 0) {
+}
+static const char *hdr_assert(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_ASSERT_DECL_H\n"
             "#define _SGCC_ASSERT_DECL_H\n"
@@ -2113,8 +2126,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#else\n"
             "#define assert(expr) ((expr) ? (void)0 : __sgcc_assert_fail(#expr, __FILE__, __LINE__))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "stdarg.h") == 0) {
+}
+static const char *hdr_stdarg(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_STDARG_H\n"
             "#define _SGCC_STDARG_H\n"
@@ -2139,9 +2153,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define va_arg(ap, type) __builtin_va_arg(ap, type)\n"
             "#define va_end(ap) ((void)0)\n"
             "#endif\n";
-    }
-    if (strcmp(name, "math.h") == 0) {
-        static const char *const parts[] = {
+}
+static const char *hdr_math(char **owned_out) {
+        return join_builtin_parts(owned_out,
             "#ifndef _SGCC_MATH_H\n"
             "#define _SGCC_MATH_H\n"
             "#include <limits.h>\n"
@@ -2583,11 +2597,11 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define fdiml(x, y) ((long double)fdim((double)(x), (double)(y)))\n"
             "#define fmaxl(x, y) ((long double)fmax((double)(x), (double)(y)))\n"
             "#define fminl(x, y) ((long double)fmin((double)(x), (double)(y)))\n"
-            "#endif\n"
-        };
-        return join_builtin_parts(parts, sizeof(parts) / sizeof(parts[0]), owned_out);
-    }
-    if (strcmp(name, "gfx.h") == 0) {
+            "#endif\n",
+            (const char *)NULL);
+}
+static const char *hdr_gfx(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_GFX_H\n"
             "#define _SGCC_GFX_H\n"
@@ -2724,9 +2738,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "unsigned long gfx_checksum(void);\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "wchar.h") == 0) {
-        static const char *const parts[] = {
+}
+static const char *hdr_wchar(char **owned_out) {
+        return join_builtin_parts(owned_out,
             "#ifndef _SGCC_WCHAR_H\n"
             "#define _SGCC_WCHAR_H\n"
             "#include <stddef.h>\n"
@@ -3773,11 +3787,11 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  va_end(ap);\n"
             "  return r;\n"
             "}\n"
-            "#endif\n"
-        };
-        return join_builtin_parts(parts, sizeof(parts) / sizeof(parts[0]), owned_out);
-    }
-    if (strcmp(name, "errno.h") == 0) {
+            "#endif\n",
+            (const char *)NULL);
+}
+static const char *hdr_errno(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_ERRNO_H\n"
             "#define _SGCC_ERRNO_H\n"
@@ -3802,8 +3816,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define ERANGE 34\n"
             "#define EILSEQ 84\n"
             "#endif\n";
-    }
-    if (strcmp(name, "float.h") == 0) {
+}
+static const char *hdr_float(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_FLOAT_H\n"
             "#define _SGCC_FLOAT_H\n"
@@ -3897,8 +3912,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define FLT_EVAL_METHOD 0\n"
             "#define DECIMAL_DIG 17\n"
             "#endif\n";
-    }
-    if (strcmp(name, "inttypes.h") == 0) {
+}
+static const char *hdr_inttypes(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_INTTYPES_H\n"
             "#define _SGCC_INTTYPES_H\n"
@@ -4278,8 +4294,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return v;\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "time.h") == 0) {
+}
+static const char *hdr_time(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_TIME_H\n"
             "#define _SGCC_TIME_H\n"
@@ -4558,8 +4575,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return o.n;\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "signal.h") == 0) {
+}
+static const char *hdr_signal(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_SIGNAL_H\n"
             "#define _SGCC_SIGNAL_H\n"
@@ -4599,8 +4617,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return 0;\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "setjmp.h") == 0) {
+}
+static const char *hdr_setjmp(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_SETJMP_H\n"
             "#define _SGCC_SETJMP_H\n"
@@ -4618,8 +4637,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "int setjmp(jmp_buf env);\n"
             "void longjmp(jmp_buf env, int val);\n"
             "#endif\n";
-    }
-    if (strcmp(name, "windows.h") == 0) {
+}
+static const char *hdr_windows(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_WINDOWS_H\n"
             "#define _SGCC_WINDOWS_H\n"
@@ -5021,8 +5041,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "HGDIOBJ __attribute__((win16_import(\"GDI\", 87))) GetStockObject(int fnObject);\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "cpuid.h") == 0) {
+}
+static const char *hdr_cpuid(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_CPUID_H\n"
             "#define _SGCC_CPUID_H\n"
@@ -5038,8 +5059,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "    return 1;\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "mmintrin.h") == 0) {
+}
+static const char *hdr_mmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_MMINTRIN_H\n"
             "#define _SGCC_MMINTRIN_H\n"
@@ -5181,9 +5203,10 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _mm_sra_pi16(a,c) _mm_srai_pi16((a), _sgcc_mcnt(c))\n"
             "#define _mm_sra_pi32(a,c) _mm_srai_pi32((a), _sgcc_mcnt(c))\n"
             "#endif\n";
-    }
-    // SSE の整数部分（MMX 拡張）。SSE のない初代 Athlon にもあるので、<xmmintrin.h> と <mm3dnow.h> で共用する
-    if (strcmp(name, "_sgcc_mmxext.h") == 0) {
+}
+// SSE の整数部分（MMX 拡張）。SSE のない初代 Athlon にもあるので、<xmmintrin.h> と <mm3dnow.h> で共用する
+static const char *hdr__sgcc_mmxext(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_MMXEXT_H\n"
             "#define _SGCC_MMXEXT_H\n"
@@ -5225,8 +5248,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _mm_maskmove_si64(a,m,p)  __builtin_ia32_maskmovq((a),(m),(p))\n"
             "#define _mm_stream_pi(p,a)        __builtin_ia32_movntq((p),(a))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "xmmintrin.h") == 0) {
+}
+static const char *hdr_xmmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_XMMINTRIN_H\n"
             "#define _SGCC_XMMINTRIN_H\n"
@@ -5409,8 +5433,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#endif\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "emmintrin.h") == 0) {
+}
+static const char *hdr_emmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_EMMINTRIN_H\n"
             "#define _SGCC_EMMINTRIN_H\n"
@@ -5805,8 +5830,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "static void _mm_storeu_si32(void *p, __m128i a) { *(int *)p = (int)a.q[0]; }\n"
             "static void _mm_storeu_si16(void *p, __m128i a) { *(short *)p = (short)a.q[0]; }\n"
             "#endif\n";
-    }
-    if (strcmp(name, "pmmintrin.h") == 0) {
+}
+static const char *hdr_pmmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_PMMINTRIN_H\n"
             "#define _SGCC_PMMINTRIN_H\n"
@@ -5840,8 +5866,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _mm_monitor(p,e,h) __builtin_ia32_monitor((p),(e),(h))\n"
             "#define _mm_mwait(e,h) __builtin_ia32_mwait((e),(h))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "tmmintrin.h") == 0) {
+}
+static const char *hdr_tmmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_TMMINTRIN_H\n"
             "#define _SGCC_TMMINTRIN_H\n"
@@ -5914,8 +5941,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "__m64 __builtin_ia32_palignrb(__m64 a, __m64 b, int n);\n"
             "#define _mm_alignr_pi8(a,b,n) __builtin_ia32_palignrb((a),(b),(n))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "smmintrin.h") == 0) {
+}
+static const char *hdr_smmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_SMMINTRIN_H\n"
             "#define _SGCC_SMMINTRIN_H\n"
@@ -6052,8 +6080,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _mm_insert_epi64(a,b,n) __builtin_ia32_pinsrq128((a),(b),(n))\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "nmmintrin.h") == 0) {
+}
+static const char *hdr_nmmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_NMMINTRIN_H\n"
             "#define _SGCC_NMMINTRIN_H\n"
@@ -6121,8 +6150,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#include <popcntintrin.h>\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "wmmintrin.h") == 0) {
+}
+static const char *hdr_wmmintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_WMMINTRIN_H\n"
             "#define _SGCC_WMMINTRIN_H\n"
@@ -6145,8 +6175,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "__m128i __builtin_ia32_pclmulqdq128(__m128i a, __m128i b, int n);\n"
             "#define _mm_clmulepi64_si128(a,b,n) __builtin_ia32_pclmulqdq128((a),(b),(n))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "ammintrin.h") == 0) {
+}
+static const char *hdr_ammintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_AMMINTRIN_H\n"
             "#define _SGCC_AMMINTRIN_H\n"
@@ -6167,8 +6198,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _mm_stream_sd(p,a) __builtin_ia32_movntsd((p),(a))\n"
             "#define _mm_stream_ss(p,a) __builtin_ia32_movntss((p),(a))\n"
             "#endif\n";
-    }
-    if (strcmp(name, "popcntintrin.h") == 0) {
+}
+static const char *hdr_popcntintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_POPCNTINTRIN_H\n"
             "#define _SGCC_POPCNTINTRIN_H\n"
@@ -6184,8 +6216,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _popcnt64(x) ((int)_mm_popcnt_u64((unsigned long long)(x)))\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "lzcntintrin.h") == 0) {
+}
+static const char *hdr_lzcntintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_LZCNTINTRIN_H\n"
             "#define _SGCC_LZCNTINTRIN_H\n"
@@ -6203,8 +6236,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _lzcnt_u64(x) __builtin_ia32_lzcnt64((x))\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "immintrin.h") == 0) {
+}
+static const char *hdr_immintrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_IMMINTRIN_H\n"
             "#define _SGCC_IMMINTRIN_H\n"
@@ -6236,8 +6270,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#include <popcntintrin.h>\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "x86intrin.h") == 0) {
+}
+static const char *hdr_x86intrin(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_X86INTRIN_H\n"
             "#define _SGCC_X86INTRIN_H\n"
@@ -6257,8 +6292,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _InterlockedCompareExchange128(p,hi,lo,cmp) __builtin_ia32_cmpxchg16b((p),(hi),(lo),(cmp))\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "mm3dnow.h") == 0) {
+}
+static const char *hdr_mm3dnow(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_MM3DNOW_H\n"
             "#define _SGCC_MM3DNOW_H\n"
@@ -6335,8 +6371,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define _m_pswapd(a)         __builtin_ia32_pswapd((a))\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "necv.h") == 0) {
+}
+static const char *hdr_necv(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_NECV_H\n"
             "#define _SGCC_NECV_H\n"
@@ -6372,8 +6409,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "void           __nec_retxa(int vec);\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "ct386.h") == 0) {
+}
+static const char *hdr_ct386(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_CT386_H\n"
             "#define _SGCC_CT386_H\n"
@@ -6399,8 +6437,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "void         __ct_sresume(void);\n"
             "void         __ct_svector(void);\n"
             "#endif\n";
-    }
-    if (strcmp(name, "ibmslc.h") == 0) {
+}
+static const char *hdr_ibmslc(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_IBMSLC_H\n"
             "#define _SGCC_IBMSLC_H\n"
@@ -6420,8 +6459,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "void               __ibm_wbinvd(void);\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "cyrixmmx.h") == 0) {
+}
+static const char *hdr_cyrixmmx(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_CYRIXMMX_H\n"
             "#define _SGCC_CYRIXMMX_H\n"
@@ -6457,8 +6497,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "unsigned int __cyrix_rdshr(void);\n"
             "void         __cyrix_wrshr(unsigned int val);\n"
             "#endif\n";
-    }
-    if (strcmp(name, "viapadlock.h") == 0) {
+}
+static const char *hdr_viapadlock(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_VIAPADLOCK_H\n"
             "#define _SGCC_VIAPADLOCK_H\n"
@@ -6496,8 +6537,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "void         __via_montmul(const void *param, unsigned int bits);\n"
             "#endif\n"
             "#endif\n";
-    }
-    if (strcmp(name, "zhaoxingmi.h") == 0) {
+}
+static const char *hdr_zhaoxingmi(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_ZHAOXINGMI_H\n"
             "#define _SGCC_ZHAOXINGMI_H\n"
@@ -6540,8 +6582,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "typedef struct { unsigned int eax, ebx, ecx, esi, edi; } zx_sm2_regs_t;\n"
             "unsigned int __zx_sm2(unsigned int func, zx_sm2_regs_t *regs);\n"
             "#endif\n";
-    }
-    if (strcmp(name, "iso646.h") == 0) {
+}
+static const char *hdr_iso646(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_ISO646_H\n"
             "#define _SGCC_ISO646_H\n"
@@ -6557,8 +6600,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define xor ^\n"
             "#define xor_eq ^=\n"
             "#endif\n";
-    }
-    if (strcmp(name, "locale.h") == 0) {
+}
+static const char *hdr_locale(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_LOCALE_H\n"
             "#define _SGCC_LOCALE_H\n"
@@ -6596,8 +6640,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "}\n"
             "static struct lconv *localeconv(void) { return &_sgcc_c_lconv; }\n"
             "#endif\n";
-    }
-    if (strcmp(name, "fenv.h") == 0) {
+}
+static const char *hdr_fenv(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_FENV_H\n"
             "#define _SGCC_FENV_H\n"
@@ -6685,8 +6730,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return 0;\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "wctype.h") == 0) {
+}
+static const char *hdr_wctype(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_WCTYPE_H\n"
             "#define _SGCC_WCTYPE_H\n"
@@ -6757,8 +6803,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "  return (d == 1) ? towlower(c) : ((d == 2) ? towupper(c) : c);\n"
             "}\n"
             "#endif\n";
-    }
-    if (strcmp(name, "complex.h") == 0) {
+}
+static const char *hdr_complex(char **owned_out) {
+    (void)owned_out;
         return
             "#ifndef _SGCC_COMPLEX_H\n"
             "#define _SGCC_COMPLEX_H\n"
@@ -6898,9 +6945,9 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define conjl(z) conj(z)\n"
             "#define cprojl(z) cproj(z)\n"
             "#endif\n";
-    }
-    if (strcmp(name, "tgmath.h") == 0) {
-        static const char *const parts[] = {
+}
+static const char *hdr_tgmath(char **owned_out) {
+        return join_builtin_parts(owned_out,
             "#ifndef _SGCC_TGMATH_H\n"
             "#define _SGCC_TGMATH_H\n"
             "#include <math.h>\n"
@@ -7159,9 +7206,83 @@ static const char *lookup_builtin_header(const char *name, char **owned_out) {
             "#define tg_sqrt(x) sqrt(x)\n"
             "#define tg_sin(x) sin(x)\n"
             "#define tg_cos(x) cos(x)\n"
-            "#endif\n"
-        };
-        return join_builtin_parts(parts, sizeof(parts) / sizeof(parts[0]), owned_out);
+            "#endif\n",
+            (const char *)NULL);
+}
+
+// 名前から本文を引く表。sgnano 版は本文を sgcc.ovl に置き、使う間だけ読み込む（sgcc_mod.h）
+typedef const char *(*hdr_fn_t)(char **owned_out);
+static const struct {
+    const char *name;
+    hdr_fn_t text;
+} k_builtin_headers[] = {
+    {"iconv.h", hdr_iconv},
+    {"agc.h", hdr_agc},
+    {"s370.h", hdr_s370},
+    {"stdio.h", hdr_stdio},
+    {"stdlib.h", hdr_stdlib},
+    {"string.h", hdr_string},
+    {"stdint.h", hdr_stdint},
+    {"stdbool.h", hdr_stdbool},
+    {"stddef.h", hdr_stddef},
+    {"limits.h", hdr_limits},
+    {"ctype.h", hdr_ctype},
+    {"assert.h", hdr_assert},
+    {"stdarg.h", hdr_stdarg},
+    {"math.h", hdr_math},
+    {"gfx.h", hdr_gfx},
+    {"wchar.h", hdr_wchar},
+    {"errno.h", hdr_errno},
+    {"float.h", hdr_float},
+    {"inttypes.h", hdr_inttypes},
+    {"time.h", hdr_time},
+    {"signal.h", hdr_signal},
+    {"setjmp.h", hdr_setjmp},
+    {"windows.h", hdr_windows},
+    {"cpuid.h", hdr_cpuid},
+    {"mmintrin.h", hdr_mmintrin},
+    {"_sgcc_mmxext.h", hdr__sgcc_mmxext},
+    {"xmmintrin.h", hdr_xmmintrin},
+    {"emmintrin.h", hdr_emmintrin},
+    {"pmmintrin.h", hdr_pmmintrin},
+    {"tmmintrin.h", hdr_tmmintrin},
+    {"smmintrin.h", hdr_smmintrin},
+    {"nmmintrin.h", hdr_nmmintrin},
+    {"wmmintrin.h", hdr_wmmintrin},
+    {"ammintrin.h", hdr_ammintrin},
+    {"popcntintrin.h", hdr_popcntintrin},
+    {"lzcntintrin.h", hdr_lzcntintrin},
+    {"immintrin.h", hdr_immintrin},
+    {"x86intrin.h", hdr_x86intrin},
+    {"mm3dnow.h", hdr_mm3dnow},
+    {"necv.h", hdr_necv},
+    {"ct386.h", hdr_ct386},
+    {"ibmslc.h", hdr_ibmslc},
+    {"cyrixmmx.h", hdr_cyrixmmx},
+    {"viapadlock.h", hdr_viapadlock},
+    {"zhaoxingmi.h", hdr_zhaoxingmi},
+    {"iso646.h", hdr_iso646},
+    {"locale.h", hdr_locale},
+    {"fenv.h", hdr_fenv},
+    {"wctype.h", hdr_wctype},
+    {"complex.h", hdr_complex},
+    {"tgmath.h", hdr_tgmath},
+};
+
+// 中身の写し（使う側が返す）。見つからなければ NULL
+static char *lookup_builtin_header(const char *name) {
+    for (size_t i = 0; i < sizeof k_builtin_headers / sizeof k_builtin_headers[0]; i++) {
+        if (strcmp(k_builtin_headers[i].name, name) != 0) continue;
+        char *owned = NULL;
+        sgcc_mod_need(&k_builtin_headers[i].text);
+        const char *const s = SGCC_MOD_PTR(hdr_fn_t, k_builtin_headers[i].text)(&owned);
+        if (!owned && s) {
+            const size_t n = strlen(s) + 1;
+            owned = (char *)malloc(n);
+            if (owned) memcpy(owned, s, n);
+        }
+        sgcc_mod_release(&k_builtin_headers[i].text);
+        return owned;
     }
     return NULL;
 }
@@ -7188,8 +7309,9 @@ typedef struct {
 static void sb_append(strbuf_t *sb, const char *s, size_t n) {
     if (n == 0) return;
     if (sb->len + n + 1 > sb->cap) {
-        size_t ncap = sb->cap ? sb->cap * 2 : 4096;
-        while (ncap < sb->len + n + 1) ncap *= 2;
+        // 小さいうちは倍に、大きくなったら 1/4 ずつ（実機のメモリのため）
+        size_t ncap = sb->cap ? sb->cap : 64;
+        while (ncap < sb->len + n + 1) ncap += ncap < 16384 ? ncap : ncap / 4;
         char *nb = (char *)realloc(sb->buf, ncap);
         if (!nb) return;
         sb->buf = nb;
@@ -7298,7 +7420,7 @@ static void pp_define_full(pp_ctx_t *ctx, const char *name, size_t nlen,
         if (k + 1 < blen && body[k] == '%' && body[k + 1] == ':') { sb_putc(&nb, '#'); k += 2; continue; }
         sb_putc(&nb, body[k++]);
     }
-    m->body = nb.buf ? nb.buf : xstrdup_n("", 0);
+    m->body = nb.buf ? (char *)realloc(nb.buf, nb.len + 1) : xstrdup_n("", 0); // 終わりまで持つので余りを返す
     m->is_func = is_func;
     m->is_variadic = is_variadic;
     m->n_params = n_params;
@@ -7413,53 +7535,50 @@ static char trigraph_char(char c) {
     }
 }
 
-static char *splice_lines(const char *src) {
-    strbuf_t tg = {0};
-    sb_append(&tg, "", 0);
+// どの置き換えも長くはならないので、その場で詰める
+static void splice_lines(char *src) {
+    char *o = src;
     for (const char *p = src; *p; ) {
         char r;
         if (p[0] == '?' && p[1] == '?' && (r = trigraph_char(p[2])) != 0) {
-            sb_putc(&tg, r);
+            *o++ = r;
             p += 3;
             continue;
         }
-        sb_putc(&tg, *p++);
+        *o++ = *p++;
     }
-    src = tg.buf ? tg.buf : "";
-    strbuf_t sb = {0};
-    sb_append(&sb, "", 0);
+    *o = '\0';
+    o = src;
     for (const char *p = src; *p; ) {
         if (p[0] == '\\' && p[1] == '\n') { p += 2; continue; }
         if (p[0] == '\\' && p[1] == '\r' && p[2] == '\n') { p += 3; continue; }
-        sb_putc(&sb, *p++);
+        *o++ = *p++;
     }
-    free(tg.buf);
+    *o = '\0';
     // 注釈は空白 1 つに置き換える（C99 5.1.1.2 の段階 3）。以前は注釈を字句のまま残していて、
     // マクロの引数の中の /**/ が文字列化に残った（Q(a/**/b) が "a/**/b"）。
     // 複数行の注釈は、行番号を保つために中の改行の数だけ改行を足す（2026-12-18、意地悪テスト a03）
-    const char *in = sb.buf ? sb.buf : "";
-    strbuf_t cb = {0};
-    sb_append(&cb, "", 0);
+    o = src;
     char quote = 0;
-    for (const char *p = in; *p; ) {
+    for (const char *p = src; *p; ) {
         if (quote) {
             if (p[0] == '\\' && p[1]) {
-                sb_putc(&cb, *p++);
-                sb_putc(&cb, *p++);
+                *o++ = *p++;
+                *o++ = *p++;
                 continue;
             }
             if (*p == quote || *p == '\n') quote = 0;
-            sb_putc(&cb, *p++);
+            *o++ = *p++;
             continue;
         }
         if (*p == '"' || *p == '\'') {
             quote = *p;
-            sb_putc(&cb, *p++);
+            *o++ = *p++;
             continue;
         }
         if (p[0] == '/' && p[1] == '/') {
-            sb_putc(&cb, ' ');
             while (*p && *p != '\n') p++;
+            *o++ = ' ';
             continue;
         }
         if (p[0] == '/' && p[1] == '*') {
@@ -7470,14 +7589,13 @@ static char *splice_lines(const char *src) {
                 p++;
             }
             if (*p) p += 2;
-            sb_putc(&cb, ' ');
-            while (nl-- > 0) sb_putc(&cb, '\n');
+            *o++ = ' ';
+            while (nl-- > 0) *o++ = '\n';
             continue;
         }
-        sb_putc(&cb, *p++);
+        *o++ = *p++;
     }
-    free(sb.buf);
-    return cb.buf ? cb.buf : xstrdup_n("", 0);
+    *o = '\0';
 }
 
 // 文字列化 (#arg、C99 6.10.3.2): 前後の空白を除き、字句の間の空白の並びは 1 つの空白に。
@@ -8194,9 +8312,11 @@ static void pp_scan_parens(const char *s, size_t n, int *depth,
     *esc = false;
 }
 
-static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, strbuf_t *out) {
+// src は malloc したもの。中で書き換え、使い終わりに返す
+static bool pp_run(pp_ctx_t *ctx, char *src, const char *filename, strbuf_t *out) {
     if (ctx->inc_depth > 16) {
         sgcc_error(ctx->diag, filename, 1, "#include nesting too deep");
+        free(src);
         return false;
     }
     ctx->inc_depth++;
@@ -8204,7 +8324,7 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
     int prev_line = ctx->cur_line;
     ctx->cur_file = filename;
 
-    char *src = splice_lines(raw_src);
+    splice_lines(src);
     // 条件の入れ子は 256 段まで（C99 5.2.4.1 の下限は 63）。以前は 32 段で、越えた分を黙って
     // 捨てて #endif の対応がずれた（2026-12-18、意地悪テスト a10）。越えたら誤りにする
     enum { PP_IF_MAX = 256 };
@@ -8432,15 +8552,13 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                         inc_src = read_file_all(full);
                     }
                     if (!inc_src) {
-                        char *owned_builtin = NULL;
-                        const char *builtin = lookup_builtin_header(inc_name, &owned_builtin);
+                        char *const builtin = lookup_builtin_header(inc_name);
                         if (builtin) {
                             snprintf(full, sizeof(full), "<%s>", inc_name);
                             const bool outer = !ctx->in_sys;
                             if (outer) sb_putc(out, SGCC_SYS_BEGIN);
                             ctx->in_sys = true;
                             bool ok = pp_run(ctx, builtin, full, out);
-                            free(owned_builtin);
                             if (outer) {
                                 ctx->in_sys = false;
                                 sb_putc(out, SGCC_SYS_END);
@@ -8464,7 +8582,6 @@ static bool pp_run(pp_ctx_t *ctx, const char *raw_src, const char *filename, str
                         return false;
                     }
                     bool ok = pp_run(ctx, inc_src, full, out);
-                    free(inc_src);
                     if (!ok) {
                         free(src);
                         ctx->cur_file = prev_file;
@@ -8926,9 +9043,9 @@ static void pp_init_predefs(pp_ctx_t *ctx, const sgcc_opts_t *opts, const sgcc_t
     }
 }
 
-char *sgcc_preprocess_string(const char *src, const char *filename,
-                             const sgcc_opts_t *opts, const sgcc_target_t *tgt,
-                             sgcc_diag_t *diag) {
+// src は malloc したもので、中で返す
+char *sgcc_preprocess_owned(char *src, const char *filename, const sgcc_opts_t *opts, const sgcc_target_t *tgt,
+                            sgcc_diag_t *diag) {
     pp_ctx_t ctx = {0};
     ctx.opts = opts;
     ctx.diag = diag;
@@ -8946,6 +9063,12 @@ char *sgcc_preprocess_string(const char *src, const char *filename,
     return (char *)realloc(out.buf, (out.len + 1)); // 倍々で伸ばした余りを返す
 }
 
+char *sgcc_preprocess_string(const char *src, const char *filename,
+                             const sgcc_opts_t *opts, const sgcc_target_t *tgt,
+                             sgcc_diag_t *diag) {
+    return sgcc_preprocess_owned(xstrdup_n(src, strlen(src)), filename, opts, tgt, diag);
+}
+
 char *sgcc_preprocess_file(const char *path, const sgcc_opts_t *opts,
                            const sgcc_target_t *tgt, sgcc_diag_t *diag) {
     char *raw = read_file_all(path);
@@ -8953,7 +9076,5 @@ char *sgcc_preprocess_file(const char *path, const sgcc_opts_t *opts,
         sgcc_error(diag, path, 0, "cannot open source file");
         return NULL;
     }
-    char *res = sgcc_preprocess_string(raw, path, opts, tgt, diag);
-    free(raw);
-    return res;
+    return sgcc_preprocess_owned((char *)realloc(raw, strlen(raw) + 1), path, opts, tgt, diag);
 }

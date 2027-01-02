@@ -237,6 +237,7 @@ static bool compile_c_object(const char *in_path, const sgcc_target_t *tgt,
 static int run_object_flow(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
                            char *const *inputs, int n_inputs,
                            const char *out_path) {
+    sgcc_target_use(tgt);
     sgcc_diag_t diag = {0};
     sgcc_opts_t eff = *opts;
     uint8_t **objs_bytes = NULL;
@@ -912,6 +913,7 @@ static int sgcc_main_impl(int argc, char **argv) {
         return 0;
     }
 
+    sgcc_target_use(tgt);
     sgcc_fold_ucn(pp_src); // 識別子の国際文字名（C99 6.4.3）
     sgcc_tok_t *tok = sgcc_tokenize(pp_src, in_path, &diag);
     if (!tok) {
@@ -996,6 +998,10 @@ static int sgcc_main_impl(int argc, char **argv) {
 #if defined(SGCC_BUILD_SGX) && !defined(SGCC_HOST_TEST)
 int sgx_main(const sgx_api_t *api, int argc, char **argv) {
     (void)api;
+#if defined(SGCC_SGX_MODULES)
+    extern void sgcc_mod_init(const char *argv0);
+    sgcc_mod_init(argc > 0 ? argv[0] : NULL);
+#endif
     return sgcc_main_impl(argc, argv);
 }
 #else

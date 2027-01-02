@@ -16,6 +16,7 @@
 // --target=agc-64k は、ROM・RAM とも 64K 語まで使う拡張（target_agc_ext.inc）。
 // 実機には無く、sgnano の comrun だけで動く
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 
 #include "fdisasm.h"
 #include <stdarg.h>
@@ -3108,7 +3109,7 @@ static uint16_t agc_rope_word(uint16_t w15) {
     return (uint16_t)((w15 << 1) | p);
 }
 
-static bool tagc_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool tagc_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                            const char *out_path, sgcc_diag_t *diag) {
     agc_cg_t *cg = (agc_cg_t *)calloc(1, sizeof(agc_cg_t));
     if (!cg) {
@@ -3184,7 +3185,7 @@ static void emit_asm_bank(const agc_cg_t *cg, uint32_t slot, FILE *out) {
     }
 }
 
-static bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           FILE *out, sgcc_diag_t *diag) {
     (void)opts;
     agc_cg_t *cg = (agc_cg_t *)calloc(1, sizeof(agc_cg_t));
@@ -3205,62 +3206,3 @@ static bool tagc_emit_asm(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     free(cg);
     return ok;
 }
-
-static const char *const k_agc_predefs[] = {
-    "__AGC__=1",
-    "__SGCC_AGC__=1",
-    "__APOLLO_AGC__=1",
-    "__SIZEOF_INT__=2",
-    "__SIZEOF_LONG__=2",
-    "__SIZEOF_POINTER__=2",
-    NULL
-};
-
-static const char *const k_agc_64k_predefs[] = {
-    "__AGC__=1",
-    "__AGC_64K__=1",
-    "__SGCC_AGC__=1",
-    "__APOLLO_AGC__=1",
-    "__SIZEOF_INT__=2",
-    "__SIZEOF_LONG__=2",
-    "__SIZEOF_POINTER__=2",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_agc = {
-    .name = "agc",
-    .desc = "Apollo Guidance Computer Block II (15-bit 1's comp) -> .agc",
-    .ptr_size = 2,
-    .ptr_align = 2,
-    .long_size = 2,
-    .long_align = 2,
-    .int_size = 2,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = false,
-    .char_is_unsigned = false,
-    .out_ext = ".agc",
-    .predef_macros = k_agc_predefs,
-    .emit_file = tagc_emit_file,
-    .emit_asm = tagc_emit_asm,
-    .build_object = NULL,
-};
-
-const sgcc_target_t g_sgcc_target_agc_64k = {
-    .name = "agc-64k",
-    .desc = "AGC Block II with 64K words of ROM and RAM (sgnano comrun only) -> .agc",
-    .ptr_size = 2,
-    .ptr_align = 2,
-    .long_size = 2,
-    .long_align = 2,
-    .int_size = 2,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = false,
-    .char_is_unsigned = false,
-    .out_ext = ".agc",
-    .predef_macros = k_agc_64k_predefs,
-    .emit_file = tagc_emit_file,
-    .emit_asm = tagc_emit_asm,
-    .build_object = NULL,
-};

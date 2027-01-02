@@ -110,6 +110,14 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_s370);
     sgcc_target_register(&g_sgcc_target_hitac10);
     sgcc_h10_register_link_hooks(&g_sgcc_h10_link_hooks);
+}
+
+void sgcc_target_use(const sgcc_target_t *t) {
+    static const sgcc_target_t *used;
+    if (!t || used == t) return;
+    used = t;
+    sgcc_mod_need(&t->emit_file);
+    // 部品の中の関数なので、読み込んでから登録する
     sgcc_i386_register_rt_hook(sgcc_i386_get_rt_hook());
     sgcc_x86_64_register_rt_hook(sgcc_x86_64_get_rt_hook());
     sgcc_m6809_register_rt_hook(sgcc_m6809_get_rt_hook());

@@ -8,6 +8,7 @@
 // long は 32 ビット。浮動小数点は --fpu=8087/287 のときだけ x87 で生成し、
 // --fpu=none で浮動小数点を使うとエラーにする。
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -82,19 +83,6 @@ typedef enum {
     X86_MODEL_LARGE = 4,
     X86_MODEL_HUGE = 5
 } x86_model_t;
-
-static bool eq_ci(const char *a, const char *b) {
-    if (!a || !b) return false;
-    while (*a && *b) {
-        char x = *a, y = *b;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return false;
-        a++;
-        b++;
-    }
-    return (*a == 0 && *b == 0);
-}
 
 static bool x86_parse_opts(const sgcc_opts_t *opts, x86_cpu_t *cpu, x86_fpu_t *fpu,
                            sgcc_diag_t *diag) {
@@ -358,7 +346,6 @@ static void add_fix(x86_ctx_t *c, uint32_t off, x86_fix_kind_t kind, bool in_dat
                     const char *sym, int32_t addend) {
     add_fix_seg(c, off, kind, in_data, in_data ? 0 : c->cur_cseg, sym, addend);
 }
-
 
 // ---- x86 命令の小道具（すべて 8086 の範囲。CPU 世代で使えるものだけ選ぶ）----
 enum {
@@ -2873,7 +2860,6 @@ static void x86_build_reach(const sgcc_unit_t *u, x86_reach_t *r, bool all_globa
     }
 }
 
-
 static bool x86_find_chunk_old(const x86_ctx_t *c, uint8_t kind, uint32_t old,
                                int *ch, uint32_t *coff) {
     for (int i = 0; i < c->n_chunks; i++) {
@@ -4287,172 +4273,14 @@ static bool x86_emit_impl(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     return ok;
 }
 
-static bool x86_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool x86_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                           const char *out_path, sgcc_diag_t *diag) {
     return x86_emit_impl(unit, opts, out_path, NULL, NULL, diag);
 }
-static bool x86_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
+bool x86_build_object(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
                              uint8_t **out, uint32_t *out_len, sgcc_diag_t *diag) {
     return x86_emit_impl(unit, opts, NULL, out, out_len, diag);
 }
-
-static const char *const k_x86_predefs_tiny[] = {
-    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
-    "__TINY__=1", "__SMALL__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
-    NULL
-};
-static const char *const k_x86_predefs_small[] = {
-    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
-    "__SMALL__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
-    NULL
-};
-static const char *const k_x86_predefs_medium[] = {
-    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
-    "__MEDIUM__=1", "__FAR_CODE__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
-    NULL
-};
-static const char *const k_x86_predefs_compact[] = {
-    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
-    "__COMPACT__=1", "__FAR_DATA__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    NULL
-};
-static const char *const k_x86_predefs_large[] = {
-    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
-    "__LARGE__=1", "__FAR_CODE__=1", "__FAR_DATA__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    NULL
-};
-static const char *const k_x86_predefs_huge[] = {
-    "__SGCC_X86__=1", "__X86__=1", "__DOS__=1", "__i86__=1",
-    "__HUGE__=1", "__FAR_CODE__=1", "__FAR_DATA__=1", "__HUGE_DATA__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    NULL
-};
-static const char *const k_x86_predefs_ne_small[] = {
-    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
-    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
-    "__SMALL__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
-    NULL
-};
-static const char *const k_x86_predefs_ne_medium[] = {
-    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
-    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
-    "__MEDIUM__=1", "__FAR_CODE__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=2",
-    NULL
-};
-static const char *const k_x86_predefs_ne_compact[] = {
-    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
-    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
-    "__COMPACT__=1", "__FAR_DATA__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    NULL
-};
-static const char *const k_x86_predefs_ne_large[] = {
-    "__SGCC_X86__=1", "__SGCC_X86_NE__=1", "__X86__=1", "__i86__=1",
-    "__WINDOWS__=1", "__WINDOWS_16__=1", "_WIN16=1", "_WINDOWS=1",
-    "__LARGE__=1", "__FAR_CODE__=1", "__FAR_DATA__=1",
-    "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4", "__SIZEOF_POINTER__=4",
-    NULL
-};
-
-const sgcc_target_t g_sgcc_target_x86_exe = {
-    .name = "x86-exe",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE; --model=small|compact|medium|large|huge)",
-    .ptr_size = 2,
-    .ptr_align = 2,
-    .long_size = 4,
-    .long_align = 2,
-    .int_size = 2,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = true,
-    .char_is_unsigned = true,
-    .out_ext = ".exe",
-    .predef_macros = k_x86_predefs_small,
-    .emit_file = x86_emit_file,
-    .emit_asm = NULL,
-    .build_object = x86_build_object,
-};
-
-static const sgcc_target_t g_sgcc_target_x86_medium = {
-    .name = "x86-exe",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, medium model)",
-    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_medium,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
-};
-static const sgcc_target_t g_sgcc_target_x86_compact = {
-    .name = "x86-exe",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, compact model)",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_compact,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
-};
-static const sgcc_target_t g_sgcc_target_x86_large = {
-    .name = "x86-exe",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, large model)",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_large,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
-};
-static const sgcc_target_t g_sgcc_target_x86_huge = {
-    .name = "x86-exe",
-    .desc = "Intel 8086/80186/80286 (16-bit DOS MZ .EXE, huge model)",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_huge,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = x86_build_object,
-};
-
-const sgcc_target_t g_sgcc_target_x86_ne = {
-    .name = "x86-ne",
-    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL; --model=large|compact|medium|small)",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_large,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
-};
-static const sgcc_target_t g_sgcc_target_x86_ne_small = {
-    .name = "x86-ne",
-    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL, small model)",
-    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_small,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
-};
-static const sgcc_target_t g_sgcc_target_x86_ne_medium = {
-    .name = "x86-ne",
-    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL, medium model)",
-    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_medium,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
-};
-static const sgcc_target_t g_sgcc_target_x86_ne_compact = {
-    .name = "x86-ne",
-    .desc = "Intel 8086/80286 (16-bit Windows 3.x NE .EXE/.DLL, compact model)",
-    .ptr_size = 4, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = true, .char_is_unsigned = true,
-    .out_ext = ".exe", .predef_macros = k_x86_predefs_ne_compact,
-    .emit_file = x86_emit_file, .emit_asm = NULL, .build_object = NULL,
-};
 
 static x86_model_t x86_model_for_target(const sgcc_target_t *tgt) {
     if (tgt == &g_sgcc_target_x86_exe || tgt == &g_sgcc_target_x86_ne_small)     return X86_MODEL_SMALL;
@@ -4462,92 +4290,3 @@ static x86_model_t x86_model_for_target(const sgcc_target_t *tgt) {
     if (tgt == &g_sgcc_target_x86_huge)                                           return X86_MODEL_HUGE;
     return X86_MODEL_TINY;
 }
-
-bool sgcc_target_is_x86_ne(const sgcc_target_t *t) {
-    return t == &g_sgcc_target_x86_ne ||
-           t == &g_sgcc_target_x86_ne_small ||
-           t == &g_sgcc_target_x86_ne_medium ||
-           t == &g_sgcc_target_x86_ne_compact;
-}
-bool sgcc_target_is_x86_exe(const sgcc_target_t *t) {
-    return t == &g_sgcc_target_x86_exe ||
-           t == &g_sgcc_target_x86_medium ||
-           t == &g_sgcc_target_x86_compact ||
-           t == &g_sgcc_target_x86_large ||
-           t == &g_sgcc_target_x86_huge ||
-           sgcc_target_is_x86_ne(t);
-}
-bool sgcc_target_is_x86(const sgcc_target_t *t) {
-    return t == &g_sgcc_target_x86 || sgcc_target_is_x86_exe(t);
-}
-bool sgcc_x86_has_fpu(const sgcc_target_t *t, const sgcc_opts_t *opts) {
-    if (!sgcc_target_is_x86(t)) return false;
-    if (!opts || !opts->fpu_name || !*opts->fpu_name) return false;
-    return !(eq_ci(opts->fpu_name, "none") || eq_ci(opts->fpu_name, "no") ||
-             eq_ci(opts->fpu_name, "off") || eq_ci(opts->fpu_name, "0"));
-}
-
-#ifndef SGCC_X86_EXE
-#define SGCC_X86_EXE 1
-#endif
-
-// --model でメモリモデルを選ぶ (DOS MZ: tiny..huge / Win16 NE: small|compact|medium|large)
-const sgcc_target_t *sgcc_x86_select_target(const sgcc_target_t *tgt, const sgcc_opts_t *opts,
-                                            sgcc_diag_t *diag) {
-    if (sgcc_target_is_x86_ne(tgt)) {
-        const sgcc_target_t *res = tgt;
-        const char *m = opts ? opts->model_name : NULL;
-        if (m && *m) {
-            if (eq_ci(m, "small"))        res = &g_sgcc_target_x86_ne_small;
-            else if (eq_ci(m, "medium"))  res = &g_sgcc_target_x86_ne_medium;
-            else if (eq_ci(m, "compact")) res = &g_sgcc_target_x86_ne_compact;
-            else if (eq_ci(m, "large"))   res = &g_sgcc_target_x86_ne;
-            else {
-                sgcc_error(diag, NULL, 0,
-                           "x86-ne: unsupported memory model '%s' (use small, medium, compact or large)", m);
-                return NULL;
-            }
-        }
-        return res;
-    }
-    const sgcc_target_t *res = sgcc_target_is_x86_exe(tgt) ? tgt : &g_sgcc_target_x86;
-    const char *m = opts ? opts->model_name : NULL;
-    if (m && *m) {
-        if (eq_ci(m, "tiny"))         res = &g_sgcc_target_x86;
-        else if (eq_ci(m, "small"))   res = &g_sgcc_target_x86_exe;
-        else if (eq_ci(m, "compact")) res = &g_sgcc_target_x86_compact;
-        else if (eq_ci(m, "medium"))  res = &g_sgcc_target_x86_medium;
-        else if (eq_ci(m, "large"))   res = &g_sgcc_target_x86_large;
-        else if (eq_ci(m, "huge"))    res = &g_sgcc_target_x86_huge;
-        else {
-            sgcc_error(diag, NULL, 0,
-                       "x86: unknown memory model '%s' (use tiny, small, compact, medium, large or huge)", m);
-            return NULL;
-        }
-    }
-    if (sgcc_target_is_x86_exe(res) && !SGCC_X86_EXE) {
-        sgcc_error(diag, NULL, 0,
-                   "x86: DOS .EXE output is not implemented yet (use --target=x86 for a .COM)");
-        return NULL;
-    }
-    return res;
-}
-
-const sgcc_target_t g_sgcc_target_x86 = {
-    .name = "x86",
-    .desc = "Intel 8086/186/286 & NEC V20/V30/V25/V35/V33/V53 (16-bit DOS .COM; --cpu=8086|186|286|v20|v30|v25|v35|v33|v53 --fpu=none|8087|287)",
-    .ptr_size = 2,
-    .ptr_align = 2,
-    .long_size = 4,
-    .long_align = 2,
-    .int_size = 2,
-    .int_align = 2,
-    .double_align = 2,
-    .is_little_endian = true,
-    .char_is_unsigned = true,
-    .out_ext = ".com",
-    .predef_macros = k_x86_predefs_tiny,
-    .emit_file = x86_emit_file,
-    .emit_asm = NULL,
-    .build_object = x86_build_object,
-};

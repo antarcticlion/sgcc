@@ -2,6 +2,7 @@
 // 2026-12-26 (Checkpoint: Step 4a-4-1)
 
 #include "sgcc.h"
+#include "sgcc_target_defs.h"
 #include "sgcc_link.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -241,22 +242,10 @@ typedef struct {
     bool need_bi_strlen, need_bi_strcmp, need_bi_strcpy, need_bi_strncpy, need_bi_memcmp;
 } h10_ctx_t;
 
-
 static void h10_err(sgcc_diag_t *d, int line, const char *fmt, ...) {
     va_list ap; char msg[220];
     va_start(ap, fmt); vsnprintf(msg, sizeof(msg), fmt, ap); va_end(ap);
     sgcc_error(d, NULL, line, "%s", msg);
-}
-static bool eq_ci(const char *a, const char *b) {
-    if (!a || !b) return false;
-    while (*a && *b) {
-        char x = *a, y = *b;
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y) return false;
-        a++; b++;
-    }
-    return (*a == '\0' && *b == '\0');
 }
 static bool h10_parse_cpu(const sgcc_opts_t *opts, h10_cpu_mode_t *out, sgcc_diag_t *diag) {
     *out = H10_CPU_EXT;
@@ -3509,7 +3498,7 @@ static void h10_ctx_free(h10_ctx_t *c) {
     for (h10_fixup_t *f=c->fixups; f; ) { h10_fixup_t *nx=f->next; free(f->sym); free(f); f=nx; }
     free(c->reach.names); free(c->sw_tab); free(c->chunks); free(c->mem); free(c->is_code);
 }
-static bool h10_emit_file(const sgcc_unit_t *u, const sgcc_opts_t *o, const char *p, sgcc_diag_t *d) {
+bool h10_emit_file(const sgcc_unit_t *u, const sgcc_opts_t *o, const char *p, sgcc_diag_t *d) {
     h10_ctx_t c; memset(&c, 0, sizeof(c)); c.unit=u; c.opts=o; c.diag=d;
     if (!h10_compile_unit(&c)) { h10_ctx_free(&c); return false; }
     uint16_t cnt = (uint16_t)c.pc; size_t tot = 10u + (size_t)cnt * 2u;
@@ -3564,7 +3553,7 @@ static void h10_disasm_word(uint16_t addr, uint16_t w, char *out, size_t cap) {
     }
     snprintf(out, cap, "DC    X\"%04X\"", w);
 }
-static bool h10_emit_asm(const sgcc_unit_t *u, const sgcc_opts_t *o, FILE *out, sgcc_diag_t *d) {
+bool h10_emit_asm(const sgcc_unit_t *u, const sgcc_opts_t *o, FILE *out, sgcc_diag_t *d) {
     h10_ctx_t c; memset(&c, 0, sizeof(c)); c.unit=u; c.opts=o; c.diag=d;
     if (!h10_compile_unit(&c)) { h10_ctx_free(&c); return false; }
     char line[64];
@@ -3585,11 +3574,6 @@ static bool h10_emit_asm(const sgcc_unit_t *u, const sgcc_opts_t *o, FILE *out, 
     fprintf(out, "        END   X\"%04X\"\n", (unsigned)c.entry_word);
     h10_ctx_free(&c); return true;
 }
-static const char *const k_hitac10_predefs[] = {
-    "__SGCC_HITAC10__=1", "__HITAC10__=1", "__BIG_ENDIAN__=1",
-    "__SIZEOF_SHORT__=2", "__SIZEOF_INT__=2", "__SIZEOF_LONG__=4",
-    "__SIZEOF_POINTER__=2", "__CHAR_UNSIGNED__=1", NULL
-};
 /* Step 6a: ELF32 relocatable object emission (-c) and linker support exports */
 static bool h10_is_internal_label(const char *nm) {
     if (!nm || !*nm) return true;
@@ -3599,7 +3583,7 @@ static bool h10_is_internal_label(const char *nm) {
            strncmp(nm, "__epi_", 6) == 0;
 }
 
-static bool h10_build_object(const sgcc_unit_t *u, const sgcc_opts_t *o,
+bool h10_build_object(const sgcc_unit_t *u, const sgcc_opts_t *o,
                              uint8_t **out_data, uint32_t *out_len, sgcc_diag_t *d) {
     if (!out_data || !out_len) return false;
     *out_data = NULL; *out_len = 0;
@@ -3717,15 +3701,15 @@ static bool h10_build_object(const sgcc_unit_t *u, const sgcc_opts_t *o,
     return true;
 }
 
-static bool h10_hook_is_builtin(const char *name) {
+bool h10_hook_is_builtin(const char *name) {
     return is_builtin_name(name);
 }
 
-static void h10_hook_disasm_word(uint16_t addr, uint16_t w, char *out, size_t cap) {
+void h10_hook_disasm_word(uint16_t addr, uint16_t w, char *out, size_t cap) {
     h10_disasm_word(addr, w, out, cap);
 }
 
-static bool h10_hook_link_support(bool cpu_basic, uint32_t rt_vec_mask,
+bool h10_hook_link_support(bool cpu_basic, uint32_t rt_vec_mask,
                            const char *const *builtins, int n_builtins,
                            uint16_t *mem32k, uint8_t *is_code32k,
                            uint32_t *pc_word_inout,
@@ -3790,19 +3774,3 @@ static bool h10_hook_link_support(bool cpu_basic, uint32_t rt_vec_mask,
     h10_ctx_free(&c);
     return ok;
 }
-
-const sgcc_h10_link_hooks_t g_sgcc_h10_link_hooks = {
-    .is_builtin = h10_hook_is_builtin,
-    .link_support = h10_hook_link_support,
-    .disasm_word = h10_hook_disasm_word,
-};
-
-const sgcc_target_t g_sgcc_target_hitac10 = {
-    .name = "hitac10",
-    .desc = "Hitachi HITAC 10 (16-bit 32KW/64KB, big-endian H10X; --cpu=ext|basic)",
-    .ptr_size = 2, .ptr_align = 2, .long_size = 4, .long_align = 2,
-    .int_size = 2, .int_align = 2, .double_align = 2,
-    .is_little_endian = false, .char_is_unsigned = true,
-    .out_ext = ".bin", .predef_macros = k_hitac10_predefs,
-    .emit_file = h10_emit_file, .emit_asm = h10_emit_asm, .build_object = h10_build_object,
-};

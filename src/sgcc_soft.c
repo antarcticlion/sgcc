@@ -1732,15 +1732,20 @@ static bool soft_add_runtime(soft_ctx_t *c, bool core, bool math, int io, const 
     sgcc_unit_t *const u = c->u;
     bool ok = true;
     for (bool first = true, more = true; ok && more; first = false) {
-        const size_t len = ((core ? strlen(sgcc_soft_rt_src) : 0) +
-                            ((first && math) ? strlen(sgcc_soft_lib_src) : 0) +
-                            ((first && (io >= 0)) ? strlen(sgcc_soft_stdio_src) : 0));
-        char *rt = (char *)malloc(len + 64); // 読むほうが返す
+        static const char *const k_rt_srcs[3] = {sgcc_soft_rt_src, sgcc_soft_lib_src, sgcc_soft_stdio_src};
+        static const size_t k_rt_lens[3] = {sizeof sgcc_soft_rt_src, sizeof sgcc_soft_lib_src, sizeof sgcc_soft_stdio_src};
+        const bool use[3] = {core, first && math, first && (io >= 0)};
+        size_t len = 64;
+        for (int i = 0; i < 3; i++) len += use[i] ? k_rt_lens[i] : 0u;
+        char *rt = (char *)malloc(len); // 読むほうが返す
         sprintf(rt, "#define SGCC_BE %d\n#define SGCC_IO %d\n",
                 (u->target->is_little_endian ? 0 : 1), io);
-        if (core) strcat(rt, sgcc_soft_rt_src);
-        if (first && math) strcat(rt, sgcc_soft_lib_src);
-        if (first && (io >= 0)) strcat(rt, sgcc_soft_stdio_src);
+        for (int i = 0; i < 3; i++) {
+            if (!use[i]) continue;
+            sgcc_mod_need(&k_rt_srcs[i]);
+            strcat(rt, SGCC_MOD_PTR(const char *, k_rt_srcs[i]));
+            sgcc_mod_release(&k_rt_srcs[i]);
+        }
         sgcc_gc_nodes(u); // 変換で捨てた節を返してから読む
         sgcc_names_t need = {0};
         for (int i = 0; i < u->n_reach_roots; i++) soft_need(&need, u->reach_roots[i]);
