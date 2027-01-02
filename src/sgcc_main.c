@@ -424,7 +424,7 @@ static int sgcc_main_impl(int argc, char **argv) {
             return 0;
         }
         if (strcmp(a, "--version") == 0) {
-            sgcc_puts("sgcc 0.8.0 (sgnano C99 compiler, Phase 1, default target: m33-sgx)\n");
+            sgcc_puts("sgcc 0.8.1 (sgnano C99 compiler, Phase 1, default target: m33-sgx)\n");
             return 0;
         }
         if (strcmp(a, "--list-targets") == 0) {
