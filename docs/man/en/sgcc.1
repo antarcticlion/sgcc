@@ -75,6 +75,8 @@ IBM System/370
     --target=s370 writes a .370 flat image loaded at 0x010000; run it with
     comrun. -S, -E and -d work. -c, -T, -Map and inline assembly are not
     supported.
+    With -o name.obj it writes an IBM object deck instead (80-byte ESD,
+    TXT, RLD and END cards) for s370m168.
 
 SEE ALSO
     sgas(1), comrun(1), make(1), man(1)

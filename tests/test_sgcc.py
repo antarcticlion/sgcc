@@ -19,7 +19,7 @@ INC_DIR = os.path.join(REPO, "sdk", "sgx", "include")
 SRCS = [
     os.path.join(SGCC_DIR, f) for f in (
         "sgcc_main.c", "sgcc_pp.c", "sgcc_lex.c", "sgcc_type.c",
-        "sgcc_parse.c", "sgcc_soft.c", "sgcc_target.c", "sgcc_link.c", "target_m33.c", "target_x86.c", "target_i386.c", "target_x86_64.c", "target_6502.c", "target_6809.c", "target_vax.c", "target_z80.c", "target_68000.c", "target_cray1.c", "target_agc.c", "target_s370.c", "target_hitac10.c", "cray1/cray1_asm.c",
+        "sgcc_parse.c", "sgcc_soft.c", "sgcc_target.c", "sgcc_target_defs.c", "sgcc_link.c", "target_m33.c", "target_x86.c", "target_i386.c", "target_x86_64.c", "target_6502.c", "target_6809.c", "target_vax.c", "target_z80.c", "target_68000.c", "target_cray1.c", "target_agc.c", "target_s370.c", "target_hitac10.c", "cray1/cray1_asm.c",
         "disasm/fdisasm.c",
     )
 ]
@@ -1250,6 +1250,62 @@ int main(void) {
             rr = subprocess.run([exe, f"--target={tgt}", "-S", "-o", outp + ".s", src_p],
                                 capture_output=True, text=True)
             check(rr.returncode == 0 and os.path.getsize(outp + ".s") > 0, f"{tgt}: -S builds ({rr.stderr.strip()})")
+
+        # ---- S/370 の Object Deck: 自分で読み込み、.370 の像と比べる ----
+        src_p = os.path.join(td, "deck.c")
+        with open(src_p, "w", encoding="utf-8") as f:
+            f.write('#include <stdio.h>\nint z[300]; int t[3] = {1, 2, 3}; int *q = &t[2]; int *e = z + 300;\n'
+                    'static int f(int a) { return a * 2; } int (*fp)(int) = f; const char *s = "abc" + 1;\n'
+                    'int main(void) { printf("%d %s %.2f\\n", fp(*q), s, 2.5); return e - z == 300; }\n')
+        flat_p, deck_p = os.path.join(td, "deck.370"), os.path.join(td, "DECK.OBJ")
+        for o in (flat_p, deck_p):
+            rr = subprocess.run([exe, "--target=s370", "-o", o, src_p], capture_output=True, text=True)
+            check(rr.returncode == 0 and os.path.exists(o), f"s370: {os.path.basename(o)} builds ({rr.stderr.strip()})")
+        with open(flat_p, "rb") as f:
+            flat = f.read()
+        with open(deck_p, "rb") as f:
+            d = f.read()
+        cards = [d[i:i + 80] for i in range(0, len(d), 80)]
+        kinds = {b"\xC5\xE2\xC4": "E", b"\xE3\xE7\xE3": "T", b"\xD9\xD3\xC4": "R", b"\xC5\xD5\xC4": "Z"}
+        order = "".join(kinds.get(c[1:4], "?") for c in cards)
+        check(len(d) % 80 == 0 and all(c[0] == 2 for c in cards) and re.fullmatch("ET+R+Z", order),
+              "s370 deck: 80-byte ESD, TXT, RLD, END cards")
+        check([c[72:80].decode("cp037") for c in cards] == ["%08d" % (i + 1) for i in range(len(cards))],
+              "s370 deck: sequence numbers")
+        esd, end = cards[0], cards[-1]
+        size = int.from_bytes(esd[29:32], "big")
+        check(esd[10:12] == b"\0\x10" and esd[14:16] == b"\0\1" and esd[16:24].decode("cp037") == "MAIN    " and
+              esd[24:28] == bytes(4) and len(flat) + 1200 <= size < len(flat) + 1200 + 4096,
+              f"s370 deck: ESD item (length {size}, image {len(flat)})")
+        check(end[5:8] == bytes(3) and end[14:16] == b"\0\1", "s370 deck: END entry")
+        mem, rld, nxt = bytearray(len(flat)), [], 0
+        for c in cards[1:-1]:
+            n = int.from_bytes(c[10:12], "big")
+            if c[1:4] == b"\xE3\xE7\xE3":
+                at = int.from_bytes(c[5:8], "big")
+                check(at == nxt and 0 < n <= 56 and c[14:16] == b"\0\1", f"s370 deck: TXT at {at}")
+                mem[at:at + n] = c[16:16 + n]
+                nxt = at + n
+            else:
+                for i in range(16, 16 + n, 8):
+                    check(c[i:i + 5] == b"\0\1\0\1\x0C", "s370 deck: RLD item")
+                    rld.append(int.from_bytes(c[i + 5:i + 8], "big"))
+        inside = len(set(rld)) == len(rld)
+        for at in rld:
+            v = int.from_bytes(mem[at:at + 4], "big")
+            inside = inside and v <= size
+            mem[at:at + 4] = (v + 0x10000).to_bytes(4, "big")
+        check(inside and len(rld) > 5, f"s370 deck: {len(rld)} addresses are inside the control section")
+        check(bytes(mem) == flat, "s370 deck: loaded at 0x010000 equals the .370 image")
+        # <stdio.h> の stdin と stderr は SVC 200 の read(0) と write(2) を通る
+        rr = subprocess.run([exe, "--target=s370", "-E", src_p], capture_output=True, text=True)
+        check("__sgcc_f_read(0, &ch, 1)" in rr.stdout and "__sgcc_f_write(2, &ch, 1)" in rr.stdout,
+              "s370: stdin and stderr reach the SVC bridge")
+        with open(src_p, "w", encoding="utf-8") as f:
+            f.write('#include <stdio.h>\n#include <signal.h>\n#include <errno.h>\nstatic void h(int s) { (void)s; }\n'
+                    'int main(void) { int n; signal(SIGINT, h); errno = 0; return scanf("%d", &n) + errno; }\n')
+        rr = subprocess.run([exe, "--target=s370", "-o", deck_p, src_p], capture_output=True, text=True)
+        check(rr.returncode == 0, f"s370: scanf, signal and errno link ({rr.stderr.strip()})")
 
     print(f"test_sgcc: {ok} OK, {ng} NG")
     return 0 if ng == 0 else 1
