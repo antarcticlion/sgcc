@@ -179,6 +179,11 @@ else()
                         --sgcc $<TARGET_FILE:sgcc>
             )
             add_test(
+                NAME test_sgcc_s370_os
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_s370_os.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
                 NAME test_sgcc_agc
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_agc.py
                         --sgcc $<TARGET_FILE:sgcc>
@@ -195,7 +200,7 @@ else()
             )
             # Windows の Python は、標準では UTF-8 で読み書きしない
             set_tests_properties(test_sgcc test_sgcc_x86_models test_sgcc_x86_ne test_sgcc_x86_fpu test_sgcc_necv
-                test_sgcc_i386 test_sgcc_i386_vendor test_sgcc_x86_64 test_sgcc_6809 test_sgcc_vax test_sgcc_agc test_sgcc_regress
+                test_sgcc_i386 test_sgcc_i386_vendor test_sgcc_x86_64 test_sgcc_6809 test_sgcc_vax test_sgcc_s370_os test_sgcc_agc test_sgcc_regress
                 PROPERTIES ENVIRONMENT PYTHONUTF8=1)
         endif()
     endif()

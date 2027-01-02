@@ -1,6 +1,7 @@
 // sgcc_parse.c — C99 再帰下降パーサ (Phase 2: struct/union/enum/typedef/switch/goto/cast/init)
 // 2026-12-14 (MIT License)
 #include "sgcc.h"
+#include "sgcc_mod.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -4106,7 +4107,7 @@ static const char *lc_file_src(const char *tn) {
                       (strncmp(tn, "kaixian", 7) == 0) ||
                       (strncmp(tn, "athlon", 6) == 0) || (strncmp(tn, "prescott", 8) == 0) ||
                       sgcc_name_is_x86_64(tn) ||
-                      (strcmp(tn, "s370") == 0) || sgcc_name_is_6809(tn) || sgcc_name_is_vax(tn) ||
+                      sgcc_name_is_s370(tn) || sgcc_name_is_6809(tn) || sgcc_name_is_vax(tn) ||
                       ((strncmp(tn, "68000", 5) == 0) && (strcmp(tn, "68000-cpm") != 0)));
     return (num ? sgcc_libc_file2_src : sgcc_libc_file_src);
 }
@@ -4118,7 +4119,7 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     const bool isx86 = ((strncmp(tn, "x86", 3) == 0) && !sgcc_name_is_x86_64(tn));
     const bool isi386 = (sgcc_target_is_i386(u->target) || sgcc_target_is_x86_64(u->target));
     if ((strcmp(tn, "z80") != 0) && (strcmp(tn, "6502") != 0) && !isx86 && !isi386 &&
-        (strcmp(tn, "s370") != 0) && !is68 && !sgcc_name_is_6809(tn) && !sgcc_name_is_vax(tn))
+        !sgcc_name_is_s370(tn) && !is68 && !sgcc_name_is_6809(tn) && !sgcc_name_is_vax(tn))
         return;
     const char *const file_src = lc_file_src(tn);
     // オブジェクト（-c）には足さず、要る組だけを覚える（リンクのときに 1 回だけ足す。
@@ -4147,6 +4148,10 @@ void sgcc_libc_prepare(sgcc_unit_t *u, const sgcc_opts_t *opts, sgcc_diag_t *dia
     }
     free(r.names);
     if (r.want & 2u) r.want |= 1u; // fopen は malloc で受け場を取る
+    if (u->target == &g_sgcc_target_s370_os360) {
+        r.want &= ~2u; // ファイルはまだ開けない（バックエンドが、失敗を返す関数に結ぶ）
+        sgcc_parse_add_program_source(u, SGCC_MOD_PTR(const char *, g_sgcc_os360_src), "<sgcc-os360>", opts, diag);
+    }
     for (unsigned i = 0; i < 4u; i++) {
         if (lc_defined(u, lc_names[i])) r.want &= ~1u;
         if (lc_defined(u, lc_names[4u + i])) r.want &= ~2u;

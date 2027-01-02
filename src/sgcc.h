@@ -246,6 +246,7 @@ extern const sgcc_target_t g_sgcc_target_vax_bsd; // 4.3BSD の a.out
 static inline bool sgcc_is_shared_var(const char *nm) {
     return strcmp(nm, "errno") == 0 || strcmp(nm, "_sgcc_sig_tbl") == 0;
 }
+static inline bool sgcc_name_is_s370(const char *nm) { return nm && (strcmp(nm, "s370") == 0 || strcmp(nm, "s370-os360") == 0); }
 static inline bool sgcc_name_is_vax(const char *nm) { return nm && strncmp(nm, "vax", 3) == 0 && (nm[3] == 0 || nm[3] == '-'); }
 static inline bool sgcc_name_is_6809(const char *nm) { return nm && nm[0] == '6' && nm[1] == '8' && nm[2] == '0' && nm[3] == '9'; }
 extern const sgcc_target_t g_sgcc_target_68000_human;
@@ -254,6 +255,8 @@ extern const sgcc_target_t g_sgcc_target_cray1;
 extern const sgcc_target_t g_sgcc_target_agc;
 extern const sgcc_target_t g_sgcc_target_agc_64k;
 extern const sgcc_target_t g_sgcc_target_s370;
+extern const sgcc_target_t g_sgcc_target_s370_os360;
+extern const char *const g_sgcc_os360_src;
 extern const sgcc_target_t g_sgcc_target_hitac10;
 
 bool sgcc_target_is_x86(const sgcc_target_t *t);

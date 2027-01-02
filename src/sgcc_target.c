@@ -108,6 +108,7 @@ void sgcc_targets_init(void) {
     sgcc_target_register(&g_sgcc_target_agc);
     sgcc_target_register(&g_sgcc_target_agc_64k);
     sgcc_target_register(&g_sgcc_target_s370);
+    sgcc_target_register(&g_sgcc_target_s370_os360);
     sgcc_target_register(&g_sgcc_target_hitac10);
     sgcc_h10_register_link_hooks(&g_sgcc_h10_link_hooks);
 }
@@ -447,6 +448,7 @@ const sgcc_target_t *sgcc_target_find(const char *name) {
         strcmp(name, "370") == 0 || strcmp(name, "360") == 0 ||
         strcmp(name, "m168") == 0 || strcmp(name, "s370m168") == 0)
         return &g_sgcc_target_s370;
+    if (strcmp(name, "os360") == 0 || strcmp(name, "s360-os360") == 0) return &g_sgcc_target_s370_os360;
     if (strcmp(name, "h10") == 0 || strcmp(name, "hitac-10") == 0 ||
         strcmp(name, "hitac10-ext") == 0)
         return &g_sgcc_target_hitac10;

@@ -116,6 +116,9 @@ typedef struct {
     bool need_s370_wto;
     bool need_s370_stidp;
     bool need_s370_stck;
+
+    bool os360;       /* --target=s370-os360: OS/360 services instead of SVC 200 */
+    unsigned os_want; /* referenced entries of k_os_alias */
 } s370_cg_t;
 
 static void cg_err(s370_cg_t *c, int line, const char *fmt, ...)
@@ -511,8 +514,11 @@ static bool is_builtin_name(const char *name) {
     return false;
 }
 
+static bool os_mark(s370_cg_t *c, const char *name);
+
 static void mark_builtin(s370_cg_t *c, const char *name) {
     if (!name || user_defines_func(c, name)) return;
+    if (c->os360 && os_mark(c, name)) return;
     if (is_sys_name(name)) { c->need_sys = true; return; }
     if (is_gfx_name(name)) { c->need_gfx = true; return; }
     if (strcmp(name, "putchar") == 0) c->need_putchar = true;
@@ -1804,6 +1810,9 @@ static void emit_startup(s370_cg_t *c) {
     e_svc(c, 200u);
 }
 
+/* ---- OS/360 ---- */
+#include "target_s370_os.inc"
+
 /* ---- Function codegen ---- */
 static void layout_locals(s370_cg_t *c, sgcc_obj_t *fn, sgcc_obj_t *plist[64], int *out_np) {
     int np = 0;
@@ -1926,6 +1935,7 @@ static void emit_rt_absent(s370_cg_t *c) {
 static bool compile_unit(s370_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *diag) {
     c->unit = unit;
     c->diag = diag;
+    c->os360 = unit->target == &g_sgcc_target_s370_os360;
 
     if (!user_defines_func(c, "main")) {
         cg_err(c, 0, "undefined reference to 'main'");
@@ -1933,7 +1943,8 @@ static bool compile_unit(s370_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *dia
     }
 
     /* 1. Startup stub at 0x010000 */
-    emit_startup(c);
+    if (c->os360) os_start(c);
+    else emit_startup(c);
 
     /* 2. Emit all defined functions */
     for (sgcc_obj_t *g = unit->globals; g && !c->err; g = g->next) {
@@ -1979,6 +1990,7 @@ static bool compile_unit(s370_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *dia
     if (c->need_gfx)     emit_rt_gfx(c);
     if (c->need_setjmp)  emit_rt_setjmp(c);
     emit_rt_s370_native(c);
+    if (c->os360) emit_rt_os(c);
 
     /* 4. Emit initialized global data & string literals */
     align_img(c, 4u);
@@ -2038,8 +2050,8 @@ static bool compile_unit(s370_cg_t *c, const sgcc_unit_t *unit, sgcc_diag_t *dia
     c->bss_end = bss;
     sym_define_addr(c, "__bss_end", bss);
 
-    if (bss >= S370_STACK_TOP - 0x4000u) {
-        cg_err(c, 0, "image + bss (0x%X) exceeds 1 MiB guest RAM", (unsigned)bss);
+    if (bss >= (c->os360 ? 0x1000000u : S370_STACK_TOP - 0x4000u)) {
+        cg_err(c, 0, "image + bss (0x%X) exceeds %u MiB guest RAM", (unsigned)bss, c->os360 ? 16u : 1u);
         return false;
     }
 
@@ -2173,7 +2185,7 @@ bool ts370_emit_file(const sgcc_unit_t *unit, const sgcc_opts_t *opts,
     (void)opts;
     s370_cg_t *cg = (s370_cg_t *)calloc(1, sizeof(s370_cg_t));
     bool ok = compile_image(cg, unit, diag);
-    if (ok && is_obj_name(out_path)) {
+    if (ok && (cg->os360 || is_obj_name(out_path))) {
         uint32_t n = 0;
         uint8_t *const deck = build_deck(cg, &n);
         free(cg->img.data);

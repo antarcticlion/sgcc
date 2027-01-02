@@ -56,6 +56,8 @@ SGCC(1)                   sgnano ユーザーコマンド                     SG
                  エミュレータ用）-> .agc（別名 agc64k / block2-64k）
     s370         IBM System/370 -> .370（番地 0x010000 のフラットな像。
                  別名 s360 / 370 / 360 / m168 / s370m168）
+    s370-os360   OS/360 と VM/370 CMS のプログラム -> .obj（Object Deck。
+                 別名 os360 / s360-os360）
 
 制限
     x86 は .COM だけを出力します（MZ/NE/PE なし、8086/186/286 まで）。
@@ -75,6 +77,19 @@ IBM System/370
     インラインアセンブラには未対応です。
     -o 名前.obj とすると、IBM の Object Deck（80 バイトの ESD・TXT・RLD・END
     カード）を出します。s370m168 で走ります。
+
+    --target=s370-os360 はいつも Object Deck を出します。OS/360 のサービス
+    だけを使うプログラムで、VM/370 の CMS でも走ります。
+      標準出力    DD 名 SYSPRINT。RECFM=F、LRECL=132。長い行は折り返す
+      標準エラー  DD 名 SYSTERM。開けなければ SYSPRINT
+      標準入力    DD 名 SYSIN。RECFM は F か V。F の行末の空白は落とす。
+                  DCB の指定が無ければ F、LRECL=80
+      argv        PARM を空白で区切ったもの。CMS では 8 文字ずつの大文字の
+                  語。argv[0] は空
+      終了コード  exit の値 & 255。記憶域を取れないときは 16
+    ヒープとスタックに 88KB〜1MB の記憶域を取ります。ファイル（fopen・
+    remove・rename）はいつも失敗し、time() は 0 です。<gfx.h> と
+    s370_stidp はエラーになります。マクロ __SGCC_OS360__ を定義します。
 
 関連
     sgas(1), comrun(1), make(1), man(1)

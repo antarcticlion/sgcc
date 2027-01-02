@@ -576,7 +576,7 @@ static int sgcc_main_impl(int argc, char **argv) {
     const sgcc_target_t *agc_tgt = opts.target_name ? sgcc_target_find(opts.target_name) : NULL;
     const bool is_agc = agc_tgt &&
                         (agc_tgt == &g_sgcc_target_agc || agc_tgt == &g_sgcc_target_agc_64k);
-    const bool is_s370 = agc_tgt == &g_sgcc_target_s370;
+    const bool is_s370 = agc_tgt && sgcc_name_is_s370(agc_tgt->name);
     if (opts.agc_rope && agc_tgt != &g_sgcc_target_agc) {
         sgcc_errf("sgcc: --fmt=vagc is only supported for --target=agc\n");
         return 1;
@@ -615,7 +615,7 @@ static int sgcc_main_impl(int argc, char **argv) {
            sgcc_target_find(opts.target_name) == &g_sgcc_target_6809 ||
            sgcc_target_find(opts.target_name) == &g_sgcc_target_6809_os9 ||
            sgcc_name_is_vax(sgcc_target_find(opts.target_name) ? sgcc_target_find(opts.target_name)->name : NULL)))) {
-        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, --target=hitac10, --target=6809, --target=6809-os9, --target=vax, or --target=vax-bsd\n");
+        sgcc_errf("sgcc: -S is only supported for --target=cray1, --target=agc, --target=s370, --target=s370-os360, --target=hitac10, --target=6809, --target=6809-os9, --target=vax, or --target=vax-bsd\n");
         return 1;
     }
 

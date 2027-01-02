@@ -1094,7 +1094,7 @@ static bool opt_is_root_name(const char *nm) {
     for (int i = 0; k_roots[i] != NULL; i++) {
         if (strcmp(nm, k_roots[i]) == 0) return true;
     }
-    return (strncmp(nm, "__sgcc_start", 12) == 0);
+    return (strncmp(nm, "__sgcc_start", 12) == 0) || (strncmp(nm, "__os_", 5) == 0); // 後ろは OS/360 の実行時
 }
 
 static void opt_drop_dead(sgcc_unit_t *u, const sgcc_opts_t *opts) {
