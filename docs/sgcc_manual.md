@@ -1,6 +1,6 @@
 # sgcc マニュアル — sgnano 自前 C99 コンパイラ
 
-対象: sgnano α4 開発（`alpha4`、`sgcc 0.8.0`、SGX ABI 5.47） / 更新日: 2027-01-02
+対象: sgnano α4 開発（`alpha4`、`sgcc 0.8.1`、SGX ABI 5.47） / 更新日: 2027-01-02
 
 本書は、sgnano の自前 C99 コンパイラ **sgcc**（外部ストレージの `bin/sgcc.sgx`、例 `A:/bin/sgcc.sgx`、MIT ライセンス）の使い方をまとめたマニュアルです。要点だけを見たいときは `man sgcc`、CPU ごとの実行環境は [comrun_guide.md](comrun_guide.md) と各 CPU ガイドも参照してください。
 
