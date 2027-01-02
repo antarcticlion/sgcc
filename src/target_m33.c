@@ -377,6 +377,8 @@ typedef struct {
     uint32_t addr_rt_expect;
     uint32_t addr_rt_read_file;
     uint32_t addr_rt_write_file;
+    uint32_t addr_rt_getline;
+    uint32_t addr_rt_write_err;
     uint32_t addr_rt_remove;
     uint32_t addr_rt_rename;
     uint32_t addr_rt_ms;
@@ -1895,6 +1897,8 @@ static const struct { const char *n; size_t off; } kR[] = {
     {"__builtin_expect", offsetof(m33_ctx_t, addr_rt_expect)},
     {"__sgx_read_file", offsetof(m33_ctx_t, addr_rt_read_file)},
     {"__sgx_write_file", offsetof(m33_ctx_t, addr_rt_write_file)},
+    {"__sgx_getline", offsetof(m33_ctx_t, addr_rt_getline)},
+    {"__sgx_write_err", offsetof(m33_ctx_t, addr_rt_write_err)},
     {"__sgx_remove", offsetof(m33_ctx_t, addr_rt_remove)},
     {"remove", offsetof(m33_ctx_t, addr_rt_remove)},
     {"__sgx_rename", offsetof(m33_ctx_t, addr_rt_rename)},
@@ -2680,6 +2684,20 @@ static void emit_startup_and_runtime(m33_ctx_t *c, uint32_t *out_entry_off,
         flush_literal_pool(c);
     }
 
+    // <stdio.h> の stdin と stderr: 表の関数へそのまま渡す
+    for (int i = 0; i < 2; i++) {
+        uint32_t *const at = (i == 0) ? &c->addr_rt_getline : &c->addr_rt_write_err;
+        if (*at == 0) continue;
+        align4(&c->img);
+        *at = c->img.len;
+        emit_load_sym_addr(c, 12, "__sgx_api_var");
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]（sgx）
+        t_add_reg_imm(&c->img, 12, 12, (uint32_t)((i == 0) ? SGX_API_OFF32(term_getline) : SGX_API_OFF32(term_write_err)));
+        emit32_inst(&c->img, 0xF8DCu, 0xC000u); // LDR.W r12, [r12, #0]（fn）
+        emit16(&c->img, 0x4760u); // BX r12
+        flush_literal_pool(c);
+    }
+
     // 24. snprintf(char *dst, size_t n, const char *fmt, ...): sgx->vsnprintf(dst, n, fmt, ap)
     // vsnprintf(char *dst, size_t n, const char *fmt, va_list ap): sgx->vsnprintf へそのまま渡す
     if (c->addr_rt_vsnprintf != 0) {
@@ -2941,6 +2959,10 @@ static uint32_t resolve_sym(const m33_ctx_t *c, const char *name, bool *found, b
                                             { *is_func = true; return c->addr_rt_read_file; }
     if (strcmp(name, "__sgx_write_file") == 0)
                                             { *is_func = true; return c->addr_rt_write_file; }
+    if (strcmp(name, "__sgx_getline") == 0)
+                                            { *is_func = true; return c->addr_rt_getline; }
+    if (strcmp(name, "__sgx_write_err") == 0)
+                                            { *is_func = true; return c->addr_rt_write_err; }
     if (strcmp(name, "__sgx_remove") == 0 || strcmp(name, "remove") == 0)
                                             { *is_func = true; return c->addr_rt_remove; }
     if (strcmp(name, "__sgx_rename") == 0 || strcmp(name, "rename") == 0)

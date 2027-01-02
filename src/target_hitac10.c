@@ -1539,7 +1539,7 @@ static bool user_defines_func(const h10_ctx_t *c, const char *name) {
 }
 static bool is_builtin_name(const char *name) {
     return name && (strcmp(name,"exit")==0 || strcmp(name,"_exit")==0 || strcmp(name,"abort")==0 ||
-                    strcmp(name,"putchar")==0 || strcmp(name,"getchar")==0 || strcmp(name,"puts")==0 ||
+                    strcmp(name,"putchar")==0 || strcmp(name,"getchar")==0 || strcmp(name,"__h10_getc")==0 || strcmp(name,"puts")==0 ||
                     strcmp(name,"putint")==0 ||
                     strcmp(name,"memset")==0 || strcmp(name,"memcpy")==0 ||
                     strcmp(name,"strlen")==0 || strcmp(name,"strcmp")==0 ||
@@ -1552,7 +1552,7 @@ static void mark_builtin(h10_ctx_t *c, const char *name) {
     else if (strcmp(name,"_exit")==0) c->need_bi_uexit=true;
     else if (strcmp(name,"abort")==0) c->need_bi_abort=true;
     else if (strcmp(name,"putchar")==0) c->need_bi_putchar=true;
-    else if (strcmp(name,"getchar")==0) c->need_bi_getchar=true;
+    else if (strcmp(name,"getchar")==0 || strcmp(name,"__h10_getc")==0) c->need_bi_getchar=true;
     else if (strcmp(name,"puts")==0) c->need_bi_puts=true;
     else if (strcmp(name,"putint")==0) { c->need_bi_putint=true; c->need_udiv16=true; }
     else if (strcmp(name,"memset")==0) c->need_bi_memset=true;
@@ -1590,9 +1590,11 @@ static void emit_bi_putchar(h10_ctx_t *c) {
     emit_inst(c, H10_W_WTO); emit_inst(c, h10_cur(H10_OP_B,true,rt));
 }
 static void emit_bi_getchar(h10_ctx_t *c) {
-    if (user_defines_func(c, "getchar")) return;
     ensure_same_page(c, 12);
-    uint16_t rt=(uint16_t)c->pc; sym_define(c, "getchar", rt, true); emit_data(c, 0);
+    uint16_t rt=(uint16_t)c->pc;
+    if (!user_defines_func(c, "getchar")) sym_define(c, "getchar", rt, true);
+    sym_define(c, "__h10_getc", rt, true); // <stdio.h> から（中に static の getchar がある）
+    emit_data(c, 0);
     emit_inst(c, H10_W_STI);
     uint16_t w=(uint16_t)c->pc; emit_inst(c, H10_W_KTI); emit_inst(c, h10_cur(H10_OP_B,false,w));
     emit_inst(c, H10_W_RTI_C); emit_inst(c, h10_z0(H10_OP_ST,false,ZP_RES_LO)); emit_inst(c, h10_cur(H10_OP_B,true,rt));

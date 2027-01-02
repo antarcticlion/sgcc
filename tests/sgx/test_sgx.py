@@ -8,6 +8,9 @@ arm-none-eabi-gcc と qemu-system-arm を使う（QEMU 環境変数で場所を�
 import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from test_sgcc_stdin import INPUT, STDIN_C  # noqa: E402
+
 INC = os.path.join(HERE, "..", "..", "sdk", "sgx", "include")
 QEMU = os.environ.get("QEMU", "qemu-system-arm")
 SRC = {
@@ -91,6 +94,18 @@ def main():
             ok, ng = ok + (not why), ng + bool(why)
             for w in why:
                 print("NG %s: %s" % (name, w[:600]))
+    # sgnano 向けのプログラムの標準入力と標準エラー
+    d = tempfile.mkdtemp(dir=top)
+    for f, s in (("t.c", STDIN_C), ("stdin.txt", INPUT.decode())):
+        with open(os.path.join(d, f), "w") as o:
+            o.write(s)
+    for opt in ("-O0", "-Os"):
+        subprocess.run([host, opt, "t.c", "-o", "t.sgx"], cwd=d, check=True, capture_output=True)
+        rc, out, err = qemu(os.path.join(d, "t.sgx"), [], d)
+        good = (rc, err) == (5, b"to stderr\n") and re.fullmatch(rb"line: first\nnumber: 42\neof \d+ 1 1\n", out) is not None
+        ok, ng = ok + good, ng + (not good)
+        if not good:
+            print("NG stdin %s: %s %s %s" % (opt, rc, out[-300:], err[-300:]))
     # sgcc.ovl が無い・合わない・壊れているとき
     d = tempfile.mkdtemp(dir=top)
     with open(os.path.join(d, "a.c"), "w") as o:

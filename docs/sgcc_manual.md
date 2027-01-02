@@ -230,6 +230,8 @@ C99 標準ヘッダは 24 本すべてを組み込んでいます。
 - スタートアップ `_sgcc_start` が入口引数の `api` を `__sgx_api` に保存し、`main(argc, argv)` を呼び出します。利用者は `int main(int argc, char **argv)` または `int main(void)` を書きます。
 - 標準ライブラリ:
   - `printf`/`fprintf`/`sprintf`/`snprintf`/`puts`/`putchar`/`putint`、`fopen`/`fread`/`fwrite`/`fgetc`/`getc`/`fgets`/`fputc`/`fputs`/`fclose`/`fseek`/`ftell`/`remove`/`rename`、`stdin`/`stdout`/`stderr`
+  - `stdin` は端末・パイプ・リダイレクトから読みます（sgnano・Linux・Windows・DOS・Human68k・OS-9・CP/M・HITAC 10 など）。Linux と sgnano のほかは、CR・CR LF も 1 つの改行（`\n`）として渡します。CP/M は Ctrl-Z、HITAC 10 は Ctrl-D が EOF です。`--target=68000`（フラットな像）・`--fmt=flat`・`x86-ne` には端末を読む口が無く、いつも EOF です
+  - `stderr` は、標準エラーの口がある所ではそちらへ出ます。CP/M・HITAC 10・68000 のフラットな像・`x86-ne` では `stdout` と同じ所へ出ます
   - `malloc`/`calloc`/`realloc`/`free`（PSRAM のアロケータ）、`qsort`/`bsearch`、`strtol`/`atoi`/`rand`、文字列・メモリ関数
   - `<math.h>` の 33 関数（`sin`/`cos`/`sqrt`/`pow`/`exp`/`log`/`atan2` ほか）は RP2350 DCP の倍精度表へ、`float` 版はマクロまたは FPv5-SP 命令
   - `<fenv.h>` は実 FPSCR（`VMRS`/`VMSR`）へ、`<setjmp.h>` は `setjmp`/`longjmp`、`<time.h>`・`<locale.h>`・`<wchar.h>` など

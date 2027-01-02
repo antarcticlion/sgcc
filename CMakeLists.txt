@@ -184,6 +184,11 @@ else()
                         --sgcc $<TARGET_FILE:sgcc>
             )
             add_test(
+                NAME test_sgcc_stdin
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_stdin.py
+                        --sgcc $<TARGET_FILE:sgcc>
+            )
+            add_test(
                 NAME test_sgcc_regress
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sgcc_regress.py
                         --sgcc $<TARGET_FILE:sgcc>
